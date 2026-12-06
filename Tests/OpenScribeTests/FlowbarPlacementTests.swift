@@ -19,8 +19,10 @@ final class FlowbarPlacementTests: XCTestCase {
 
     /// Above the shorter built-in display there is no screen; the nearest one wins instead of the main one.
     func testPointInGapBetweenDisplaysUsesNearest() {
-        XCTAssertEqual(OverlayPanel.nearestFrame(to: NSPoint(x: 1300, y: 1200), in: [builtIn, external]), builtIn.visible)
-        XCTAssertEqual(OverlayPanel.nearestFrame(to: NSPoint(x: 1500, y: 1200), in: [builtIn, external]), external.visible)
+        // 200 pt above the built-in display, 440 pt left of the external one.
+        XCTAssertEqual(OverlayPanel.nearestFrame(to: NSPoint(x: 1000, y: 1100), in: [builtIn, external]), builtIn.visible)
+        // 400 pt above the built-in display, 40 pt left of the external one.
+        XCTAssertEqual(OverlayPanel.nearestFrame(to: NSPoint(x: 1400, y: 1300), in: [builtIn, external]), external.visible)
     }
 
     /// A position saved on a display that is no longer connected comes back on the nearest remaining one.
