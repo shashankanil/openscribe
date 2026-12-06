@@ -20,6 +20,7 @@ struct SettingsView: View {
                 switch section {
                 case .connections: connectionsTab
                 case .ai: ContextAccessView(controller: controller, cloud: controller.cloud)
+                case .meetingsAI: MeetingsAISettingsView(controller: controller, intelligence: controller.intelligence)
                 case .phone: PhoneLinkView(controller: controller, link: controller.phoneLink)
                 case .personalize: personalizationTab
                 case .shortcuts: shortcutsTab
@@ -195,6 +196,7 @@ struct SettingsView: View {
         switch section {
         case .connections: return "Manage your providers, API keys, and models in one place."
         case .ai: return "Give Claude, ChatGPT and other AI tools your notes and meetings as context."
+        case .meetingsAI: return "How OpenScribe summarizes your meetings, what leaves this Mac, and where the results go."
         case .personalize: return "Your vocabulary, snippets, and app preferences."
         case .shortcuts: return "Keys for dictation, meetings, and screenshots."
         case .privacy: return "Choose what stays on this Mac."

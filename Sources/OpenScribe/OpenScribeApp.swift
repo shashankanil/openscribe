@@ -129,5 +129,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         guard !maintenanceMode else { return }
         AppController.shared.store.flush()
+        AppController.shared.intelligence.shutdown()
     }
 }

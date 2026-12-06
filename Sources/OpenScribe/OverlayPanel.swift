@@ -248,22 +248,38 @@ final class OverlayPanel: NSPanel {
         // Upright pills are rotated clockwise, so their leading end points up.
         if model.vertical { center.y += leadOffset } else { center.x -= leadOffset }
         var origin = NSPoint(x: (center.x - size.width / 2).rounded(), y: (center.y - size.height / 2).rounded())
-        if let visible = (screen ?? NSScreen.main)?.visibleFrame {
+        // Clamp to the screen the pill is on, not the one the window happens to be on: before the first
+        // show, or mid-drag across displays, those differ and the pill would jump to the wrong screen's edge.
+        if let visible = Self.visibleFrame(near: anchor) {
             let slack = FlowbarLayout.inset
-            if model.vertical {
-                origin.y = min(max(origin.y, visible.minY - slack), visible.maxY - size.height + slack)
-            } else {
-                origin.x = min(max(origin.x, visible.minX - slack), visible.maxX - size.width + slack)
-            }
+            origin.x = min(max(origin.x, visible.minX - slack), visible.maxX - size.width + slack)
+            origin.y = min(max(origin.y, visible.minY - slack), visible.maxY - size.height + slack)
         }
         return origin
+    }
+
+    /// The visible frame of the screen holding `point`, or of the nearest screen when the point is in a gap
+    /// between displays of different sizes or on a display that was disconnected.
+    static func visibleFrame(near point: NSPoint, screens: [NSScreen] = NSScreen.screens) -> NSRect? {
+        nearestFrame(to: point, in: screens.map { (frame: $0.frame, visible: $0.visibleFrame) }) ?? NSScreen.main?.visibleFrame
+    }
+
+    /// Pure geometry for `visibleFrame(near:)`, testable without real screens.
+    static func nearestFrame(to point: NSPoint, in screens: [(frame: NSRect, visible: NSRect)]) -> NSRect? {
+        if let hit = screens.first(where: { NSMouseInRect(point, $0.frame, false) }) { return hit.visible }
+        func distance(_ rect: NSRect) -> CGFloat {
+            let dx = max(rect.minX - point.x, 0, point.x - rect.maxX)
+            let dy = max(rect.minY - point.y, 0, point.y - rect.maxY)
+            return dx * dx + dy * dy
+        }
+        return screens.min { distance($0.frame) < distance($1.frame) }?.visible
     }
 
     /// The notice bubble floats beside the pill, on the side with the most room.
     @MainActor
     private func placeBubble() {
         guard let controller, let anchor, isVisible, controller.noticeVisible || controller.meetings.shortMeeting != nil,
-              let visible = (screen ?? NSScreen.main)?.visibleFrame else {
+              let visible = Self.visibleFrame(near: anchor) else {
             if bubble.isVisible { bubble.orderOut(nil) }
             return
         }
@@ -275,7 +291,7 @@ final class OverlayPanel: NSPanel {
     /// Where a window of `size` sits next to the pill: beside it when docked, otherwise above it (or below near the top).
     @MainActor
     func companionOrigin(for size: NSSize, gap: CGFloat) -> NSPoint? {
-        guard let anchor, let visible = (screen ?? NSScreen.main)?.visibleFrame else { return nil }
+        guard let anchor, let visible = Self.visibleFrame(near: anchor) else { return nil }
         return Self.origin(beside: anchor, dock: model.dock, size: size, gap: gap, in: visible)
     }
 
@@ -343,7 +359,9 @@ final class OverlayPanel: NSPanel {
     }
 
     private func screen(containing point: NSPoint) -> NSScreen? {
-        NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) } ?? NSScreen.main
+        let screens = NSScreen.screens
+        guard let visible = Self.visibleFrame(near: point, screens: screens) else { return NSScreen.main }
+        return screens.first { $0.visibleFrame == visible } ?? NSScreen.main
     }
 
     private func dock(for point: NSPoint, in visible: NSRect) -> FlowbarDock {

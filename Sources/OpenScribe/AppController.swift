@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import OpenScribeInsights
 import SwiftUI
 
 @MainActor
@@ -15,6 +16,9 @@ final class AppController: ObservableObject {
     let calendar: CalendarMeetingController
     let cloud: CloudSyncController
     let phoneLink: PhoneLinkController
+    /// Claude Code summaries, meeting memory, decision log and ticket connectors. Never gates recording.
+    let intelligence: MeetingIntelligence
+    let playback: MeetingPlayback
     /// Dictation driven by a paired phone's press-to-talk, from its start until the phone is told the outcome.
     private var phoneTalk: PhoneTalkSession?
     private var phoneTalkStage = PhoneTalkStage.starting
@@ -111,6 +115,8 @@ final class AppController: ObservableObject {
         calendar = CalendarMeetingController()
         cloud = CloudSyncController(dataRoot: root)
         phoneLink = PhoneLinkController(root: root)
+        intelligence = MeetingIntelligence(root: root, meetings: meetings, settings: { [store] in store.settings })
+        playback = MeetingPlayback(store: meetings.store)
         recovery = DictationRecoveryStore(root: root.appendingPathComponent("DictationRecovery"))
         recorder = AudioRecorder()
         permissions = PermissionCenter()
@@ -121,6 +127,9 @@ final class AppController: ObservableObject {
             self.showTransientError("Recording stopped because the microphone was interrupted. Captured audio is kept for transcription or recovery.\n\n\(error.localizedDescription)")
         }
         meetings.currentSettings = { [weak self] in self?.store.settings }
+        meetings.onTranscriptReady = { [weak self] id in self?.intelligence.enqueue(id) }
+        intelligence.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &noticeSubscriptions)
+        cloud.onOtherURL = { [weak self] url in self?.openLink(url) }
         meetingSubscription = meetings.objectWillChange.sink { [weak self] in
             self?.objectWillChange.send()
             Task { @MainActor in self?.meetingStateChanged() }
@@ -187,6 +196,7 @@ final class AppController: ObservableObject {
         hasBooted = true
         calendar.boot(app: self)
         cloud.boot(app: self)
+        intelligence.boot()
         phoneLink.talkHandler = self
         phoneLink.speechConfig = { [weak self] in self?.phoneSpeechMessage() ?? PhoneLinkMessage(t: "speech") }
         phoneLink.attachCloud(cloud)
@@ -1403,9 +1413,22 @@ final class AppController: ObservableObject {
 
     func deleteMeeting(_ id: UUID) throws {
         if meetings.shortMeeting == id { meetings.skipSummary(id); dismissNotice() }
+        if playback.meetingID == id { playback.stop() }
         try meetings.store.delete(id)
         store.removeMeetingEntries(id)
+        intelligence.meetingDeleted(id)
         objectWillChange.send()
+    }
+
+    /// `openscribe://meeting/<id>?t=<seconds>` from a summary, ticket or the Obsidian decision log.
+    func openLink(_ url: URL) {
+        guard let link = MeetingDeepLink(url: url), let id = UUID(uuidString: link.meetingID) else { return }
+        guard meetings.store.record(id) != nil else {
+            showTransientError("That meeting is no longer on this Mac.")
+            return
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        Task { await playback.play(link) }
     }
 
     // MARK: - Screenshots

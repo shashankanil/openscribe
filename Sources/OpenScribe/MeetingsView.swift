@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import OpenScribeInsights
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -124,7 +125,7 @@ struct MeetingsView: View {
                             .foregroundStyle(FlowTheme.inkFaint).padding(.leading, 10).padding(.top, 16).padding(.bottom, 4)
                         ForEach(group.records) { record in
                             MeetingRow(record: record, isActive: meetings.activeID == record.id,
-                                       selected: selected?.id == record.id) { selectedID = record.id }
+                                       selected: selected?.id == record.id, aiState: controller.intelligence.state(for: record.id)) { selectedID = record.id }
                         }
                     }
                     if !meetings.meetings.isEmpty && filtered.isEmpty {
@@ -179,8 +180,19 @@ private struct MeetingRow: View {
     let record: MeetingRecord
     let isActive: Bool
     let selected: Bool
+    var aiState: AISummaryState?
     let action: () -> Void
     @State private var hovering = false
+
+    /// "AI summary queued" while the agent hasn't written this meeting's summary yet.
+    private var aiLabel: (text: String, color: Color)? {
+        switch aiState?.phase {
+        case .queued?, .waiting?: return ("AI summary queued", FlowTheme.accent)
+        case .running?: return ("Writing AI summary…", FlowTheme.accent)
+        case .failed?: return ("AI summary failed", FlowTheme.warning)
+        case .done?, nil: return nil
+        }
+    }
 
     private var preview: String? {
         if let point = record.summary?.overview.first?.text { return point }
@@ -206,7 +218,11 @@ private struct MeetingRow: View {
                         Text("·")
                         Text(record.status.label).foregroundStyle(record.status.color)
                     }
-                }.font(.system(size: 10.5)).foregroundStyle(FlowTheme.inkFaint)
+                    if !isActive, let aiLabel {
+                        Text("·")
+                        Label(aiLabel.text, systemImage: "sparkles").labelStyle(.titleAndIcon).foregroundStyle(aiLabel.color)
+                    }
+                }.font(.system(size: 10.5)).foregroundStyle(FlowTheme.inkFaint).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
             .padding(.horizontal, 12).padding(.vertical, 11)
@@ -237,11 +253,13 @@ private struct MeetingMeter: View {
 // MARK: - Meeting note
 
 struct MeetingDetailView: View {
-    private enum Tab: Hashable { case notes, summary, transcript }
+    private enum Tab: Hashable { case notes, summary, actions, transcript }
 
     let record: MeetingRecord
     @ObservedObject var controller: AppController
     @ObservedObject private var meetings: MeetingController
+    @ObservedObject private var intelligence: MeetingIntelligence
+    @ObservedObject private var playback: MeetingPlayback
     let onDeleted: () -> Void
     @State private var player: AVAudioPlayer?
     @State private var playingID: String?
@@ -261,6 +279,8 @@ struct MeetingDetailView: View {
         self.record = record
         self.controller = controller
         meetings = controller.meetings
+        intelligence = controller.intelligence
+        playback = controller.playback
         self.onDeleted = onDeleted
         self.isVisible = isVisible
         let active = controller.meetings.activeID == record.id
@@ -270,6 +290,21 @@ struct MeetingDetailView: View {
     }
 
     private var isActive: Bool { meetings.activeID == record.id }
+
+    private func stopMeetingPlayback() { if playback.meetingID == record.id { playback.stop() } }
+
+    /// The AI agent's structured summary, once it exists. Reading `insightsRevision` refreshes it.
+    private var insights: MeetingInsights? {
+        _ = intelligence.insightsRevision
+        return intelligence.insights(for: record.id)
+    }
+
+    private var tabItems: [(value: Tab, title: String)] {
+        var items: [(value: Tab, title: String)] = [(.notes, "My notes"), (.summary, "Summary")]
+        if let insights { items.append((.actions, insights.actionItems.isEmpty ? "Actions" : "Actions \(insights.actionItems.count)")) }
+        items.append((.transcript, "Transcript"))
+        return items
+    }
     private var errorMessage: String? { meetings.error ?? record.lastError ?? meetings.store.storageError }
 
     var body: some View {
@@ -279,22 +314,33 @@ struct MeetingDetailView: View {
             VStack(alignment: .leading, spacing: 16) {
                 header
                 stateStrip
-                FlowTabs(items: [(Tab.notes, "My notes"), (.summary, "Summary"), (.transcript, "Transcript")], selection: $tab)
+                FlowTabs(items: tabItems, selection: $tab)
                 switch tab {
                 case .notes: notesTab
                 case .summary: ScrollView { summaryTab.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 24) }
+                case .actions:
+                    ScrollView {
+                        if let insights {
+                            InsightsActionsView(record: record, insights: insights, intelligence: intelligence, playback: playback,
+                                                openSettings: { controller.open(.meetingsAI) })
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 24)
+                        }
+                    }
                 case .transcript: transcriptTab
                 }
             }
             .padding(.horizontal, 36).padding(.top, 24)
             .frame(maxWidth: 820, maxHeight: .infinity, alignment: .topLeading)
             .frame(maxWidth: .infinity, alignment: .leading)
+            if playback.meetingID == record.id {
+                MeetingPlayerBar(playback: playback, insights: insights)
+            }
         }
         .foregroundStyle(FlowTheme.ink)
         .onAppear { editTitle = record.title }
-        .onDisappear { player?.stop(); updateTitle(); saveNotes() }
+        .onDisappear { player?.stop(); stopMeetingPlayback(); updateTitle(); saveNotes() }
         .onChange(of: isVisible) { _, visible in
-            if !visible { player?.stop(); playingID = nil; updateTitle(); saveNotes() }
+            if !visible { player?.stop(); playingID = nil; stopMeetingPlayback(); updateTitle(); saveNotes() }
         }
         .onChange(of: notes) { _, _ in scheduleNotesSave() }
         // Notes typed in the floating meeting notes window show up here too, unless an edit here is still pending.
@@ -454,6 +500,18 @@ struct MeetingDetailView: View {
     }
 
     @ViewBuilder private var summaryTab: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if !isActive { AISummaryStatusBanner(meetingID: record.id, intelligence: intelligence) }
+            if let insights {
+                InsightsSummaryView(record: record, insights: insights, intelligence: intelligence, playback: playback,
+                                    openActions: { withAnimation(FlowTheme.spring) { tab = .actions } })
+            } else {
+                basicSummary
+            }
+        }
+    }
+
+    @ViewBuilder private var basicSummary: some View {
         if let summary = record.summary {
             VStack(alignment: .leading, spacing: 26) {
                 points("Key points", summary.overview)

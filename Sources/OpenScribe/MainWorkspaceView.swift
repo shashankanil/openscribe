@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum WorkspaceSection: String, CaseIterable, Identifiable {
-    case notes, meetings, general, shortcuts, connections, ai, personalize, privacy, permissions, calendar, phone
+    case notes, meetings, general, shortcuts, connections, ai, meetingsAI, personalize, privacy, permissions, calendar, phone
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -13,6 +13,7 @@ enum WorkspaceSection: String, CaseIterable, Identifiable {
         case .shortcuts: return "Shortcuts"
         case .connections: return "API & Models"
         case .ai: return "Connect AI apps"
+        case .meetingsAI: return "Meetings & AI"
         case .personalize: return "Personalization"
         case .privacy: return "Privacy"
         case .permissions: return "Permissions"
@@ -28,6 +29,7 @@ enum WorkspaceSection: String, CaseIterable, Identifiable {
         case .shortcuts: return "command"
         case .connections: return "network"
         case .ai: return "sparkles"
+        case .meetingsAI: return "sparkles.rectangle.stack"
         case .personalize: return "text.badge.plus"
         case .privacy: return "lock.shield"
         case .permissions: return "checkmark.shield"
@@ -35,7 +37,7 @@ enum WorkspaceSection: String, CaseIterable, Identifiable {
     }
 
     static let library: [WorkspaceSection] = [.notes, .meetings, .calendar]
-    static let settings: [WorkspaceSection] = [.general, .shortcuts, .connections, .ai, .phone, .personalize, .privacy, .permissions]
+    static let settings: [WorkspaceSection] = [.general, .shortcuts, .connections, .meetingsAI, .ai, .phone, .personalize, .privacy, .permissions]
     var isSettings: Bool { Self.settings.contains(self) }
     var group: SidebarGroup { SidebarGroup.all.first { $0.sections.contains(self) }! }
 }
@@ -55,7 +57,7 @@ struct SidebarGroup: Identifiable, Equatable {
     static let meetings = SidebarGroup(id: "meetings", title: "Meetings", symbol: "person.2.wave.2", sections: [.meetings, .calendar], isSettings: false)
     static let preferences = SidebarGroup(id: "preferences", title: "Preferences", symbol: "slider.horizontal.3",
                                           sections: [.general, .shortcuts, .personalize], isSettings: true)
-    static let ai = SidebarGroup(id: "ai", title: "AI", symbol: "sparkles", sections: [.connections, .ai], isSettings: true)
+    static let ai = SidebarGroup(id: "ai", title: "AI", symbol: "sparkles", sections: [.connections, .meetingsAI, .ai], isSettings: true)
     static let phone = SidebarGroup(id: "phone", title: "Phone", symbol: "smartphone", sections: [.phone], isSettings: true)
     static let privacy = SidebarGroup(id: "privacy", title: "Privacy & Access", symbol: "lock.shield",
                                       sections: [.privacy, .permissions], isSettings: true)

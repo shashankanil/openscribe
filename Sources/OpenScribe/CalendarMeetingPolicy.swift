@@ -1,4 +1,5 @@
 import Foundation
+import OpenScribeInsights
 
 struct CalendarMeeting: Identifiable, Equatable {
     let id: String
@@ -11,6 +12,8 @@ struct CalendarMeeting: Identifiable, Equatable {
     let hasAttendees: Bool
     let excluded: Bool
     var isAllDay = false
+    /// Who was invited, for attendance, carry-over and the pre-meeting brief.
+    var invitees: [Invitee] = []
 
     /// Starts this recent can begin recording unattended.
     static let automaticWindow: TimeInterval = 120
