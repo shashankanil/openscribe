@@ -225,17 +225,7 @@ struct MeetingsAISettingsView: View {
                     controller.objectWillChange.send()
                 }
             } message: { Text("People won’t be named automatically until you name them again.") }
-            FlowRowDivider()
-            FlowSettingsRow(title: "Remind me to tell people they’re being recorded", detail: "Shows a notice with copyable text when a meeting starts.", symbol: "bell") {
-                Toggle("", isOn: binding(\.recordingNotice)).labelsHidden().toggleStyle(.switch)
-            }
-            FlowRowDivider()
-            FlowSettingsRow(title: "Brief before calendar meetings", detail: "Open items and past decisions with the same people.", symbol: "calendar.badge.clock") {
-                Picker("", selection: binding(\.briefLeadMinutes)) {
-                    Text("Off").tag(0); Text("5 min before").tag(5); Text("10 min before").tag(10); Text("15 min before").tag(15); Text("30 min before").tag(30)
-                }
-                .labelsHidden().frame(width: 140)
-            }
+            // The recording reminder and pre-meeting brief settings return with their panels (mockup v2, screen 3/4).
         }
     }
 

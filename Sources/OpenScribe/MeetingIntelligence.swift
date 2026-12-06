@@ -20,7 +20,7 @@ final class MeetingIntelligence: ObservableObject {
     private var agentKey = ""
     @Published private(set) var lastDecisionLogError: String?
     @Published private(set) var insightsRevision = 0
-    /// Briefs prepared ahead of calendar meetings, by event id. How they are shown waits on mockup approval.
+    /// Briefs prepared ahead of calendar meetings, by event id. Not shown yet: the brief panel is still to be built.
     @Published private(set) var briefs: [String: MeetingBrief] = [:]
     private var preparedBriefs = Set<String>()
     private var creatingTickets = Set<String>()

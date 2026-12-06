@@ -2,7 +2,7 @@ import Foundation
 import OpenScribeContext
 
 extension HarnessAvailability {
-    /// The exact wording agreed for each case. Placement in the UI waits on mockup approval.
+    /// The exact wording agreed for each case. Shown by `AISummaryStatusBanner` in the app.
     public var userMessage: String? { userMessage(agentName: "Claude Code") }
 }
 

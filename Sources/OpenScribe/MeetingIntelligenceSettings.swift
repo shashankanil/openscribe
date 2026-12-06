@@ -96,6 +96,6 @@ struct MeetingIntelligenceSettings: Codable, Equatable {
                                      folder: obsidianFolder)
     }
 
-    /// The text people can paste into the meeting chat. Wording shown in the UI waits on mockup approval.
+    /// The text people can paste into the meeting chat. Shown by the recording reminder panel (not built yet).
     static let recordingNoticeText = "Heads up: I'm recording this call with OpenScribe for notes. Tell me if you'd rather I didn't."
 }

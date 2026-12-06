@@ -74,8 +74,8 @@ Checked before every session (a disposable probe) and again after any failure pa
 | Won't start, times out, or drops partway | Couldn't reach Claude Code. AI summary will retry. | Retries after 30 s, 2 min, 10 min, 30 min, 1 h, then waits for Retry. |
 
 The transcript, audio and basic summary are always kept. The queue is saved in
-`MeetingMemory/summary-queue.json` and survives restarts. Where and how these messages appear is waiting
-on mockup approval.
+`MeetingMemory/summary-queue.json` and survives restarts. The messages appear at the top of the meeting's
+Summary tab and in Settings → Meetings & AI.
 
 Setup for the user (free, uses their existing Claude subscription):
 
@@ -129,7 +129,10 @@ briefs, search, Obsidian output, the evidence server and ticket request shapes.
 
 Only on a Mac:
 
-- [ ] `swift build` of the app target (AppKit, AVFoundation, EventKit, FluidAudio).
+- [x] `swift build` of the app target (AppKit, AVFoundation, EventKit, FluidAudio) and `swift test`
+      (MacBook Air, macOS 26.3, Swift 6.2.1).
+- [x] Adapter installed; live ACP probes report ready, not signed in, and unreachable when the adapter dies
+      partway. One real summary with Haiku: "Claude Code · Haiku 5.5", phone number redacted.
 - [ ] Install the adapter and log in; record a 2-minute call with two people; check `ai/insights.json`
       appears and topics cover the meeting without gaps.
 - [ ] Uninstall or rename `claude-agent-acp`, record a meeting → it waits with "not detected"; reinstall,
