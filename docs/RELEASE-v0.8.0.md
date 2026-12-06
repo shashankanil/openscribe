@@ -36,4 +36,8 @@ Without Claude Code, everything else works as before and meetings keep their usu
 
 OpenScribe 0.6.0 and later update themselves: choose **Install and relaunch** when it's offered, or quit the app to install on the way out. On older versions, download the DMG or ZIP below and replace the app in Applications. Settings, keys, notes and meetings stay where they are.
 
-Requires an Apple silicon Mac running macOS 14 or later. The app is signed with the same Apple Development identity as earlier releases and is not notarized.
+**After updating, macOS asks again for permissions.** This release has a different signature from earlier ones, so macOS treats it as a new app. Turn OpenScribe back on in System Settings → Privacy & Security → **Accessibility** and **Screen & System Audio Recording**, and allow the microphone when asked. If OpenScribe is already listed, remove it with **−** and add it again. Your settings, API keys, notes and meetings are kept.
+
+Opening a freshly downloaded copy: if macOS says it can't verify the app, go to System Settings → Privacy & Security and click **Open Anyway**.
+
+Requires an Apple silicon Mac running macOS 14 or later. The app is not notarized.
