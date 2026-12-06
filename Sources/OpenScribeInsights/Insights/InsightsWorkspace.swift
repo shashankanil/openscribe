@@ -67,6 +67,9 @@ public enum InsightsPrompt {
         Return exactly this shape (schemaVersion 1):
         {
           "language": {"primary": "en", "others": ["hi"]},
+          "overview": "2-3 sentences for someone who missed the meeting: the main outcome, decisions with numbers, and who owns what by when",
+          "keyQuote": {"text": "one short verbatim line that captures the meeting", "speaker": "name or SpeakerId", "at": 552.0,
+                       "translation": "English rendering if the line is not in English, else null"} | null,
           "speakers": [{"speakerId": "S2", "name": "Priya" | null, "confidence": 0.0-1.0, "evidence": "introduced herself at 00:42"}],
           "topics": [{"id": "t1", "title": "short title", "summary": "3-6 specific sentences: what was said, by whom, numbers and outcomes",
                       "start": 125.0, "end": 610.0, "segmentIds": ["..."], "sentiment": "positive|neutral|tense|mixed|agreement",

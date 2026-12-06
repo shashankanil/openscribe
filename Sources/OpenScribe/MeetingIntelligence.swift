@@ -152,6 +152,12 @@ final class MeetingIntelligence: ObservableObject {
 
     func state(for id: UUID) -> AISummaryState? { states[id.uuidString] }
 
+    /// Install instructions for the Claude Code ACP adapter (free; uses the user's own Claude login).
+    static let installHelpURL = URL(string: "https://www.npmjs.com/package/@agentclientprotocol/claude-agent-acp")!
+
+    /// Where decisions are logged ("Obsidian"), or nil when no decision log is set up.
+    var decisionLogName: String? { settings().intelligence.decisionStore?.name }
+
     func meetingDeleted(_ id: UUID) {
         insightsCache[id] = nil
         Task { await coordinator.remove(id.uuidString) }
@@ -294,6 +300,27 @@ final class MeetingIntelligence: ObservableObject {
     }
 
     func ticket(for ref: String) -> MeetingMemory.TicketRef? { memoryStore.load().items.first { $0.ref == ref }?.ticket }
+
+    func memoryItem(_ ref: String) -> MeetingMemory.Item? { memoryStore.load().items.first { $0.ref == ref } }
+
+    /// Ticking an action item off in the app. Open items carry over into later meetings with the same people.
+    func setItemStatus(_ status: MeetingMemory.ItemStatus, ref: String) {
+        try? memoryStore.update { $0.setStatus(status, for: ref) }
+        insightsRevision += 1
+    }
+
+    /// The Obsidian note holding this meeting's decisions, when the log is set up and the note exists.
+    func decisionNoteURL(for record: MeetingRecord, insights: MeetingInsights) -> URL? {
+        guard let store = settings().intelligence.decisionStore as? ObsidianDecisionStore else { return nil }
+        let url = store.noteURL(for: DecisionLogEntry(meetingID: record.id.uuidString, meetingTitle: record.title, date: record.createdAt, insights: insights))
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// Ticket defaults remembered from Settings (Linear team, Jira project).
+    var ticketDefaults: (linearTeam: String, jiraProject: String) {
+        let config = settings().intelligence
+        return (config.linearDefaultTeamID, config.jiraDefaultProject)
+    }
 
     // MARK: - Pipeline
 

@@ -95,6 +95,8 @@ Here is the summary:
 ```json
 {
   "language": {"primary": "en", "others": []},
+  "overview": "Phone Link ships in v0.7.1. Arjun fixes the clipboard crash by Wednesday.",
+  "keyQuote": {"text": "QA ko ek hafta aur chahiye", "speaker": "S1", "at": "00:20", "translation": "QA needs another week"},
   "speakers": [{"speakerId": "S1", "name": "Priya", "confidence": 0.8, "evidence": "addressed by name"}],
   "topics": [
     {"id": "t1", "title": "Phone Link launch", "summary": "QA needs a week; ship in v0.7.1.", "start": "00:00", "end": 44, "segmentIds": ["a/system/chunk-00000.wav", "bogus"],

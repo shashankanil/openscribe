@@ -12,7 +12,10 @@ public struct JiraConnector: TicketConnector {
         let url = URL(string: path, relativeTo: site)!
         var req = URLRequest(url: url); req.httpMethod = method; req.setValue("Basic " + Data("\(email):\(apiToken)".utf8).base64EncodedString(), forHTTPHeaderField: "Authorization"); req.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body { req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = try JSONSerialization.data(withJSONObject: body) }
-        let (data, response) = try await http.send(req); let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        let (data, response) = try await http.send(req)
+        // Some endpoints (user/assignable/search) return a bare array; expose it as "values".
+        let json = try? JSONSerialization.jsonObject(with: data)
+        let value = (json as? [String: Any]) ?? (json as? [Any]).map { ["values": $0] } ?? [:]
         if response.statusCode == 401 { throw TicketError.unauthorized(.jira) }
         if response.statusCode == 429 { throw TicketError.rejected("Jira rate limit reached. Retry-After: \(response.value(forHTTPHeaderField: "Retry-After") ?? "unknown") seconds.") }
         if response.statusCode == 400 { let messages = (value["errorMessages"] as? [String] ?? []) + ((value["errors"] as? [String: Any] ?? [:]).map { "\($0.key): \($0.value)" }); throw TicketError.rejected(messages.joined(separator: "; ")) }

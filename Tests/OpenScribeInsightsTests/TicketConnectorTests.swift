@@ -166,4 +166,14 @@ final class TicketVerifyTests: XCTestCase {
         XCTAssertEqual(jiraName, "Shashank A")
         XCTAssertEqual(jiraHTTP.requests.first?.url?.path, "/rest/api/3/myself")
     }
+
+    func testJiraAssignableUsersReadsBareArray() async throws {
+        let http = MockHTTPClient()
+        http.enqueue(#"[{"accountId":"557058:abc","displayName":"Arjun Mehta"},{"accountId":"557058:def","displayName":"Priya Raman"}]"#)
+        let users = try await JiraConnector(site: URL(string: "https://acme.atlassian.net")!, email: "a", apiToken: "b", http: http)
+            .assignableUsers(projectKey: "PAY", query: "a")
+        XCTAssertEqual(users.map(\.name), ["Arjun Mehta", "Priya Raman"])
+        XCTAssertEqual(users.first?.id, "557058:abc")
+        XCTAssertEqual(http.requests.first?.url?.path, "/rest/api/3/user/assignable/search")
+    }
 }

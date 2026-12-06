@@ -41,12 +41,13 @@ enum MeetingPlaybackError: LocalizedError, Equatable {
     var errorDescription: String? { "The recording for this meeting is no longer on this Mac." }
 }
 
-/// One shared player for meeting audio. The view layer (pending mockup approval) observes it.
+/// One shared player for meeting audio. `MeetingPlayerBar` observes it.
 @MainActor
 final class MeetingPlayback: ObservableObject {
     @Published private(set) var meetingID: UUID?
     @Published private(set) var isPlaying = false
     @Published private(set) var position: Double = 0
+    @Published private(set) var duration: Double = 0
     @Published var error: String?
 
     private var player: AVPlayer?
@@ -72,6 +73,7 @@ final class MeetingPlayback: ObservableObject {
                 }
                 player = next
                 self.meetingID = meetingID
+                duration = composition.duration.seconds.isFinite ? composition.duration.seconds : record.duration
             }
             // Start a moment early so the first words aren't clipped.
             await player?.seek(to: CMTime(seconds: max(0, time - 1), preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
@@ -90,6 +92,20 @@ final class MeetingPlayback: ObservableObject {
 
     func pause() { player?.pause(); isPlaying = false }
 
+    func toggle() {
+        guard let player else { return }
+        if isPlaying { pause() } else { player.play(); isPlaying = true }
+    }
+
+    func seek(to time: Double) {
+        guard let player else { return }
+        let target = min(max(0, time), max(duration, 0))
+        position = target
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    func skip(_ seconds: Double) { seek(to: position + seconds) }
+
     func stop() {
         if let timeObserver { player?.removeTimeObserver(timeObserver) }
         timeObserver = nil
@@ -98,5 +114,6 @@ final class MeetingPlayback: ObservableObject {
         meetingID = nil
         isPlaying = false
         position = 0
+        duration = 0
     }
 }

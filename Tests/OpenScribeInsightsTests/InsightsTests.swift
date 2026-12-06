@@ -21,6 +21,15 @@ final class MeetingInsightsParseTests: XCTestCase {
         XCTAssertEqual(insights.parkingLot.first?.topicId, "t2")
         XCTAssertEqual(insights.followUpEmails.count, 1, "emails for unknown topics are dropped")
         XCTAssertEqual(insights.carryOverResolutions.first?.status, .resolved)
+        XCTAssertEqual(insights.overview, "Phone Link ships in v0.7.1. Arjun fixes the clipboard crash by Wednesday.")
+        XCTAssertEqual(insights.keyQuote?.at, 20)
+        XCTAssertEqual(insights.keyQuote?.translation, "QA needs another week")
+    }
+
+    func testOlderSummariesWithoutOverviewStillDecode() throws {
+        let old = #"{"schemaVersion":1,"language":{"primary":"en","others":[]},"attendees":[],"speakers":[],"topics":[],"decisions":[],"actionItems":[],"openQuestions":[],"parkingLot":[],"followUpEmails":[],"carryOverResolutions":[],"talkTime":[],"generatedBy":"Claude Code","generatedAt":0}"#
+        let decoded = try JSONDecoder().decode(MeetingInsights.self, from: Data(old.utf8))
+        XCTAssertNil(decoded.overview)
     }
 
     func testRejectsRepliesWithoutJSONOrTopics() {

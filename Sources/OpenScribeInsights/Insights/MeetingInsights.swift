@@ -133,6 +133,18 @@ public struct MeetingInsights: Codable, Equatable, Sendable {
         public init(itemRef: String, status: Status, evidence: String) { self.itemRef = itemRef; self.status = status; self.evidence = evidence }
     }
 
+    /// A short verbatim line that captures the meeting, shown under the overview.
+    public struct KeyQuote: Codable, Equatable, Sendable {
+        public var text: String
+        public var speaker: String?
+        public var at: Double?
+        /// English rendering when the quote is in another language.
+        public var translation: String?
+        public init(text: String, speaker: String? = nil, at: Double? = nil, translation: String? = nil) {
+            self.text = text; self.speaker = speaker; self.at = at; self.translation = translation
+        }
+    }
+
     public struct TalkTime: Codable, Equatable, Sendable {
         public var speakerId: String
         public var name: String?
@@ -143,6 +155,10 @@ public struct MeetingInsights: Codable, Equatable, Sendable {
 
     public var schemaVersion = MeetingInsights.currentSchemaVersion
     public var language = Language()
+    /// Two or three sentences: what was decided and who owns what. Optional so summaries saved before
+    /// it existed still decode.
+    public var overview: String?
+    public var keyQuote: KeyQuote?
     public var attendees: [Attendee] = []
     public var speakers: [SpeakerName] = []
     public var topics: [Topic] = []
@@ -208,6 +224,11 @@ extension MeetingInsights {
         var insights = MeetingInsights()
         if let language = root["language"] {
             insights.language = Language(primary: str(language, "primary") ?? language.stringValue ?? "en", others: strings(language, "others"))
+        }
+        insights.overview = str(root, "overview", "tldr", "summary")
+        if let quote = root["keyQuote"] ?? root["key_quote"], let text = str(quote, "text", "quote") {
+            insights.keyQuote = KeyQuote(text: text, speaker: str(quote, "speaker", "by"), at: time(quote, "at", "time"),
+                                         translation: str(quote, "translation", "english"))
         }
         insights.speakers = list("speakers").compactMap { item in
             guard let id = str(item, "id", "speakerId", "speaker_id") else { return nil }
