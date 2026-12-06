@@ -34,6 +34,8 @@ final class CloudSyncController: ObservableObject {
     private var subscriptions = Set<AnyCancellable>()
     private let urlHandler = URLEventHandler()
     private let session: URLSession
+    /// Every `openscribe://` link that isn't a sign-in callback (meeting jump links, for example).
+    var onOtherURL: (@MainActor (URL) -> Void)?
 
     init(dataRoot: URL, session: URLSession = .shared) {
         self.dataRoot = dataRoot
@@ -102,7 +104,7 @@ final class CloudSyncController: ObservableObject {
 
     /// `openscribe://auth?token=…&state=…` from the browser after Google sign-in.
     func handle(_ url: URL) {
-        guard url.scheme == Self.callbackScheme, url.host == "auth" else { return }
+        guard url.scheme == Self.callbackScheme, url.host == "auth" else { onOtherURL?(url); return }
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let value = { (name: String) in items.first { $0.name == name }?.value }
         guard let expected = pendingState, value("state") == expected else {

@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import EventKit
+import OpenScribeInsights
 import AVFoundation
 import CoreGraphics
 import SwiftUI
@@ -137,7 +138,28 @@ final class CalendarMeetingController: ObservableObject {
         return CalendarMeeting(id: identifier + ":" + String(start.timeIntervalSince1970), title: event.title ?? "Meeting", start: start, end: end,
             calendarID: event.calendar.calendarIdentifier, calendarName: event.calendar.title,
             link: CalendarMeeting.meetingLink(in: text), hasAttendees: event.hasAttendees,
-            excluded: event.isAllDay || event.status == .canceled || declined, isAllDay: event.isAllDay)
+            excluded: event.isAllDay || event.status == .canceled || declined, isAllDay: event.isAllDay,
+            invitees: invitees(of: event))
+    }
+
+    /// Calendar attendees as invitees. The organizer is included even when not listed as an attendee.
+    static func invitees(of event: EKEvent) -> [Invitee] {
+        var people = event.attendees ?? []
+        if let organizer = event.organizer, !people.contains(where: { $0.url == organizer.url }) { people.append(organizer) }
+        return people.filter { $0.participantType != .room && $0.participantType != .resource }.map { participant in
+            let address = participant.url.absoluteString
+            let email = address.lowercased().hasPrefix("mailto:") ? String(address.dropFirst(7)) : nil
+            let response: String
+            switch participant.participantStatus {
+            case .accepted: response = "accepted"
+            case .declined: response = "declined"
+            case .tentative: response = "tentative"
+            case .pending: response = "pending"
+            default: response = "unknown"
+            }
+            return Invitee(name: participant.name ?? email ?? "Guest", email: email,
+                           isOrganizer: participant.url == event.organizer?.url, isCurrentUser: participant.isCurrentUser, response: response)
+        }
     }
 
     func isSkipped(_ event: CalendarMeeting) -> Bool { skippedOccurrences[event.id] != nil }
@@ -168,6 +190,7 @@ final class CalendarMeetingController: ObservableObject {
         let now = Date()
         let gap = now.timeIntervalSince(lastTick)
         lastTick = now
+        app.intelligence.prepareBriefs(for: upcoming, now: now)
         if gap > 10, let stale = prompt {
             // Never act on a countdown that ran while the Mac slept or the app stalled. Ask again with a
             // fresh countdown instead of dropping it, so the meeting isn't silently skipped.
@@ -250,6 +273,7 @@ final class CalendarMeetingController: ObservableObject {
         app.meetings.start(title: event.title, microphone: true, systemAudio: captureSystemAudio, settings: app.settings,
                            summarizeOnStop: app.settings.calendarSummarize, liveTranscription: !automatic && app.settings.meetingLiveTranscription)
         if let id = app.meetings.activeID {
+            app.meetings.attachCalendar(id, eventID: event.id, invitees: event.invitees)
             tracked = (event, id, event.end); trackedTitle = event.title
             if !captureSystemAudio {
                 error = "Recording your microphone only. Allow Screen & System Audio Recording to capture other participants."

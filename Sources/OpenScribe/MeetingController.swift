@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Combine
 import CoreMedia
+import OpenScribeInsights
 
 @MainActor
 final class MeetingController: ObservableObject {
@@ -14,6 +15,9 @@ final class MeetingController: ObservableObject {
     /// The app's current settings. Summaries use the language model chosen now, not the one saved
     /// with the meeting, so changing the model in Settings also applies to retries and re-summaries.
     var currentSettings: (() -> AppSettings?)?
+    /// Called when a meeting's transcript is ready and the user wants it summarized. The Claude Code
+    /// summary is queued here, before (and independently of) the language-model summary.
+    var onTranscriptReady: ((UUID) -> Void)?
     private let credentialRootURL: URL?
     @Published private(set) var activeID: UUID?
     @Published private(set) var isRecording = false
@@ -242,6 +246,7 @@ final class MeetingController: ObservableObject {
                     record.summaryNeedsConfirmation = true
                     shortMeeting = id
                 }
+                if summarizeResult { onTranscriptReady?(id) }
                 if summarizeResult {
                     record.status = .summarizing
                     try saveProgress(record)
@@ -256,6 +261,14 @@ final class MeetingController: ObservableObject {
                 fail(error, id: id)
             }
         }
+    }
+
+    /// Links a recording to its calendar event and invitees.
+    func attachCalendar(_ id: UUID, eventID: String, invitees: [Invitee]) {
+        guard var record = store.record(id) else { return }
+        record.calendarEventID = eventID
+        record.invitees = invitees
+        try? store.save(record)
     }
 
     /// The user confirmed a short meeting is worth summarizing.

@@ -1,0 +1,414 @@
+import AppKit
+import Combine
+import Foundation
+import NaturalLanguage
+import OpenScribeContext
+import OpenScribeInsights
+
+/// Claude Code summaries for finished meetings, plus the memory built from them (carry-over items,
+/// recurring topics, decisions, briefs, search) and the ticket and decision-log connectors.
+///
+/// Nothing here gates recording or transcription. When Claude Code is unavailable, meetings wait in a
+/// persisted queue and are retried; the language-model summary keeps working meanwhile.
+@MainActor
+final class MeetingIntelligence: ObservableObject {
+    @Published private(set) var states: [String: AISummaryState] = [:]
+    @Published private(set) var availability: HarnessAvailability?
+    /// The agent's Model / Effort options from the last check, for the Settings pickers.
+    @Published private(set) var agentOptions: [AgentConfigOption] = []
+    @Published private(set) var agentName = "Claude Code"
+    private var agentKey = ""
+    @Published private(set) var lastDecisionLogError: String?
+    @Published private(set) var insightsRevision = 0
+    /// Briefs prepared ahead of calendar meetings, by event id. How they are shown waits on mockup approval.
+    @Published private(set) var briefs: [String: MeetingBrief] = [:]
+    private var preparedBriefs = Set<String>()
+    private var creatingTickets = Set<String>()
+
+    let root: URL
+    private let meetings: MeetingController
+    private let settings: () -> AppSettings
+    private let queue: SummaryQueueStore
+    let memoryStore: MeetingMemoryStore
+    let voiceprints: VoiceprintStore
+    private let diarizer = MeetingDiarizer()
+    private var coordinator: SummaryCoordinator!
+    private var observers: [NSObjectProtocol] = []
+    private var timer: Timer?
+    private var insightsCache: [UUID: MeetingInsights] = [:]
+
+    init(root: URL, meetings: MeetingController, settings: @escaping () -> AppSettings) {
+        self.root = root
+        self.meetings = meetings
+        self.settings = settings
+        queue = SummaryQueueStore(root: root)
+        memoryStore = MeetingMemoryStore(root: root)
+        voiceprints = VoiceprintStore(root: root)
+        let config = settings().intelligence
+        let harness = Self.makeHarness(config, root: root)
+        agentKey = config.agentKey
+        agentName = harness.displayName
+        coordinator = SummaryCoordinator(harness: harness, queue: queue, input: { [weak self] id in
+            guard let self else { return nil }
+            return try await self.prepareJob(id)
+        }, completion: { [weak self] id, insights in
+            try await self?.finish(id, insights: insights)
+        })
+        states = queue.all()
+    }
+
+    func boot() {
+        Task { await coordinator.observe { [weak self] id, state in
+            Task { @MainActor in
+                guard let self else { return }
+                self.states[id] = state
+                self.availability = await self.coordinator.availability
+                let options = await self.coordinator.agentOptions
+                if !options.isEmpty { self.agentOptions = options }
+                self.scheduleWake()
+            }
+        } }
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.process(includeWaitingForUser: true) }
+        })
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.process(includeWaitingForUser: true) }
+        })
+        process(includeWaitingForUser: true)
+    }
+
+    private static func makeHarness(_ config: MeetingIntelligenceSettings, root: URL) -> ACPHarness {
+        AgentRegistry.harness(id: config.agentID, custom: config.customAgent,
+                              managedBinDirectory: root.appendingPathComponent("Agents/node_modules/.bin").path)
+    }
+
+    /// Swaps the agent when Settings changed it. Model and effort need no swap: they're applied per session.
+    /// Returns the new harness for the caller to install before its next coordinator call, so the swap
+    /// and the work that follows can't run out of order.
+    private func syncAgent() -> ACPHarness? {
+        let config = settings().intelligence
+        guard config.agentKey != agentKey else { return nil }
+        agentKey = config.agentKey
+        let harness = Self.makeHarness(config, root: root)
+        agentName = harness.displayName
+        agentOptions = []
+        availability = nil
+        return harness
+    }
+
+    /// Settings → AI agent: check status and load the agent's model list.
+    func refreshAgent() {
+        let swap = syncAgent()
+        Task {
+            if let swap { await coordinator.setHarness(swap) }
+            let probe = await coordinator.refreshAgent()
+            availability = probe.availability
+            agentOptions = probe.options
+        }
+    }
+
+    /// The banner text for a waiting meeting, naming the agent in use.
+    func message(for availability: HarnessAvailability) -> String? { availability.userMessage(agentName: agentName) }
+
+    func shutdown() {
+        observers.forEach { NotificationCenter.default.removeObserver($0); NSWorkspace.shared.notificationCenter.removeObserver($0) }
+        observers.removeAll()
+        timer?.invalidate()
+        Task { await coordinator.cancelCurrent() }
+    }
+
+    // MARK: - Queue
+
+    /// Called when a transcript is ready. Never throws, never blocks the meeting pipeline.
+    func enqueue(_ id: UUID) {
+        guard settings().intelligence.claudeSummaries else { return }
+        insightsCache[id] = nil
+        let swap = syncAgent()
+        Task {
+            if let swap { await coordinator.setHarness(swap) }
+            await coordinator.enqueue(id.uuidString)
+            await coordinator.processDue()
+        }
+    }
+
+    /// The Retry / Check again buttons.
+    func retryNow() {
+        let swap = syncAgent()
+        Task {
+            if let swap { await coordinator.setHarness(swap) }
+            await coordinator.retryNow()
+        }
+    }
+
+    func process(includeWaitingForUser: Bool) {
+        guard settings().intelligence.claudeSummaries else { return }
+        let swap = syncAgent()
+        Task {
+            if let swap { await coordinator.setHarness(swap) }
+            await coordinator.processDue(includeWaitingForUser: includeWaitingForUser)
+        }
+    }
+
+    func state(for id: UUID) -> AISummaryState? { states[id.uuidString] }
+
+    func meetingDeleted(_ id: UUID) {
+        insightsCache[id] = nil
+        Task { await coordinator.remove(id.uuidString) }
+        try? memoryStore.update { $0.remove(meetingID: id.uuidString) }
+    }
+
+    private func scheduleWake() {
+        Task {
+            let next = await coordinator.nextWake()
+            await MainActor.run {
+                timer?.invalidate()
+                guard let next else { return }
+                timer = Timer.scheduledTimer(withTimeInterval: max(1, next.timeIntervalSinceNow), repeats: false) { [weak self] _ in
+                    Task { @MainActor in self?.process(includeWaitingForUser: false) }
+                }
+            }
+        }
+    }
+
+    // MARK: - Results
+
+    func workspace(for id: UUID) -> InsightsWorkspace { InsightsWorkspace(meetingDirectory: meetings.store.directory(for: id)) }
+
+    func insights(for id: UUID) -> MeetingInsights? {
+        if let cached = insightsCache[id] { return cached }
+        let loaded = workspace(for: id).loadInsights()
+        insightsCache[id] = loaded
+        return loaded
+    }
+
+    func brief(for event: CalendarMeeting) -> MeetingBrief {
+        BriefBuilder.build(title: event.title, start: event.start, invitees: event.invitees, memory: memoryStore.load())
+    }
+
+    /// Called from the calendar's tick. Builds each brief once, `briefLeadMinutes` before the meeting,
+    /// and keeps it only when there is something to say.
+    func prepareBriefs(for events: [CalendarMeeting], now: Date = Date()) {
+        let due = BriefSchedule.due(events: events.map { ($0.id, $0.start) }, leadMinutes: settings().intelligence.briefLeadMinutes,
+                                    now: now, prepared: preparedBriefs)
+        guard !due.isEmpty else { return }
+        let memory = memoryStore.load()
+        for event in events where due.contains(event.id) {
+            preparedBriefs.insert(event.id)
+            let brief = BriefBuilder.build(title: event.title, start: event.start, invitees: event.invitees, memory: memory)
+            if !brief.isEmpty { briefs[event.id] = brief }
+        }
+        briefs = briefs.filter { id, _ in events.contains { $0.id == id && $0.end > now } }
+    }
+
+    func search(_ query: String, person: String? = nil) -> [MeetingSearch.Hit] {
+        MeetingSearch.search(query, person: person, memory: memoryStore.load())
+    }
+
+    /// The user named a voice: remember it for this meeting and, if allowed, for later meetings.
+    func nameVoice(meetingID: UUID, speakerID: String, name: String, email: String? = nil) {
+        let directory = workspace(for: meetingID).directory
+        var names = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: directory.appendingPathComponent(".speaker-names.json")))) ?? [:]
+        names[speakerID] = name
+        try? JSONEncoder().encode(names).write(to: directory.appendingPathComponent(".speaker-names.json"), options: .atomic)
+        if settings().intelligence.rememberVoices,
+           let voices = try? JSONDecoder().decode([String: [Float]].self, from: Data(contentsOf: directory.appendingPathComponent(".voices.json"))),
+           let embedding = voices[speakerID] {
+            try? voiceprints.update { $0.confirm(name: name, email: email, embedding: embedding) }
+        }
+        if var insights = insights(for: meetingID) {
+            for index in insights.talkTime.indices where insights.talkTime[index].speakerId == speakerID { insights.talkTime[index].name = name }
+            if let index = insights.speakers.firstIndex(where: { $0.speakerId == speakerID }) {
+                insights.speakers[index].name = name; insights.speakers[index].confidence = 1
+            } else {
+                insights.speakers.append(.init(speakerId: speakerID, name: name, confidence: 1, evidence: "Named by you"))
+            }
+            if let invitees = meetings.store.record(meetingID)?.invitees, !invitees.isEmpty {
+                let speakerNames = Dictionary(insights.talkTime.compactMap { t in t.name.map { (t.speakerId, $0) } }, uniquingKeysWith: { a, _ in a })
+                insights.attendees = AttendanceMatcher.reconcile(invitees: invitees, speakerNames: speakerNames, talk: insights.talkTime)
+            }
+            try? workspace(for: meetingID).save(insights)
+            insightsCache[meetingID] = insights
+            insightsRevision += 1
+        }
+    }
+
+    // MARK: - Tickets (action items only)
+
+    func connectedPlatforms() -> Set<MeetingInsights.TicketPlatform> {
+        Set(MeetingInsights.TicketPlatform.allCases.filter { connector(for: $0) != nil })
+    }
+
+    func connector(for platform: MeetingInsights.TicketPlatform) -> (any TicketConnector)? {
+        guard let key = CredentialStore.read(account: TicketCredentialAccount.account(platform), rootURL: root), !key.isEmpty else { return nil }
+        let config = settings().intelligence
+        switch platform {
+        case .linear: return LinearConnector(apiKey: key)
+        case .plain: return PlainConnector(apiKey: key)
+        case .jira:
+            guard let site = URL(string: config.jiraSite), site.scheme == "https", !config.jiraEmail.isEmpty else { return nil }
+            return JiraConnector(site: site, email: config.jiraEmail, apiToken: key)
+        }
+    }
+
+    /// Connects a ticket platform with a pasted API key: no app registration or sign-in flow. The key is
+    /// checked with one read-only call and saved to CredentialStore only if the platform accepts it.
+    /// Returns the account name to show ("Connected as …").
+    func connect(_ platform: MeetingInsights.TicketPlatform, apiKey: String) async throws -> String {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { throw TicketError.missingField("an API key") }
+        let config = settings().intelligence
+        let connector: any TicketConnector
+        switch platform {
+        case .linear: connector = LinearConnector(apiKey: key)
+        case .plain: connector = PlainConnector(apiKey: key)
+        case .jira:
+            guard let site = URL(string: config.jiraSite), site.scheme == "https", site.host != nil else { throw TicketError.missingField("your Jira site address (https://…atlassian.net)") }
+            guard !config.jiraEmail.isEmpty else { throw TicketError.missingField("the email you use for Jira") }
+            connector = JiraConnector(site: site, email: config.jiraEmail, apiToken: key)
+        }
+        let account = try await connector.verify()
+        try CredentialStore.save(key, account: TicketCredentialAccount.account(platform), rootURL: root)
+        insightsRevision += 1
+        return account
+    }
+
+    func disconnect(_ platform: MeetingInsights.TicketPlatform) {
+        CredentialStore.remove(account: TicketCredentialAccount.account(platform), rootURL: root)
+        insightsRevision += 1
+    }
+
+    /// Creates the ticket the user confirmed. A ref that already has a ticket is never created twice.
+    func createTicket(_ draft: TicketDraft) async throws -> CreatedTicket {
+        if let existing = memoryStore.load().items.first(where: { $0.ref == draft.actionItemRef })?.ticket {
+            return CreatedTicket(platform: existing.platform, key: existing.key, url: existing.url)
+        }
+        guard let connector = connector(for: draft.platform) else { throw TicketError.notConnected(draft.platform) }
+        // A second click while the first request is in flight must not make a second ticket.
+        guard creatingTickets.insert(draft.actionItemRef).inserted else { throw TicketError.inProgress }
+        defer { creatingTickets.remove(draft.actionItemRef) }
+        let created = try await connector.create(draft)
+        try? memoryStore.update { $0.attachTicket(.init(platform: created.platform, key: created.key, url: created.url), to: draft.actionItemRef) }
+        insightsRevision += 1
+        return created
+    }
+
+    func ticket(for ref: String) -> MeetingMemory.TicketRef? { memoryStore.load().items.first { $0.ref == ref }?.ticket }
+
+    // MARK: - Pipeline
+
+    private struct Snapshot: Sendable {
+        var record: MeetingRecord
+        var directory: URL
+        var config: MeetingIntelligenceSettings
+        var userName: String?
+        var platforms: [MeetingInsights.TicketPlatform]
+    }
+
+    private func snapshot(_ id: String) -> Snapshot? {
+        guard let uuid = UUID(uuidString: id), let record = meetings.store.record(uuid),
+              record.segments.contains(where: { !$0.text.isEmpty }) else { return nil }
+        let name = record.microphoneLabel == "Microphone" ? NSFullUserName().split(separator: " ").first.map(String.init) : record.microphoneLabel
+        return Snapshot(record: record, directory: meetings.store.directory(for: uuid), config: settings().intelligence,
+                        userName: name, platforms: connectedPlatforms().sorted { $0.rawValue < $1.rawValue })
+    }
+
+    nonisolated private func prepareJob(_ id: String) async throws -> SummaryJobInput? {
+        guard let snap = await MainActor.run(body: { self.snapshot(id) }) else { return nil }
+        let record = snap.record
+        let workspace = InsightsWorkspace(meetingDirectory: snap.directory)
+        // 1. Who spoke when (on device). A diarization failure only loses speaker detail.
+        let chunks = record.segments.map { (relative: $0.id, start: $0.start, duration: $0.duration, track: $0.track) }
+        let diarized = try? await diarizer.diarize(meetingDirectory: snap.directory, chunks: chunks)
+        var transcript = InsightsTranscript(entries: record.segments.filter { !$0.text.isEmpty }.map {
+            .init(id: $0.id, start: $0.start, end: $0.start + $0.duration, track: $0.track, text: $0.text)
+        }, duration: max(record.duration, record.segments.map { $0.start + $0.duration }.max() ?? 0), turns: diarized?.turns ?? [])
+        if transcript.turns.isEmpty {
+            // No diarization: one voice per track keeps talk time meaningful.
+            transcript.entries = transcript.entries.map { var e = $0; e.speakerId = e.track == "microphone" ? "M1" : "S1"; return e }
+        }
+        transcript = transcript.assigningSpeakers()
+        // 2. Languages per entry (code-switched English/Hindi/Kannada).
+        transcript = LanguageTagger(detector: NaturalLanguageDetector.detect).tag(transcript)
+        // 3. Speakers: the microphone's main voice is the user; stored voiceprints name the rest.
+        let voices = diarized?.embeddings ?? [:]
+        if !voices.isEmpty { try? JSONEncoder().encode(voices).write(to: workspace.directory.appendingPathComponent(".voices.json"), options: .atomic) }
+        let named = snap.config.rememberVoices ? voiceprints.load().name(voices: voices) : [:]
+        let userVoice = TalkTimeCalculator.compute(transcript).first { $0.speakerId.hasPrefix("M") }?.speakerId ?? "M1"
+        let userNames = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: workspace.directory.appendingPathComponent(".speaker-names.json")))) ?? [:]
+        let speakerIDs = Set(transcript.turns.map(\.speakerId) + transcript.entries.compactMap(\.speakerId))
+        let profiles = speakerIDs.sorted().map { id in
+            SpeakerProfile(id: id, track: id.hasPrefix("M") ? "microphone" : "system", knownName: userNames[id] ?? named[id]?.name,
+                           voiceprintMatch: named[id].map { Double($0.score) }, isUser: id == userVoice)
+        }
+        // 4. Memory: open items with the same people and topic threads that look related.
+        let invitees = record.invitees ?? []
+        let people = MeetingMemory.keys(for: [], invitees: invitees)
+        let memory = memoryStore.load()
+        var carried = memory.carryOver(people: people, before: record.createdAt)
+        var candidates = memory.topicCandidates(transcript: transcript.entries.map(\.text).joined(separator: " "), people: people, before: record.createdAt)
+        // 5. Redact everything that leaves the Mac, with one shared numbering.
+        var redactions: [String: String] = [:]
+        var notes = record.userNotes
+        if let redactor = snap.config.redactor {
+            var texts = transcript.entries.map(\.text) + carried.map(\.text) + candidates.map(\.title) + candidates.flatMap(\.recentDecisions)
+            if let userNotes = notes { texts.append(userNotes) }
+            let result = redactor.redact(texts)
+            var output = result.texts[...]
+            for index in transcript.entries.indices { transcript.entries[index].text = output.removeFirst() }
+            for index in carried.indices { carried[index].text = output.removeFirst() }
+            for index in candidates.indices { candidates[index].title = output.removeFirst() }
+            for index in candidates.indices {
+                candidates[index].recentDecisions = candidates[index].recentDecisions.map { _ in output.removeFirst() }
+            }
+            if notes != nil { notes = output.removeFirst() }
+            redactions = result.replacements
+        }
+        let cues = AudioCueDetector.detect(transcript, loudness: diarized?.loudness ?? [])
+        let context = InsightsContext(meetingTitle: record.title, meetingDate: record.createdAt, userName: snap.userName, speakers: profiles,
+                                      invitees: invitees, carriedOver: carried, topicCandidates: candidates, audioCues: cues,
+                                      connectedPlatforms: snap.platforms, summaryLanguage: snap.config.summaryLanguage,
+                                      userNotes: notes, redactionApplied: snap.config.redactor != nil)
+        return SummaryJobInput(meetingID: id, workspace: workspace, transcript: transcript, context: context, redactions: redactions,
+                               invitees: invitees, mcpServers: evidenceServer(workspace: workspace, config: snap.config),
+                               preferences: snap.config.agentPreferences)
+    }
+
+    nonisolated private func evidenceServer(workspace: InsightsWorkspace, config: MeetingIntelligenceSettings) -> [MCPServerSpec] {
+        guard let binary = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("openscribe-mcp"),
+              FileManager.default.isExecutableFile(atPath: binary.path) else { return [] }
+        return [MCPServerSpec(name: EvidenceServer.serverName, command: binary.path, arguments: ["--evidence", workspace.directory.path],
+                              environment: ["OPENSCRIBE_DATA_DIR": root.path, "OPENSCRIBE_REDACT": config.redactBeforeAI ? "1" : "0",
+                                            "OPENSCRIBE_REDACT_TERMS": config.redactionTerms.joined(separator: "\n")])]
+    }
+
+    private func finish(_ id: String, insights: MeetingInsights) throws {
+        guard let uuid = UUID(uuidString: id), let record = meetings.store.record(uuid) else { return }
+        try memoryStore.update { $0.ingest(meetingID: id, title: record.title, date: record.createdAt, invitees: record.invitees ?? [], insights: insights) }
+        if let store = settings().intelligence.decisionStore {
+            do {
+                try store.log(DecisionLogEntry(meetingID: id, meetingTitle: record.title, date: record.createdAt, insights: insights))
+                lastDecisionLogError = nil
+            } catch {
+                lastDecisionLogError = "Decisions couldn't be written to \(store.name): \(error.localizedDescription)"
+            }
+        }
+        insightsCache[uuid] = insights
+        insightsRevision += 1
+    }
+}
+
+/// NaturalLanguage's guesses merged with script and romanized-Hindi detection, which NL misses.
+enum NaturalLanguageDetector {
+    private static let likely: Set<String> = ["en", "hi", "kn", "ta", "te", "ml", "mr", "bn", "gu", "pa", "ur", "es", "fr", "de", "pt", "ja", "zh-Hans", "ar"]
+    static let detect: @Sendable (String) -> [String] = { text in
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(text)
+        // Short code-switched lines make NL guess odd languages (Tagalog, Indonesian); keep the ones these
+        // meetings actually use.
+        var found = recognizer.languageHypotheses(withMaximum: 3).filter { $0.value >= 0.25 && likely.contains($0.key.rawValue) }
+            .sorted { $0.value > $1.value }.map { $0.key.rawValue }
+        for language in LanguageTagger().languages(in: text) where !found.contains(language) { found.append(language) }
+        return found
+    }
+}

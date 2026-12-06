@@ -1,4 +1,5 @@
 import Foundation
+import OpenScribeInsights
 
 struct AudioChunkDescriptor: Codable, Equatable {
     var filename: String
@@ -130,6 +131,9 @@ struct MeetingRecord: Codable, Identifiable {
     var userNotes: String?
     /// The transcript was too short to summarize automatically; waiting for the user to decide.
     var summaryNeedsConfirmation: Bool?
+    /// The calendar event this recording belongs to, and who was invited (for attendance and briefs).
+    var calendarEventID: String?
+    var invitees: [Invitee]?
 
     var wordCount: Int { segments.reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count } }
 
@@ -162,6 +166,7 @@ extension MeetingRecord {
         case id, title, createdAt, duration, status, summarizeOnStop, liveTranscription
         case includesMicrophone, includesSystemAudio, settings, segments, summary
         case recoveryNotice, lastError, microphoneLabel, systemLabel, userNotes, summaryNeedsConfirmation
+        case calendarEventID, invitees
     }
 
     init(from decoder: Decoder) throws {
@@ -184,6 +189,8 @@ extension MeetingRecord {
         systemLabel = try values.decodeIfPresent(String.self, forKey: .systemLabel) ?? "System audio"
         userNotes = try values.decodeIfPresent(String.self, forKey: .userNotes)
         summaryNeedsConfirmation = try values.decodeIfPresent(Bool.self, forKey: .summaryNeedsConfirmation)
+        calendarEventID = try values.decodeIfPresent(String.self, forKey: .calendarEventID)
+        invitees = try? values.decodeIfPresent([Invitee].self, forKey: .invitees)
     }
 }
 

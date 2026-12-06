@@ -382,6 +382,8 @@ struct AppSettings: Codable, Equatable {
     var phoneClipboardFromPhone = true
     /// Paired phones transcribe press-to-talk themselves with this Mac's transcription connection, sending only text.
     var phoneTranscribesLocally = true
+    /// Claude Code summaries, privacy, ticket and decision-log settings (docs/MEETING-INTELLIGENCE.md).
+    var intelligence = MeetingIntelligenceSettings()
 
     private enum CodingKeys: String, CodingKey {
         case speechProvider, speechBaseURL, speechModel
@@ -396,6 +398,7 @@ struct AppSettings: Codable, Equatable {
         case shortcuts, shortcutBindings, flowbarPlacement, meetingMicrophone, meetingSystemAudio, meetingSummarize
         case cloudSyncEnabled, cloudServerURL, cloudSyncScreenshots, cloudSyncRecordings
         case phoneLinkEnabled, phoneClipboardToPhone, phoneClipboardFromPhone, phoneTranscribesLocally
+        case intelligence
     }
 
     init() {}
@@ -473,6 +476,7 @@ struct AppSettings: Codable, Equatable {
         phoneClipboardToPhone = try container.decodeIfPresent(Bool.self, forKey: .phoneClipboardToPhone) ?? true
         phoneClipboardFromPhone = try container.decodeIfPresent(Bool.self, forKey: .phoneClipboardFromPhone) ?? true
         phoneTranscribesLocally = try container.decodeIfPresent(Bool.self, forKey: .phoneTranscribesLocally) ?? true
+        intelligence = (try? container.decodeIfPresent(MeetingIntelligenceSettings.self, forKey: .intelligence)) ?? MeetingIntelligenceSettings()
     }
 }
 
