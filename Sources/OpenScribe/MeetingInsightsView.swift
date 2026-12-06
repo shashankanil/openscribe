@@ -333,7 +333,7 @@ struct InsightsSummaryView: View {
         case .mixed: lead = "Mixed overall."
         case .neutral: lead = "Calm and matter-of-fact."
         }
-        return tense.isEmpty ? lead : "\(lead) Tension around \(ListFormatter.localizedString(byJoining: Array(tense.prefix(2)))."
+        return tense.isEmpty ? lead : "\(lead) Tension around \(ListFormatter.localizedString(byJoining: Array(tense.prefix(2))))."
     }
 
     private struct Moment { var symbol: String; var color: Color; var title: String; var topic: String; var at: Double }
