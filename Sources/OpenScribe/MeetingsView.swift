@@ -501,7 +501,10 @@ struct MeetingDetailView: View {
 
     @ViewBuilder private var summaryTab: some View {
         VStack(alignment: .leading, spacing: 16) {
-            if !isActive { AISummaryStatusBanner(meetingID: record.id, intelligence: intelligence) }
+            if !isActive {
+                AISummaryStatusBanner(meetingID: record.id, intelligence: intelligence,
+                                      offerSummary: insights == nil && !meetings.isBusy && record.segments.contains { !$0.text.isEmpty })
+            }
             if let insights {
                 InsightsSummaryView(record: record, insights: insights, intelligence: intelligence, playback: playback,
                                     openActions: { withAnimation(FlowTheme.spring) { tab = .actions } })

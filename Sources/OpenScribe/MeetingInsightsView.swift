@@ -100,6 +100,8 @@ extension SectionHeading where Trailing == EmptyView {
 struct AISummaryStatusBanner: View {
     let meetingID: UUID
     @ObservedObject var intelligence: MeetingIntelligence
+    /// Offer to summarize when the meeting has a transcript but no AI summary and none is queued.
+    var offerSummary = false
 
     var body: some View {
         if let state = intelligence.state(for: meetingID) {
@@ -123,6 +125,11 @@ struct AISummaryStatusBanner: View {
             case .done:
                 EmptyView()
             }
+        } else if offerSummary {
+            FlowBanner(symbol: "sparkles", title: "No AI summary for this meeting yet",
+                       detail: "\(intelligence.agentName) can write one: topics, decisions, action items and follow-ups.") {
+                Button("Get AI summary") { intelligence.summarize(meetingID) }.buttonStyle(.flow(.primary, size: .small))
+            }
         }
     }
 
@@ -132,9 +139,18 @@ struct AISummaryStatusBanner: View {
         switch availability {
         case .notInstalled:
             FlowBanner(symbol: "exclamationmark.triangle.fill", tint: FlowTheme.warning, title: message,
-                       detail: "This meeting is saved and will be summarized as soon as it’s installed.") {
-                Button("How to install") { NSWorkspace.shared.open(MeetingIntelligence.installHelpURL) }.buttonStyle(.flow(.ghost, size: .small))
+                       detail: setupDetail ?? "This meeting is saved and will be summarized as soon as it’s set up.") {
+                if intelligence.canInstallAgent {
+                    if intelligence.agentSetup == .installing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Button("Set up") { intelligence.installAgent() }.buttonStyle(.flow(.primary, size: .small))
+                    }
+                } else {
+                    Button("How to install") { NSWorkspace.shared.open(MeetingIntelligence.installHelpURL) }.buttonStyle(.flow(.ghost, size: .small))
+                }
                 Button("Check again") { intelligence.retryNow() }.buttonStyle(.flow(.secondary, size: .small))
+                    .disabled(intelligence.agentSetup == .installing)
             }
         case .notSignedIn:
             FlowBanner(symbol: "exclamationmark.triangle.fill", tint: FlowTheme.warning, title: message,
@@ -146,6 +162,14 @@ struct AISummaryStatusBanner: View {
                 Button { intelligence.retryNow() } label: { Label("Retry", systemImage: "arrow.clockwise") }
                     .buttonStyle(.flow(.primary, size: .small))
             }
+        }
+    }
+
+    private var setupDetail: String? {
+        switch intelligence.agentSetup {
+        case .installing: return "Setting up \(intelligence.agentName)… this takes about a minute."
+        case .failed(let message): return message
+        case .idle: return nil
         }
     }
 

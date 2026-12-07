@@ -17,6 +17,9 @@ final class MeetingIntelligence: ObservableObject {
     /// The agent's Model / Effort options from the last check, for the Settings pickers.
     @Published private(set) var agentOptions: [AgentConfigOption] = []
     @Published private(set) var agentName = "Claude Code"
+    /// One-click setup of Claude Code's ACP adapter (Settings → Meetings & AI, and the meeting banner).
+    enum AgentSetup: Equatable { case idle, installing, failed(String) }
+    @Published private(set) var agentSetup = AgentSetup.idle
     private var agentKey = ""
     @Published private(set) var lastDecisionLogError: String?
     @Published private(set) var insightsRevision = 0
@@ -80,8 +83,36 @@ final class MeetingIntelligence: ObservableObject {
 
     private static func makeHarness(_ config: MeetingIntelligenceSettings, root: URL) -> ACPHarness {
         AgentRegistry.harness(id: config.agentID, custom: config.customAgent,
-                              managedBinDirectory: root.appendingPathComponent("Agents/node_modules/.bin").path)
+                              managedBinDirectory: installer(root: root).binDirectory.path)
     }
+
+    private static func installer(root: URL) -> AgentInstaller {
+        AgentInstaller(directory: root.appendingPathComponent("Agents", isDirectory: true))
+    }
+
+    /// Installs Claude Code's ACP adapter into OpenScribe's own folder (no Terminal, no admin rights),
+    /// then checks again and runs any meetings that were waiting for it.
+    func installAgent() {
+        guard agentSetup != .installing else { return }
+        agentSetup = .installing
+        let installer = Self.installer(root: root)
+        Task {
+            do {
+                try await installer.install(package: ClaudeCodeHarness.npmPackage, executable: ClaudeCodeHarness.agentExecutable)
+                agentSetup = .idle
+                refreshAgent()
+                retryNow()
+            } catch {
+                agentSetup = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Whether the one-click setup applies: Claude Code is the chosen agent and isn't installed.
+    var canInstallAgent: Bool { settings().intelligence.agentID == AgentRegistry.claudeCodeID && availability == .notInstalled }
+
+    /// Asks for an AI summary of a meeting that never had one (recorded before AI summaries, or with them off).
+    func summarize(_ id: UUID) { enqueue(id, force: true) }
 
     /// Swaps the agent when Settings changed it. Model and effort need no swap: they're applied per session.
     /// Returns the new harness for the caller to install before its next coordinator call, so the swap
@@ -121,8 +152,8 @@ final class MeetingIntelligence: ObservableObject {
     // MARK: - Queue
 
     /// Called when a transcript is ready. Never throws, never blocks the meeting pipeline.
-    func enqueue(_ id: UUID) {
-        guard settings().intelligence.claudeSummaries else { return }
+    func enqueue(_ id: UUID, force: Bool = false) {
+        guard force || settings().intelligence.claudeSummaries else { return }
         insightsCache[id] = nil
         let swap = syncAgent()
         Task {
@@ -346,7 +377,13 @@ final class MeetingIntelligence: ObservableObject {
         let workspace = InsightsWorkspace(meetingDirectory: snap.directory)
         // 1. Who spoke when (on device). A diarization failure only loses speaker detail.
         let chunks = record.segments.map { (relative: $0.id, start: $0.start, duration: $0.duration, track: $0.track) }
-        let diarized = try? await diarizer.diarize(meetingDirectory: snap.directory, chunks: chunks)
+        // The first run downloads the diarization models; a slow or stuck download must not hold the
+        // summary back, so after a few minutes it goes ahead without speaker detail.
+        let diarizer = self.diarizer
+        let directory = snap.directory
+        let diarized = await Self.result(within: Self.diarizationTimeout) {
+            try await diarizer.diarize(meetingDirectory: directory, chunks: chunks)
+        }
         var transcript = InsightsTranscript(entries: record.segments.filter { !$0.text.isEmpty }.map {
             .init(id: $0.id, start: $0.start, end: $0.start + $0.duration, track: $0.track, text: $0.text)
         }, duration: max(record.duration, record.segments.map { $0.start + $0.duration }.max() ?? 0), turns: diarized?.turns ?? [])
@@ -401,6 +438,23 @@ final class MeetingIntelligence: ObservableObject {
                                preferences: snap.config.agentPreferences)
     }
 
+    nonisolated static let diarizationTimeout: TimeInterval = 300
+
+    /// The work's result, or nil if it fails or takes longer than `seconds`. The work is cancelled on timeout.
+    nonisolated static func result<T: Sendable>(within seconds: TimeInterval, _ work: @escaping @Sendable () async throws -> T) async -> T? {
+        let gate = OnceGate()
+        return await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
+            let task = Task {
+                let value = try? await work()
+                if gate.claim() { continuation.resume(returning: value) }
+            }
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                if gate.claim() { task.cancel(); continuation.resume(returning: nil) }
+            }
+        }
+    }
+
     nonisolated private func evidenceServer(workspace: InsightsWorkspace, config: MeetingIntelligenceSettings) -> [MCPServerSpec] {
         guard let binary = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("openscribe-mcp"),
               FileManager.default.isExecutableFile(atPath: binary.path) else { return [] }
@@ -423,6 +477,13 @@ final class MeetingIntelligence: ObservableObject {
         insightsCache[uuid] = insights
         insightsRevision += 1
     }
+}
+
+/// Lets exactly one of several racing callers through.
+final class OnceGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+    func claim() -> Bool { lock.lock(); defer { lock.unlock() }; if claimed { return false }; claimed = true; return true }
 }
 
 /// NaturalLanguage's guesses merged with script and romanized-Hindi detection, which NL misses.

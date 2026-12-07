@@ -71,6 +71,13 @@ struct MeetingsAISettingsView: View {
     }
 
     private var statusStrip: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            statusLine
+            setupFailure
+        }
+    }
+
+    private var statusLine: some View {
         HStack(spacing: 8) {
             switch intelligence.availability {
             case .ready?:
@@ -91,13 +98,30 @@ struct MeetingsAISettingsView: View {
                 Text("Checking \(intelligence.agentName)…").font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted)
             }
             Spacer()
-            if intelligence.availability == .notInstalled, config.agentID == AgentRegistry.claudeCodeID {
-                Button("How to install") { NSWorkspace.shared.open(MeetingIntelligence.installHelpURL) }.buttonStyle(.flow(.ghost, size: .small))
+            if intelligence.canInstallAgent {
+                if intelligence.agentSetup == .installing {
+                    ProgressView().controlSize(.small)
+                    Text("Setting up…").font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted)
+                } else {
+                    Button("Set up") { intelligence.installAgent() }.buttonStyle(.flow(.primary, size: .small))
+                }
             }
             Button("Check again") { intelligence.refreshAgent() }.buttonStyle(.flow(.ghost, size: .small))
+                .disabled(intelligence.agentSetup == .installing)
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
         .background(FlowTheme.surfaceMuted)
+    }
+
+    @ViewBuilder private var setupFailure: some View {
+        if case .failed(let message) = intelligence.agentSetup, intelligence.canInstallAgent {
+            HStack(alignment: .top, spacing: 8) {
+                Text(message).font(.system(size: 11.5)).foregroundStyle(FlowTheme.warning).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("How to install") { NSWorkspace.shared.open(MeetingIntelligence.installHelpURL) }.buttonStyle(.flow(.ghost, size: .small))
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8)
+        }
     }
 
     private var customAgentFields: some View {

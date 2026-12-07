@@ -241,12 +241,15 @@ final class MeetingController: ObservableObject {
                 }
                 guard record.segments.contains(where: { !$0.text.isEmpty }) else { throw MeetingError.noAudio }
                 var summarizeResult = summarizeResult
-                if summarizeResult && !summarizeOnly && record.wordCount < Self.summaryMinimumWords {
+                let tooShort = !summarizeOnly && record.wordCount < Self.summaryMinimumWords
+                if summarizeResult && tooShort {
                     summarizeResult = false
                     record.summaryNeedsConfirmation = true
                     shortMeeting = id
                 }
-                if summarizeResult { onTranscriptReady?(id) }
+                // The AI agent's summary has its own switch (Meetings & AI), so it doesn't depend on
+                // whether the basic summary is on. Very short meetings wait for "Summarize anyway".
+                if !tooShort { onTranscriptReady?(id) }
                 if summarizeResult {
                     record.status = .summarizing
                     try saveProgress(record)
