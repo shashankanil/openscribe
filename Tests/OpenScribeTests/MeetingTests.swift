@@ -209,8 +209,11 @@ final class MeetingTests: XCTestCase {
         URLProtocol.registerClass(MeetingURLProtocol.self)
         defer { URLProtocol.unregisterClass(MeetingURLProtocol.self) }
         let controller = MeetingController(store: store, speechKey: { "test" }, languageKey: { "test" })
+        var aiRequests = 0
+        controller.onTranscriptReady = { _ in aiRequests += 1 }
         controller.process(record.id)
         await controller.waitUntilIdle()
+        XCTAssertEqual(aiRequests, 0, "a very short meeting doesn't go to the AI agent until confirmed either")
         // A few words aren't summarized until the user confirms; it may have been started by mistake.
         let transcribed = try XCTUnwrap(store.record(record.id))
         XCTAssertEqual(transcribed.status, .ready)
@@ -224,6 +227,7 @@ final class MeetingTests: XCTestCase {
         await controller.waitUntilIdle()
         let result = try XCTUnwrap(store.record(record.id))
         XCTAssertNil(controller.shortMeeting)
+        XCTAssertEqual(aiRequests, 1)
         XCTAssertNil(result.summaryNeedsConfirmation)
         XCTAssertTrue(result.markdown.contains("Ship Friday [00:00]"))
         XCTAssertEqual(MeetingStore(root: root).record(record.id)?.status, .ready)

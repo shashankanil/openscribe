@@ -320,6 +320,34 @@ final class SummaryCoordinatorTests: XCTestCase {
         XCTAssertEqual(queue.state("m1")?.phase, .waiting)
     }
 
+    func testMeetingQueuedDuringARunIsNotDropped() async throws {
+        // A meeting finishes while another is being summarized: its processDue arrives mid-run.
+        let root = temporaryDirectory()
+        let saved = Box<[String: MeetingInsights]>([:])
+        let coordinatorBox = Box<SummaryCoordinator?>(nil)
+        let prompts = Box(0)
+        let harness = scriptedHarness {
+            .healthy(onPrompt: { message, agent in
+                prompts.value += 1
+                let first = prompts.value == 1
+                Task {
+                    if first, let coordinator = coordinatorBox.value {
+                        await coordinator.enqueue("m2")
+                        await coordinator.processDue()
+                    }
+                    agent.update(["sessionUpdate": "agent_message_chunk", "content": ["type": "text", "text": .string(sampleReply)]])
+                    agent.reply(to: message, ["stopReason": "end_turn"])
+                }
+            })
+        }
+        let (coordinator, queue) = makeCoordinator(harness: harness, root: root, clock: Box(Date()), saved: saved)
+        coordinatorBox.value = coordinator
+        await coordinator.enqueue("m1")
+        await coordinator.processDue()
+        XCTAssertEqual(queue.state("m1")?.phase, .done)
+        XCTAssertEqual(queue.state("m2")?.phase, .done, "the second meeting runs in the same pass instead of waiting for the next app activation")
+    }
+
     func testQueueSurvivesRestart() async throws {
         let root = temporaryDirectory()
         try SummaryQueueStore(root: root).set("m1", AISummaryState(phase: .running, updatedAt: Date()))

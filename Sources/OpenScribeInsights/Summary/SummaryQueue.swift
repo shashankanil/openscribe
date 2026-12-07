@@ -142,6 +142,8 @@ public actor SummaryCoordinator {
     private let completion: Completion
     private var observer: StateObserver?
     private var running = false
+    private var rerun = false
+    private var rerunIncludesWaiting = false
     private var current: (any HarnessSession)?
     public private(set) var availability: HarnessAvailability?
     /// Models, effort and other choices the agent reported at the last probe, for the Settings pickers.
@@ -194,9 +196,26 @@ public actor SummaryCoordinator {
     /// Called on launch, app activation, wake and timer ticks. Meetings waiting on the user (install or
     /// sign-in) are re-checked only when `includeWaitingForUser` is true, so polling stays cheap.
     public func processDue(includeWaitingForUser: Bool = false) async {
-        guard !running else { return }
+        // A call that arrives mid-run (a meeting finished while another was being summarized) is not
+        // dropped: the running pass goes round again once it's done.
+        guard !running else {
+            rerun = true
+            rerunIncludesWaiting = rerunIncludesWaiting || includeWaitingForUser
+            return
+        }
         running = true
         defer { running = false }
+        var includeWaiting = includeWaitingForUser
+        while true {
+            rerun = false
+            rerunIncludesWaiting = false
+            await processPass(includeWaitingForUser: includeWaiting)
+            guard rerun else { return }
+            includeWaiting = rerunIncludesWaiting
+        }
+    }
+
+    private func processPass(includeWaitingForUser: Bool) async {
         let due = queue.due(now: now(), includeWaitingForUser: includeWaitingForUser)
         guard !due.isEmpty else { return }
         // Classify once before starting any session.
