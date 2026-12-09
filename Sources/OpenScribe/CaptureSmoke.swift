@@ -43,7 +43,9 @@ enum CaptureSmoke {
         print("recording from \(first)")
         await pause(2)
 
-        guard let source = MicrophoneDevice.resolve(requestedUID: "") else { return finish("capture-failure no microphone", 1) }
+        guard let source = MicrophoneDevice.resolve(requestedUID: ""), !source.id.isEmpty else {
+            return finish("capture-failure the default microphone isn't in the device list", 1)
+        }
         aggregate = makeAggregate(of: source.id)
         guard let aggregate else { return finish("capture-failure could not add a test input device", 1) }
         setDefaultInput(aggregate)

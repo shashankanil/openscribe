@@ -15,6 +15,10 @@ final class SystemAudioRecorder: NSObject, SCStreamDelegate {
     private var receiver: SystemAudioReceiver?
     private var recoveryTask: Task<Void, Never>?
     private var isActive = false
+    /// Stops in a row that came soon after a (re)start. Only a stream that ran for a while resets it,
+    /// so a stream that keeps dying right away is retried less and less often instead of every second.
+    private var failureStreak = 0
+    private var streamStartedAt = Date.distantPast
     private let queue = DispatchQueue(label: "OpenScribe.meeting.system-audio")
     /// The recording cannot continue (see the type's notes).
     var onFailure: ((Error) -> Void)?
@@ -28,6 +32,7 @@ final class SystemAudioRecorder: NSObject, SCStreamDelegate {
         }
         self.receiver = receiver
         isActive = true
+        failureStreak = 0
         do { try await startStream(receiver) }
         catch {
             isActive = false
@@ -68,6 +73,7 @@ final class SystemAudioRecorder: NSObject, SCStreamDelegate {
             try? await stream.stopCapture()
             throw CancellationError()
         }
+        streamStartedAt = Date()
     }
 
     func stop() async throws {
@@ -102,19 +108,27 @@ final class SystemAudioRecorder: NSObject, SCStreamDelegate {
         guard isActive else { return }
         recoveryTask?.cancel()
         recoveryTask = nil
+        // Nothing more can be stored; stop capturing now rather than whenever the meeting next stops.
+        // `isActive` stays set so `stop()` still closes the files written so far.
+        if error is RecorderError, let stream {
+            self.stream = nil
+            Task { try? await stream.stopCapture() }
+        }
         onStatus?(nil)
         onFailure?(error)
     }
 
     private func recover(after error: Error) {
         guard isActive, recoveryTask == nil, let receiver else { return }
+        failureStreak = Date().timeIntervalSince(streamStartedAt) > 10 ? 0 : failureStreak + 1
         NSLog("OpenScribe system audio stopped (%@); restarting", (error as NSError).description)
         onStatus?("System audio interrupted. Reconnecting…")
+        let streak = failureStreak
         recoveryTask = Task { [weak self] in
-            var attempt = 0
+            var attempt = streak
             while !Task.isCancelled {
                 // Give the display change or screen share that caused this a moment to settle.
-                let delay = attempt == 0 ? 0.5 : min(5, Double(attempt))
+                let delay = attempt == 0 ? 0.5 : min(10, Double(attempt))
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 guard let self, self.isActive, !Task.isCancelled else { return }
                 do {

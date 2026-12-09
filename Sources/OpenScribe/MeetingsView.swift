@@ -466,6 +466,7 @@ struct MeetingDetailView: View {
 
     private var liveDetail: String {
         if let notice = meetings.captureNotice { return notice }
+        if meetings.isPaused, let error = meetings.error { return UserNotice.summary(error) }
         if let error = meetings.liveError { return UserNotice.summary(error) }
         if meetings.isBusy && !meetings.progress.isEmpty { return meetings.progress }
         if !meetings.liveProgress.isEmpty { return meetings.liveProgress }

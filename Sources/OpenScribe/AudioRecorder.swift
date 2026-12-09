@@ -41,6 +41,12 @@ final class AudioRecorder: ObservableObject {
     private var timelineOrigin: TimeInterval?
     private var boundDeviceID: AudioDeviceID?
     private var boundFormat: AVAudioFormat?
+    /// The format the chunk store is writing, which can differ from `boundFormat` after a failed restart.
+    private var storeFormat: AVAudioFormat?
+    /// When the microphone was first found missing in the current outage; dictation gives up 3 s later.
+    private var lostSince: Date?
+    /// Restarts in a row for a device that never delivered audio; each one waits longer.
+    private var stallRestarts = 0
     private var recoveryTask: Task<Void, Never>?
     private var watchdogTask: Task<Void, Never>?
     private var hardwareListeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
@@ -82,6 +88,7 @@ final class AudioRecorder: ObservableObject {
             .appendingPathComponent("openscribe-recording-\(UUID().uuidString)", isDirectory: true)
         chunkStore.liveSink = liveSink
         try chunkStore.begin(format: format, directoryURL: directory)
+        storeFormat = format
         inputLevel = 0
         inputLevels = Array(repeating: 0.04, count: inputLevels.count)
         isRecording = true
@@ -97,8 +104,9 @@ final class AudioRecorder: ObservableObject {
             startedAt = nil
             throw error
         }
+        lostSince = nil
+        stallRestarts = 0
         bind(device, format: format)
-        deviceNotice = nil
         startFollowingDevices()
     }
 
@@ -150,10 +158,13 @@ final class AudioRecorder: ObservableObject {
 
     private func bind(_ device: MicrophoneDevice, format: AVAudioFormat) {
         let changed = boundDeviceID != nil && boundDeviceID != device.deviceID
+        let wasLost = deviceNotice != nil
         boundDeviceID = device.deviceID
         boundFormat = format
         activeDeviceName = device.name
-        if changed { onDeviceChange?(device.name) }
+        deviceNotice = nil
+        lostSince = nil
+        if changed || wasLost { onDeviceChange?(device.name) }
     }
 
     private func teardownEngine() {
@@ -184,8 +195,10 @@ final class AudioRecorder: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let self, !Task.isCancelled else { return }
-                if self.isRecording, self.externalFormat == nil, self.recoveryTask == nil,
-                   self.bufferClock.secondsSinceLastBuffer > Self.stallInterval {
+                guard self.isRecording, self.externalFormat == nil, self.recoveryTask == nil else { continue }
+                if self.bufferClock.hasDelivered { self.stallRestarts = 0 }
+                if self.bufferClock.secondsSinceLastBuffer > self.stallThreshold {
+                    if !self.bufferClock.hasDelivered { self.stallRestarts += 1 }
                     self.scheduleRecovery(force: true, delay: 0)
                 }
             }
@@ -222,28 +235,37 @@ final class AudioRecorder: ObservableObject {
     }
     private var pendingForce = false
 
+    /// How long without audio counts as stalled. A freshly opened device gets longer: Bluetooth headsets
+    /// can take several seconds to switch into call mode. A device that never delivers anything (a virtual
+    /// microphone whose app isn't running) is retried less and less often.
+    private var stallThreshold: TimeInterval {
+        bufferClock.hasDelivered ? Self.stallInterval : min(30, 6 * pow(2, Double(min(stallRestarts, 3))))
+    }
+
     private func recover(force: Bool) async {
-        let began = Date()
         var attempt = 0
         while isRecording, externalFormat == nil, !Task.isCancelled {
             let target = MicrophoneDevice.resolve(requestedUID: requestedDeviceUID)
             if let target {
-                let healthy = engine.isRunning && bufferClock.secondsSinceLastBuffer <= Self.stallInterval
+                let healthy = engine.isRunning && bufferClock.secondsSinceLastBuffer <= stallThreshold
                 if attempt == 0, target.deviceID == boundDeviceID, healthy, !force || formatUnchanged { return }
                 do {
                     try restart(on: target)
-                    if deviceNotice != nil { deviceNotice = nil; onDeviceChange?(target.name) }
                     return
                 } catch {
                     NSLog("OpenScribe microphone restart on %@ failed: %@", target.name, error.localizedDescription)
                 }
             }
-            if deviceNotice == nil {
+            // The outage is timed from its first failure, however many device events restart recovery.
+            let lost = lostSince ?? Date()
+            lostSince = lost
+            // A device that is present but not ready yet usually starts on the next try; don't cry wolf.
+            if deviceNotice == nil, target == nil || attempt >= 3 {
                 deviceNotice = "Microphone disconnected. Recording resumes when one is available."
                 activeDeviceName = nil
                 onDeviceChange?(nil)
             }
-            if !waitsForDevice, Date().timeIntervalSince(began) > 3 {
+            if !waitsForDevice, Date().timeIntervalSince(lost) > 3 {
                 onInterruption?(RecorderError.noInputDevice)
                 return
             }
@@ -263,13 +285,18 @@ final class AudioRecorder: ObservableObject {
         let format: AVAudioFormat
         do { format = try prepareEngine(on: device.deviceID) } catch { teardownEngine(); throw error }
         // One WAV section holds one format; a different microphone may use another sample rate.
-        if boundFormat.map({ !$0.isEqual(format) }) ?? true { chunkStore.changeFormat(format) }
+        if storeFormat.map({ !$0.isEqual(format) }) ?? true {
+            chunkStore.changeFormat(format)
+            storeFormat = format
+        }
         do { try runEngine(format: format) } catch { teardownEngine(); throw error }
         bind(device, format: format)
     }
 
     /// What AVAudioEngine posts when a device it uses changes; used by `--capture-smoke`.
     func simulateConfigurationChange() {
+        // The engine stops itself before posting it.
+        try? ObjCTry.perform { self.engine.stop() }
         NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engine)
     }
 
@@ -363,6 +390,9 @@ final class AudioRecorder: ObservableObject {
         activeDeviceName = nil
         boundDeviceID = nil
         boundFormat = nil
+        storeFormat = nil
+        lostSince = nil
+        stallRestarts = 0
         if externalFormat != nil {
             externalFormat = nil
             return
@@ -433,9 +463,12 @@ final class AudioRecorder: ObservableObject {
 final class BufferClock: @unchecked Sendable {
     private let lock = NSLock()
     private var last = Date()
+    private var delivered = false
 
-    func tick() { lock.lock(); last = Date(); lock.unlock() }
-    func reset() { tick() }
+    func tick() { lock.lock(); last = Date(); delivered = true; lock.unlock() }
+    /// A new engine: restart the clock and wait for its first buffer.
+    func reset() { lock.lock(); last = Date(); delivered = false; lock.unlock() }
+    var hasDelivered: Bool { lock.lock(); defer { lock.unlock() }; return delivered }
     var secondsSinceLastBuffer: TimeInterval { lock.lock(); defer { lock.unlock() }; return Date().timeIntervalSince(last) }
 }
 

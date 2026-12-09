@@ -11,27 +11,14 @@ final class CaptureResilienceTests: XCTestCase {
     private let airPods = MicrophoneDevice(id: "AA-BB-CC:input", name: "AirPods Pro", deviceID: 42)
     private let usb = MicrophoneDevice(id: "USB-Mic", name: "Yeti", deviceID: 77)
 
-    func testChosenMicrophoneWinsWhileConnected() {
-        let device = MicrophoneDevice.resolve(requestedUID: usb.id, available: [builtIn, airPods, usb], defaultID: airPods.deviceID)
-        XCTAssertEqual(device?.deviceID, usb.deviceID)
-    }
-
-    func testMissingChosenMicrophoneFallsBackToDefault() {
-        let device = MicrophoneDevice.resolve(requestedUID: usb.id, available: [builtIn, airPods], defaultID: airPods.deviceID)
-        XCTAssertEqual(device?.deviceID, airPods.deviceID)
-    }
-
-    func testSystemDefaultFollowsTheCurrentDefaultInput() {
-        XCTAssertEqual(MicrophoneDevice.resolve(requestedUID: "", available: [builtIn, airPods], defaultID: builtIn.deviceID)?.deviceID, builtIn.deviceID)
-        XCTAssertEqual(MicrophoneDevice.resolve(requestedUID: "", available: [builtIn, airPods], defaultID: airPods.deviceID)?.deviceID, airPods.deviceID)
-    }
-
-    func testDefaultNotYetListedIsStillUsed() {
-        let device = MicrophoneDevice.resolve(requestedUID: "", available: [builtIn], defaultID: 99)
-        XCTAssertEqual(device?.deviceID, 99)
-    }
-
-    func testNoDefaultUsesAnyConnectedMicrophone() {
+    func testMicrophonePrefersTheChosenDeviceThenTheDefault() {
+        let all = [builtIn, airPods, usb]
+        // The chosen microphone while it's connected; the current default when it isn't, or when none is chosen.
+        XCTAssertEqual(MicrophoneDevice.resolve(requestedUID: usb.id, available: all, defaultID: airPods.deviceID)?.deviceID, usb.deviceID)
+        XCTAssertEqual(MicrophoneDevice.resolve(requestedUID: usb.id, available: [builtIn, airPods], defaultID: airPods.deviceID)?.deviceID, airPods.deviceID)
+        XCTAssertEqual(MicrophoneDevice.resolve(requestedUID: "", available: all, defaultID: builtIn.deviceID)?.deviceID, builtIn.deviceID)
+        // A default not listed yet is still used; with no default, any microphone will do.
+        XCTAssertEqual(MicrophoneDevice.resolve(requestedUID: "", available: [builtIn], defaultID: 99)?.deviceID, 99)
         XCTAssertEqual(MicrophoneDevice.resolve(requestedUID: "", available: [usb], defaultID: nil)?.deviceID, usb.deviceID)
         XCTAssertNil(MicrophoneDevice.resolve(requestedUID: "", available: [], defaultID: nil))
     }
