@@ -315,6 +315,7 @@ private struct SidebarRow: View {
                     .foregroundStyle(selected || emphasized ? FlowTheme.accent : FlowTheme.inkMuted)
                     .frame(width: 18)
                 Text(title).font(.system(size: 13, weight: selected || emphasized ? .semibold : .medium))
+                    .lineLimit(1).layoutPriority(1)
                 Spacer(minLength: 0)
                 if count > 0 {
                     Text("\(count)").font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(FlowTheme.inkFaint)
@@ -325,7 +326,7 @@ private struct SidebarRow: View {
                     .foregroundStyle(FlowTheme.inkFaint)
                     .rotationEffect(.degrees(disclosure == true ? 90 : 0))
                     .opacity(disclosure == nil ? 0 : disclosure == true || hovering || emphasized ? 1 : 0.6)
-                    .frame(width: 10)
+                    .frame(width: 8)
             }
             .foregroundStyle(FlowTheme.ink)
             .padding(.horizontal, 9)

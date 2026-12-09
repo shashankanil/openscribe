@@ -83,7 +83,7 @@ struct SettingsView: View {
                             if !controller.settings.microphoneDeviceUID.isEmpty && !microphones.contains(where: { $0.id == controller.settings.microphoneDeviceUID }) {
                                 Text("Selected microphone unavailable").tag(controller.settings.microphoneDeviceUID)
                             }
-                        }.labelsHidden().fixedSize()
+                        }.labelsHidden().frame(maxWidth: 230, alignment: .trailing)
                         FlowIconButton(symbol: "arrow.clockwise", help: "Refresh microphones") { microphones = MicrophoneDevice.available() }
                         }
                     }
@@ -170,7 +170,7 @@ struct SettingsView: View {
                 FlowSettingsRow(title: "Cleanup strength", detail: controller.settings.cleanupStrength.instruction, symbol: "slider.horizontal.3") {
                     Picker("Cleanup strength", selection: settingBinding(\.cleanupStrength)) {
                         ForEach(CleanupStrength.allCases) { Text($0.title).tag($0) }
-                    }.pickerStyle(.segmented).labelsHidden().frame(width: 260)
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 }.disabled(!controller.settings.cleanupEnabled)
                 FlowRowDivider()
                 FlowSettingsRow(title: "Default tone", detail: "Override this for individual apps in Personalization.", symbol: "textformat") {
@@ -225,6 +225,7 @@ struct SettingsView: View {
                 HStack(spacing: 12) {
                     Text("Each action can have several shortcuts. Click one to change it, or + to add another.")
                         .font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted).fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 4)
                     Spacer(minLength: 12)
                     Button("Restore defaults") { recordingAction = nil; controller.resetShortcuts(); controller.flash("Shortcuts restored") }
                         .buttonStyle(.flowSecondary)

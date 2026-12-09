@@ -236,7 +236,8 @@ struct FlowKeycaps: View {
         guard parts.count > 1, let modifiers = parts.first else { return parts.isEmpty ? [shortcut] : parts }
         // "⌥⇧ M" becomes ⌥ ⇧ M, but "Mouse 4" stays one key.
         guard modifiers.allSatisfy({ Self.modifierGlyphs.contains($0) }) else { return [parts.joined(separator: " ")] }
-        return modifiers.map(String.init) + parts.dropFirst()
+        // "⌥ Mouse 4" is ⌥ plus one key named "Mouse 4".
+        return modifiers.map(String.init) + [parts.dropFirst().joined(separator: " ")]
     }
 
     var body: some View {
@@ -462,23 +463,28 @@ struct FlowSettingsRow<Control: View>: View {
     var detail: String?
     var symbol: String?
     @ViewBuilder var control: () -> Control
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            if let symbol {
-                Image(systemName: symbol).font(.system(size: 13, weight: .medium)).foregroundStyle(FlowTheme.accent)
-                    .frame(width: 28, height: 28)
-                    .background(FlowTheme.accentSoft, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(FlowTheme.ink)
-                if let detail {
-                    Text(detail).font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted)
-                        .fixedSize(horizontal: false, vertical: true)
+            Group {
+                if let symbol {
+                    Image(systemName: symbol).font(.system(size: 13, weight: .medium)).foregroundStyle(FlowTheme.accent)
+                        .frame(width: 28, height: 28)
+                        .background(FlowTheme.accentSoft, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(FlowTheme.ink)
+                    if let detail {
+                        Text(detail).font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
+            // Controls dim themselves when disabled; dim the label to match.
+            .opacity(isEnabled ? 1 : 0.5)
             Spacer(minLength: 12)
-            control()
+            HStack(spacing: 10) { control() }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)

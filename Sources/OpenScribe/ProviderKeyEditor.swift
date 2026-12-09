@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct ProviderConnectionCard: View {
-    private static let markSize: CGFloat = 40
+    private static let markSize: CGFloat = 32
     @ObservedObject var controller: AppController
     let purpose: CredentialKey
     @State private var showEditor = false
@@ -13,7 +13,7 @@ struct ProviderConnectionCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 ProviderMark(title: draft.title, size: Self.markSize)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(draft.title).font(.system(size: 15, weight: .semibold))
@@ -26,7 +26,7 @@ struct ProviderConnectionCard: View {
                 Button(hasKey ? "Configure…" : "Connect provider…") { showEditor = true }
                     .buttonStyle(.flow(hasKey ? .secondary : .primary))
             }
-            .padding(.horizontal, 14).padding(.vertical, 14)
+            .padding(.leading, 12).padding(.trailing, 14).padding(.vertical, 13)
             FlowRowDivider()
             // The model sits under the provider name, on the same text column.
             HStack(spacing: 10) {
@@ -40,10 +40,10 @@ struct ProviderConnectionCard: View {
                 } label: { Image(systemName: "ellipsis") }
                     .flowMenuButton().help("Connection actions")
             }
-            .padding(.leading, 14 + Self.markSize + 12).padding(.trailing, 10).padding(.vertical, 6)
+            .padding(.leading, FlowLayout.rowTextInset).padding(.trailing, 10).padding(.vertical, 6)
             if let failure {
                 Text(failure).font(.system(size: 11.5)).foregroundStyle(FlowTheme.recording)
-                    .padding(.leading, 14 + Self.markSize + 12).padding(.trailing, 14).padding(.bottom, 11)
+                    .padding(.leading, FlowLayout.rowTextInset).padding(.trailing, 14).padding(.bottom, 11)
             }
         }
         .flowGroupCard()

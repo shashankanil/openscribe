@@ -184,7 +184,7 @@ struct MeetingsAISettingsView: View {
                     }
                 }
             }
-            .labelsHidden().fixedSize()
+            .labelsHidden().frame(maxWidth: 220, alignment: .trailing)
         } else {
             Text(config.agentModel == "default" ? "Default" : config.agentModel.capitalized)
                 .font(.system(size: 13)).foregroundStyle(FlowTheme.inkMuted)
@@ -239,7 +239,7 @@ struct MeetingsAISettingsView: View {
                 HStack(spacing: 10) {
                     if !intelligence.voiceprints.load().people.isEmpty {
                         Button { confirmForgetVoices = true } label: { Label("Forget all voices", systemImage: "trash") }
-                            .buttonStyle(.flow(.destructive, size: .small))
+                            .buttonStyle(.flowDestructive)
                     }
                     Toggle("", isOn: binding(\.rememberVoices)).labelsHidden().toggleStyle(.switch)
                 }
@@ -293,7 +293,7 @@ struct MeetingsAISettingsView: View {
                 .background(FlowTheme.surfaceMuted, in: Capsule())
                 .overlay(Capsule().stroke(FlowTheme.line, lineWidth: 1))
             }
-            TextField("Add a word…", text: $newTerm).flowField().frame(width: 150)
+            TextField("Add a word…", text: $newTerm).flowField().frame(width: 120)
                 .onSubmit {
                     let term = newTerm.trimmingCharacters(in: .whitespaces)
                     guard !term.isEmpty else { return }
@@ -435,10 +435,10 @@ private struct ConnectorRow: View {
                 }
                 Spacer()
                 if isConnected {
-                    Button("Test", action: test).buttonStyle(.flow(.secondary, size: .small)).disabled(working)
-                    Button("Disconnect") { intelligence.disconnect(platform); result = nil }.buttonStyle(.flow(.ghost, size: .small))
+                    Button("Test", action: test).buttonStyle(.flowSecondary).disabled(working)
+                    Button("Disconnect") { intelligence.disconnect(platform); result = nil }.buttonStyle(.flowGhost)
                 } else if !editing {
-                    Button("Add API key…") { editing = true }.buttonStyle(.flow(.secondary, size: .small))
+                    Button("Add API key…") { editing = true }.buttonStyle(.flowSecondary)
                 }
             }
             if editing && !isConnected { form.padding(.leading, 40) }
