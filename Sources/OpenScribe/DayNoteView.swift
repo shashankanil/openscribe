@@ -25,7 +25,7 @@ struct DayNoteView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        header.padding(.bottom, 22)
+                        header.padding(.bottom, 18)
                         if isToday { quickActions.padding(.bottom, 26) }
                         if entries.isEmpty {
                             emptyDay
@@ -39,7 +39,7 @@ struct DayNoteView: View {
                         }
                         composerField.id("composer").padding(.top, entries.isEmpty ? 8 : 4)
                     }
-                    .padding(.horizontal, 36).padding(.top, 28).padding(.bottom, 40)
+                    .padding(.horizontal, FlowLayout.pageInset).padding(.top, 28).padding(.bottom, 40)
                     .frame(maxWidth: 780, alignment: .topLeading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -72,8 +72,8 @@ struct DayNoteView: View {
                     }
                     Divider()
                     Button("Delete this day…", role: .destructive) { onDelete(note) }
-                } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Day actions")
+                } label: { Image(systemName: "ellipsis") }
+                    .flowMenuButton().help("Day actions")
             }
         }.padding(.horizontal, 20).frame(height: 52)
     }
@@ -123,8 +123,10 @@ struct DayNoteView: View {
 
     private var composerField: some View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
+            // Same columns as an entry: time, rail, text. The plus sits on the rail.
+            Color.clear.frame(width: 52, height: 1)
             Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).foregroundStyle(FlowTheme.inkFaint)
-                .frame(width: 52, alignment: .trailing)
+                .frame(width: 22)
             TextField(isToday ? "Write a thought…" : "Add to this day…", text: $composer, axis: .vertical)
                 .textFieldStyle(.plain).font(.system(size: 14.5)).lineSpacing(5).lineLimit(1...8)
                 .focused($composerFocused)

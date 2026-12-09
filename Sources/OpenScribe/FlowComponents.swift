@@ -120,6 +120,15 @@ struct FlowIconButton: View {
     }
 }
 
+extension View {
+    /// Styles a symbol-only `Menu` as a quiet 28-point button that matches `FlowIconButton`.
+    func flowMenuButton() -> some View {
+        menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .tint(FlowTheme.inkMuted).foregroundStyle(FlowTheme.inkMuted)
+            .frame(width: 28, height: 28)
+    }
+}
+
 // MARK: - Inputs
 
 struct FlowSearchField: View {
@@ -220,10 +229,15 @@ struct FlowBadge: View {
 struct FlowKeycaps: View {
     let shortcut: String
 
+    private static let modifierGlyphs: Set<Character> = ["⌘", "⌥", "⌃", "⇧", "⇪", "🌐"]
+
     private var keys: [String] {
         let parts = shortcut.split(separator: " ").map(String.init)
         guard parts.count > 1, let modifiers = parts.first else { return parts.isEmpty ? [shortcut] : parts }
-        return modifiers.map(String.init) + parts.dropFirst()
+        // "⌥⇧ M" becomes ⌥ ⇧ M, but "Mouse 4" stays one key.
+        guard modifiers.allSatisfy({ Self.modifierGlyphs.contains($0) }) else { return [parts.joined(separator: " ")] }
+        // "⌥ Mouse 4" is ⌥ plus one key named "Mouse 4".
+        return modifiers.map(String.init) + [parts.dropFirst().joined(separator: " ")]
     }
 
     var body: some View {
@@ -286,7 +300,7 @@ struct FlowPageHeader<Trailing: View>: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.system(size: 24, weight: .bold)).foregroundStyle(FlowTheme.ink)
                 if let subtitle {
-                    Text(subtitle).font(.system(size: 13)).foregroundStyle(FlowTheme.inkMuted).lineLimit(1)
+                    Text(subtitle).font(.system(size: 13)).foregroundStyle(FlowTheme.inkMuted).lineLimit(2)
                 }
             }
             Spacer(minLength: 12)
@@ -357,6 +371,79 @@ struct FlowWaveform: View {
 
 // MARK: - Settings layout
 
+/// Shared page geometry, so every page starts on the same left edge and keeps the same rhythm.
+enum FlowLayout {
+    /// Horizontal inset of page content, matching the page header.
+    static let pageInset: CGFloat = 32
+    /// Width of settings-style pages.
+    static let readableWidth: CGFloat = 780
+    /// Width of dashboard-style pages such as Stats and Calendar.
+    static let wideWidth: CGFloat = 980
+    /// Space between groups on a page.
+    static let sectionSpacing: CGFloat = 24
+    /// Corner radius of grouped cards.
+    static let groupRadius: CGFloat = 12
+    /// Leading edge of row text when the row has a symbol (inset + symbol + spacing).
+    static let rowTextInset: CGFloat = 54
+}
+
+extension View {
+    /// Lays out the scrolling body of a page: a centered-left column with the shared inset and width.
+    func flowPageBody(maxWidth: CGFloat = FlowLayout.readableWidth, top: CGFloat = 18) -> some View {
+        frame(maxWidth: maxWidth, alignment: .leading)
+            .padding(.horizontal, FlowLayout.pageInset)
+            .padding(.top, top)
+            .padding(.bottom, 32)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The title above a group of settings. Use with `FlowSettingsGroup` or on its own above a custom card.
+struct FlowSectionHeader<Trailing: View>: View {
+    let title: String
+    var detail: String?
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(FlowTheme.ink)
+            if let detail {
+                Text(detail).font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted)
+            }
+            Spacer(minLength: 8)
+            trailing()
+        }
+        .padding(.leading, 4)
+    }
+}
+
+extension FlowSectionHeader where Trailing == EmptyView {
+    init(_ title: String, detail: String? = nil) {
+        self.init(title: title, detail: detail) { EmptyView() }
+    }
+}
+
+/// Explanatory text under a group, aligned with the group's title.
+struct FlowFootnote: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text).font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted)
+            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+extension View {
+    /// The card behind a group of settings rows.
+    func flowGroupCard() -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .background(FlowTheme.surface, in: RoundedRectangle(cornerRadius: FlowLayout.groupRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: FlowLayout.groupRadius, style: .continuous).stroke(FlowTheme.line, lineWidth: 1))
+    }
+}
+
 struct FlowSettingsGroup<Content: View>: View {
     var title: String?
     var footer: String?
@@ -364,17 +451,9 @@ struct FlowSettingsGroup<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let title {
-                Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(FlowTheme.ink).padding(.leading, 4)
-            }
-            VStack(alignment: .leading, spacing: 0) { content() }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(FlowTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(FlowTheme.line, lineWidth: 1))
-            if let footer {
-                Text(footer).font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted)
-                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4)
-            }
+            if let title { FlowSectionHeader(title) }
+            VStack(alignment: .leading, spacing: 0) { content() }.flowGroupCard()
+            if let footer { FlowFootnote(footer) }
         }
     }
 }
@@ -384,23 +463,28 @@ struct FlowSettingsRow<Control: View>: View {
     var detail: String?
     var symbol: String?
     @ViewBuilder var control: () -> Control
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            if let symbol {
-                Image(systemName: symbol).font(.system(size: 13, weight: .medium)).foregroundStyle(FlowTheme.accent)
-                    .frame(width: 28, height: 28)
-                    .background(FlowTheme.accentSoft, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(FlowTheme.ink)
-                if let detail {
-                    Text(detail).font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted)
-                        .fixedSize(horizontal: false, vertical: true)
+            Group {
+                if let symbol {
+                    Image(systemName: symbol).font(.system(size: 13, weight: .medium)).foregroundStyle(FlowTheme.accent)
+                        .frame(width: 28, height: 28)
+                        .background(FlowTheme.accentSoft, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(FlowTheme.ink)
+                    if let detail {
+                        Text(detail).font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
+            // Controls dim themselves when disabled; dim the label to match.
+            .opacity(isEnabled ? 1 : 0.5)
             Spacer(minLength: 12)
-            control()
+            HStack(spacing: 10) { control() }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)

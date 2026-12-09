@@ -15,29 +15,31 @@ struct PermissionsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                Text("Give OpenScribe the access you need. You control each permission in macOS.")
-                    .font(.system(size: 13)).foregroundStyle(FlowTheme.inkMuted)
+            VStack(alignment: .leading, spacing: FlowLayout.sectionSpacing) {
                 FlowSettingsGroup(title: "Dictation", footer: "The microphone is used only when you start a recording. Accessibility lets OpenScribe type into the app you’re using and watch shortcuts macOS otherwise reserves, such as ⌥ Space or Right ⌘.") {
                     FlowSettingsRow(title: "Microphone", detail: "Record your voice", symbol: "mic") {
-                        permissionStatus(permissions.microphoneReady)
-                        if !permissions.microphoneReady {
-                            Button(requestingMicrophone ? "Waiting…" : permissions.microphoneStatus == .notDetermined ? "Allow" : "Open Settings") {
-                                microphoneAction()
-                            }.buttonStyle(.flowSecondary).disabled(requestingMicrophone)
+                        HStack(spacing: 8) {
+                            permissionStatus(permissions.microphoneReady)
+                            if !permissions.microphoneReady {
+                                Button(requestingMicrophone ? "Waiting…" : permissions.microphoneStatus == .notDetermined ? "Allow" : "Open Settings") {
+                                    microphoneAction()
+                                }.buttonStyle(.flowSecondary).disabled(requestingMicrophone)
+                            }
                         }
                     }
                     FlowRowDivider()
                     FlowSettingsRow(title: "Accessibility", detail: "Type into other apps and use every kind of shortcut", symbol: "text.cursor") {
-                        permissionStatus(permissions.accessibilityTrusted)
-                        if !permissions.accessibilityTrusted {
-                            Button("Open Settings") { permissions.requestAccessibilityPrompt() }.buttonStyle(.flowSecondary)
+                        HStack(spacing: 8) {
+                            permissionStatus(permissions.accessibilityTrusted)
+                            if !permissions.accessibilityTrusted {
+                                Button("Open Settings") { permissions.requestAccessibilityPrompt() }.buttonStyle(.flowSecondary)
+                            }
                         }
                     }
                 }
                 if !permissions.accessibilityTrusted {
                     FlowSettingsGroup(footer: "Enable OpenScribe in System Settings → Privacy & Security → Accessibility. Return here to check the status.") {
-                        FlowSettingsRow(title: "Paste into other apps", detail: "Turn off to use Notes with the app’s recording controls.") {
+                        FlowSettingsRow(title: "Paste into other apps", detail: "Turn off to use Notes with the app’s recording controls.", symbol: "doc.on.clipboard") {
                             Toggle("Paste into other apps", isOn: Binding(get: { controller.settings.pasteIntoFocusedApp }, set: { value in
                                 controller.updateSettings { $0.pasteIntoFocusedApp = value }
                             })).labelsHidden().toggleStyle(.switch)
@@ -49,33 +51,38 @@ struct PermissionsView: View {
                                 .font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted)
                             Button("Restart OpenScribe") { controller.restartApplication() }.buttonStyle(.flowSecondary)
                         }.padding(.top, 8)
-                    }.font(.system(size: 12))
+                    }.font(.system(size: 12)).padding(.horizontal, 4)
                 }
                 FlowSettingsGroup(title: "Meetings & calendar", footer: "These are optional for dictation. System audio includes other apps and notifications. Calendar access reads events and never changes them.") {
                     FlowSettingsRow(title: "Screen & system audio", detail: "Capture the other side of your calls", symbol: "speaker.wave.2") {
-                        permissionStatus(permissions.screenRecordingGranted)
-                        if !permissions.screenRecordingGranted {
-                            Button("Allow") { permissions.requestScreenRecording() }.buttonStyle(.flowSecondary)
+                        HStack(spacing: 8) {
+                            permissionStatus(permissions.screenRecordingGranted)
+                            if !permissions.screenRecordingGranted {
+                                Button("Allow") { permissions.requestScreenRecording() }.buttonStyle(.flowSecondary)
+                            }
                         }
                     }
                     FlowRowDivider()
                     FlowSettingsRow(title: "Calendar", detail: "Browse your schedule and prompt before meetings", symbol: "calendar") {
-                        permissionStatus(calendar.authorized)
-                        if !calendar.authorized {
-                            Button("Allow") { Task { await calendar.requestAccess() } }.buttonStyle(.flowSecondary)
-                        } else {
-                            Button("Open calendar") { controller.workspaceSection = .calendar }.buttonStyle(.flowSecondary)
+                        HStack(spacing: 8) {
+                            permissionStatus(calendar.authorized)
+                            if !calendar.authorized {
+                                Button("Allow") { Task { await calendar.requestAccess() } }.buttonStyle(.flowSecondary)
+                            } else {
+                                Button("Open calendar") { controller.workspaceSection = .calendar }.buttonStyle(.flowSecondary)
+                            }
                         }
                     }
                 }
                 HStack {
-                    Button { refresh() } label: { Label("Refresh permissions", systemImage: "arrow.clockwise") }.buttonStyle(.flowGhost)
+                    Button { refresh() } label: { Label("Refresh permissions", systemImage: "arrow.clockwise") }.buttonStyle(.flowSecondary)
                     Spacer()
                     if controller.setupReadiness.canDictate {
                         FlowBadge(text: "Ready to dictate", color: FlowTheme.success, symbol: "checkmark")
                     }
                 }
-            }.padding(.horizontal, 28).padding(.vertical, 24)
+            }
+            .flowPageBody()
         }
         // Permissions change in System Settings, so keep checking while this page is open. The check is
         // cheap and publishes only real changes.

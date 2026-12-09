@@ -249,7 +249,7 @@ struct MainWorkspaceView: View {
                 }
             }
         }
-        .padding(.horizontal, 28)
+        .padding(.horizontal, FlowLayout.pageInset)
         .padding(.top, 14)
         .animation(FlowTheme.spring, value: controller.hasFailedRecording)
         .animation(FlowTheme.spring, value: meetings.occupiesCapture)
@@ -315,17 +315,18 @@ private struct SidebarRow: View {
                     .foregroundStyle(selected || emphasized ? FlowTheme.accent : FlowTheme.inkMuted)
                     .frame(width: 18)
                 Text(title).font(.system(size: 13, weight: selected || emphasized ? .semibold : .medium))
+                    .lineLimit(1).layoutPriority(1)
                 Spacer(minLength: 0)
                 if count > 0 {
                     Text("\(count)").font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(FlowTheme.inkFaint)
                 }
-                if let disclosure {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(FlowTheme.inkFaint)
-                        .rotationEffect(.degrees(disclosure ? 90 : 0))
-                        .opacity(disclosure || hovering || emphasized ? 1 : 0.6)
-                }
+                // Every row keeps the chevron's slot, so counts line up whether or not a row expands.
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(FlowTheme.inkFaint)
+                    .rotationEffect(.degrees(disclosure == true ? 90 : 0))
+                    .opacity(disclosure == nil ? 0 : disclosure == true || hovering || emphasized ? 1 : 0.6)
+                    .frame(width: 8)
             }
             .foregroundStyle(FlowTheme.ink)
             .padding(.horizontal, 9)

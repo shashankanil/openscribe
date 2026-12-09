@@ -117,7 +117,7 @@ struct VisualEffectBackground: NSViewRepresentable {
 }
 
 extension View {
-    func flowCard(padding: CGFloat = 18, radius: CGFloat = 14) -> some View {
+    func flowCard(padding: CGFloat = 18, radius: CGFloat = 12) -> some View {
         self.padding(padding)
             .background(FlowTheme.surface, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).stroke(FlowTheme.line, lineWidth: 1))

@@ -87,7 +87,7 @@ struct NotesView: View {
                 Text("Notes").font(.system(size: 21, weight: .semibold)).tracking(-0.4)
                 Spacer()
                 FlowIconButton(symbol: "square.and.pencil", help: "New note (⌘N)", size: 30, action: newNote)
-            }.padding(.horizontal, 18).padding(.top, 28).padding(.bottom, 14)
+            }.padding(.horizontal, 16).padding(.top, 28).padding(.bottom, 14)
             FlowSearchField(text: $search, prompt: "Search notes and screenshots", focus: $searchFocused)
                 .padding(.horizontal, 16).padding(.bottom, 10)
             HStack {
@@ -507,8 +507,8 @@ struct NoteEditorView: View {
                 Button("Teach a correction…") { showCorrection = true }
                 Divider()
                 Button("Delete note…", role: .destructive) { showDelete = true }
-            } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Note actions")
+            } label: { Image(systemName: "ellipsis") }
+                .flowMenuButton().help("Note actions")
         }.padding(.horizontal, 20).frame(height: 52)
     }
 
