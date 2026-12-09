@@ -29,8 +29,13 @@ enum MeetingEcho {
     /// five and keeps only about (4/5)^4 ≈ 40% of its 4-word runs; a repeat-back amid a conversation
     /// keeps a few percent.
     static let evidenceThreshold = 0.2
-    /// Below this many word runs from the other side there isn't enough to judge, so nothing is removed.
-    static let evidenceMinimum = 24
+    /// Below this many word runs from the other side (about 20 seconds of them talking) there isn't
+    /// enough to judge, so nothing is removed: one repeated question must not look like echo.
+    static let evidenceMinimum = 60
+    /// Runs of the other side's speech from a section's own time that the section must reproduce (about
+    /// eleven words): echo of fifteen seconds of talk reproduces many, repeating a phrase back only a few.
+    /// The window can show echo while this section has none, e.g. after switching to headphones.
+    static let localMinimum = 8
     /// Unmatched words between two echoed runs that are still echo, heard differently by the two tracks.
     static let bridgedGap = 3
 
@@ -54,12 +59,14 @@ enum MeetingEcho {
             let original = segment.rawText ?? segment.text
             let reference = near(segment, system, within: evidenceWindow).reduce(into: Set<[String]>()) { $0.formUnion(runs[$1.id] ?? []) }
             let heard = near(segment, microphone, within: evidenceWindow).reduce(into: Set<[String]>()) { $0.formUnion(runs[$1.id] ?? []) }
-            guard echoes(reference: reference, heard: heard) else {
+            let nearby = near(segment, system, within: slack).sorted { $0.start < $1.start }
+            let local = nearby.reduce(into: Set<[String]>()) { $0.formUnion(runs[$1.id] ?? []) }
+            let own = runs[segment.id] ?? []
+            guard echoes(reference: reference, heard: heard), local.intersection(own).count >= localMinimum else {
                 cleaned.text = original
                 cleaned.rawText = nil
                 return cleaned
             }
-            let nearby = near(segment, system, within: slack).sorted { $0.start < $1.start }
             let result = removeEcho(from: original, reference: nearby.map(\.text).joined(separator: " "))
             cleaned.text = result
             cleaned.rawText = result == original ? nil : original
@@ -91,7 +98,9 @@ enum MeetingEcho {
         }
         // Grow echoed runs over a word the two recognitions heard differently: a run next to confirmed
         // echo that matches on three of its four words is echo too. This reaches the edges of a section,
-        // which bridging (below) can't. Never on its own, so a user's "I think so, but…" isn't touched.
+        // which bridging (below) can't. Never on its own, so a user's "I think so, but…" isn't touched,
+        // and only when the run confirms a new word besides the mismatch: otherwise the first word of a
+        // reply right after the echo ("No, …") would always match the masked slot.
         let loose = Set(grams.flatMap { gram in (0..<minimumRun).map { masked(gram, at: $0) } })
         var grew = true
         while grew {
@@ -100,7 +109,9 @@ enum MeetingEcho {
                 let span = start..<(start + minimumRun)
                 guard span.contains(where: { echoed[$0] }), span.contains(where: { !echoed[$0] }) else { continue }
                 let gram = Array(sequence[span])
-                if (0..<minimumRun).contains(where: { loose.contains(masked(gram, at: $0)) }) {
+                if (0..<minimumRun).contains(where: { slot in
+                    loose.contains(masked(gram, at: slot)) && span.contains { !echoed[$0] && $0 != start + slot }
+                }) {
                     for index in span { echoed[index] = true }
                     grew = true
                 }
@@ -116,14 +127,10 @@ enum MeetingEcho {
             index = end
         }
 
-        let echoCount = echoed.filter { $0 }.count
-        guard echoCount > 0 else { return text }
-        let remaining = echoed.indices.filter { !echoed[$0] }
-        // A single word cut off at a section edge next to a long echo is a fragment of that echo.
-        // Anything more ("Yes, definitely.") is the user's and stays.
-        if remaining.isEmpty || (remaining.count == 1 && echoCount >= 8 && (remaining[0] == 0 || remaining[0] == echoed.count - 1)) {
-            return ""
-        }
+        guard echoed.contains(true) else { return text }
+        // Whatever isn't matched stays, even a lone word: a stray echo fragment is cosmetic, a lost
+        // "No." changes the meaning.
+        if !echoed.contains(false) { return "" }
 
         var keep = [Bool](repeating: true, count: words.count)
         for (offset, position) in positions.enumerated() where echoed[offset] { keep[position] = false }

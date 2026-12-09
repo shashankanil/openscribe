@@ -8,7 +8,8 @@ final class MeetingEchoTests: XCTestCase {
         MeetingSegment(id: "\(track)/chunk-\(Int(start)).wav", track: track, start: start, duration: duration, text: text)
     }
 
-    private let update = "So the quarterly numbers look good overall, revenue is up eight percent, and we should ship the release on Friday if QA signs off. Marketing has the launch post ready and support has updated the help center articles for the new billing page."
+    /// About 25 seconds of the other side talking: enough to judge whether the speakers echo.
+    private let update = "So the quarterly numbers look good overall, revenue is up eight percent, and we should ship the release on Friday if QA signs off. Marketing has the launch post ready and support has updated the help center articles for the new billing page. The mobile team still needs two days for the offline mode, so that part goes out the following week with its own announcement."
 
     func testSpeakerEchoIsRemovedAndTheUsersOwnWordsStay() {
         let system = segment("system", 0, update)
@@ -20,33 +21,48 @@ final class MeetingEchoTests: XCTestCase {
     }
 
     func testEchoHeardDifferentlyStillDropsOut() {
-        // One word in five recognized differently through the room, as independent recognitions do.
-        let words = update.split(separator: " ").map(String.init)
-        let heard = words.enumerated().map { $0.offset % 5 == 2 ? "uh" : $0.element }.joined(separator: " ")
+        // One word in five recognized differently through the room, scattered as independent recognitions do.
+        let heard = update.split(separator: " ").enumerated().map { ($0.offset * 7) % 10 < 2 ? "uh" : String($0.element) }.joined(separator: " ")
         let cleaned = MeetingEcho.clean([segment("system", 10, update), segment("microphone", 12, heard)])
+        // Only the misheard first word is left: a lone unmatched word always stays, as it could be a "No."
+        XCTAssertEqual(cleaned[1].text, "uh")
         XCTAssertEqual(cleaned[1].rawText, heard)
-        XCTAssertEqual(cleaned[1].text, "")
+    }
+
+    func testRepliesRightNextToEchoAreKept() {
+        // The other side asks, keeps talking, and the user answers in the same section.
+        let system = segment("system", 0, update + " So can we ship it on Friday? Great, then I will tell the team this afternoon.")
+        let asked = update + " so can we ship it on friday?"
+        for reply in ["Yes, definitely.", "No.", "No, we need another week."] {
+            let mic = segment("microphone", 0, asked + " " + reply)
+            XCTAssertEqual(MeetingEcho.clean([system, mic])[1].text, reply)
+        }
+        let thanks = segment("microphone", 15, "Thank you.")
+        XCTAssertEqual(MeetingEcho.clean([system, segment("microphone", 0, asked), thanks])[2].text, "Thank you.")
     }
 
     func testRepeatingTheOtherSideBackIsNotEcho() {
         // With headphones there's no echo; the user simply repeats a phrase in their answer.
         let system = [
-            segment("system", 0, "Thanks for joining. We need the report by the end of next week, can you do that? Also, the client asked about pricing tiers."),
-            segment("system", 15, "They want three options, and the enterprise one should include the onboarding package and priority support for the first year."),
+            segment("system", 0, "Thanks for joining. We need the report by the end of next week, can you do that? Also, the client asked about pricing tiers and whether annual plans get a discount."),
+            segment("system", 15, "They want three options, and the enterprise one should include the onboarding package and priority support for the first year, plus a dedicated contact."),
+            segment("system", 30, "Legal will review the contract terms once we send the draft, and finance wants the revenue forecast updated before the board meeting on the twelfth."),
         ]
         let mic = segment("microphone", 8, "Sure, I can get the report by the end of next week, no problem.")
         let cleaned = MeetingEcho.clean(system + [mic])
-        XCTAssertEqual(cleaned[2].text, mic.text)
-        XCTAssertNil(cleaned[2].rawText)
+        XCTAssertEqual(cleaned[3].text, mic.text)
+        XCTAssertNil(cleaned[3].rawText)
     }
 
-    func testShortRepliesAreKeptEvenAmidEcho() {
-        let system = segment("system", 0, update + " So can we ship it on Friday?")
-        let reply = segment("microphone", 0, update + " so can we ship it on friday? Yes, definitely.")
-        let thanks = segment("microphone", 15, "Thank you.")
-        let cleaned = MeetingEcho.clean([system, reply, thanks])
-        XCTAssertEqual(cleaned[1].text, "Yes, definitely.")
-        XCTAssertEqual(cleaned[2].text, "Thank you.")
+    func testSectionWithoutEchoIsLeftAloneWhenTheMeetingHadSome() {
+        // Speakers first (echo), then headphones: the later section repeats a phrase but has no echo.
+        let first = segment("system", 0, update)
+        let echo = segment("microphone", 0, update)
+        let later = segment("system", 30, "Next topic is hiring. We have three open roles and the design lead position has been open the longest, so that one is the priority for this quarter.")
+        let mine = segment("microphone", 30, "Agreed, the design lead position has been open too long.")
+        let cleaned = MeetingEcho.clean([first, echo, later, mine])
+        XCTAssertEqual(cleaned[1].text, "")
+        XCTAssertEqual(cleaned[3].text, mine.text)
     }
 
     func testCleaningAgainAfterMoreSystemAudioArrivesStartsFromTheOriginal() {
