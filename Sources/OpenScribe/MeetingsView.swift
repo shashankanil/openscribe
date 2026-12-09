@@ -110,12 +110,12 @@ struct MeetingsView: View {
                 Text("Meetings").font(.system(size: 21, weight: .semibold)).tracking(-0.4)
                 Spacer()
                 if meetings.activeID == nil { startButton(size: .small) }
-            }.padding(.horizontal, 18).padding(.top, 28).padding(.bottom, 14)
+            }.padding(.horizontal, 16).padding(.top, 28).padding(.bottom, 14)
             FlowSearchField(text: $search, prompt: "Search meetings").padding(.horizontal, 16).padding(.bottom, 12)
             if let error = meetings.store.storageError {
                 Label(UserNotice.summary(error), systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 11.5)).foregroundStyle(FlowTheme.warning).help(error)
-                    .padding(.horizontal, 18).padding(.bottom, 10)
+                    .padding(.horizontal, 16).padding(.bottom, 10)
             }
             Rectangle().fill(FlowTheme.line).frame(height: 1)
             ScrollView {
@@ -329,8 +329,8 @@ struct MeetingDetailView: View {
                 case .transcript: transcriptTab
                 }
             }
-            .padding(.horizontal, 36).padding(.top, 24)
-            .frame(maxWidth: 820, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.horizontal, FlowLayout.pageInset).padding(.top, 28)
+            .frame(maxWidth: 780, maxHeight: .infinity, alignment: .topLeading)
             .frame(maxWidth: .infinity, alignment: .leading)
             if playback.meetingID == record.id {
                 MeetingPlayerBar(playback: playback, insights: insights)
@@ -379,7 +379,7 @@ struct MeetingDetailView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             TextField("Meeting title", text: $editTitle)
-                .textFieldStyle(.plain).font(.system(size: 26, weight: .semibold)).tracking(-0.6)
+                .textFieldStyle(.plain).font(.system(size: 28, weight: .semibold)).tracking(-0.7)
                 .onSubmit { updateTitle() }
             HStack(spacing: 7) {
                 Text(record.createdAt.formatted(date: .abbreviated, time: .shortened))

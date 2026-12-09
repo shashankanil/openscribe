@@ -54,7 +54,7 @@ struct MeetingsAISettingsView: View {
                         Text(entry.id == AgentRegistry.defaultID ? "\(entry.displayName) (default)" : entry.displayName).tag(entry.id)
                     }
                 }
-                .labelsHidden().frame(width: 210)
+                .labelsHidden().fixedSize()
             }
             statusStrip
             if config.agentID == AgentRegistry.customID || showCustomAgent { customAgentFields }
@@ -184,10 +184,10 @@ struct MeetingsAISettingsView: View {
                     }
                 }
             }
-            .labelsHidden().frame(width: 210)
+            .labelsHidden().fixedSize()
         } else {
             Text(config.agentModel == "default" ? "Default" : config.agentModel.capitalized)
-                .font(.system(size: 12.5)).foregroundStyle(FlowTheme.inkMuted)
+                .font(.system(size: 13)).foregroundStyle(FlowTheme.inkMuted)
         }
     }
 
@@ -205,7 +205,7 @@ struct MeetingsAISettingsView: View {
             }
             .labelsHidden().pickerStyle(.segmented).frame(width: 300)
         } else {
-            Text("Default").font(.system(size: 12.5)).foregroundStyle(FlowTheme.inkMuted)
+            Text("Default").font(.system(size: 13)).foregroundStyle(FlowTheme.inkMuted)
         }
     }
 
@@ -222,7 +222,7 @@ struct MeetingsAISettingsView: View {
                 Picker("", selection: binding(\.summaryLanguage)) {
                     ForEach(Self.languages, id: \.code) { language in Text(language.name).tag(language.code) }
                 }
-                .labelsHidden().frame(width: 140)
+                .labelsHidden().fixedSize()
             }
             FlowRowDivider()
             FlowSettingsRow(title: "Redact before sending to AI", detail: "Phone numbers, cards, Aadhaar, PAN, bank details, passwords and keys.", symbol: "eye.slash") {

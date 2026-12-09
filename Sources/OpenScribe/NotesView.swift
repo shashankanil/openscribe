@@ -87,7 +87,7 @@ struct NotesView: View {
                 Text("Notes").font(.system(size: 21, weight: .semibold)).tracking(-0.4)
                 Spacer()
                 FlowIconButton(symbol: "square.and.pencil", help: "New note (⌘N)", size: 30, action: newNote)
-            }.padding(.horizontal, 18).padding(.top, 28).padding(.bottom, 14)
+            }.padding(.horizontal, 16).padding(.top, 28).padding(.bottom, 14)
             FlowSearchField(text: $search, prompt: "Search notes and screenshots", focus: $searchFocused)
                 .padding(.horizontal, 16).padding(.bottom, 10)
             HStack {

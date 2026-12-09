@@ -117,7 +117,7 @@ struct SettingsView: View {
                             Text("Top center").tag("top-center")
                             Text("Top right").tag("top-right")
                             if controller.settings.flowbarPlacement != nil { Text("Where I placed it").tag("custom") }
-                        }.labelsHidden().frame(width: 200)
+                        }.labelsHidden().fixedSize()
                     }
                     FlowRowDivider()
                     toggleRow("Recording sounds", symbol: "speaker.wave.1", key: \.interactionSounds)
@@ -176,7 +176,7 @@ struct SettingsView: View {
                 FlowSettingsRow(title: "Default tone", detail: "Override this for individual apps in Personalization.", symbol: "textformat") {
                     Picker("Default tone", selection: settingBinding(\.writingTone)) {
                         ForEach(WritingTone.allCases) { Text($0.title).tag($0) }
-                    }.labelsHidden().frame(width: 200)
+                    }.labelsHidden().fixedSize()
                 }.disabled(!controller.settings.cleanupEnabled)
             }
             if controller.settings.cleanupEnabled && controller.credential(for: .languageModel).isEmpty {
@@ -547,17 +547,25 @@ private struct ShortcutChip: View {
                     Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10)).foregroundStyle(FlowTheme.warning)
                 }
                 FlowKeycaps(shortcut: shortcut.display).opacity(problem == nil ? 1 : 0.5)
+            }
+        }
+        .padding(2)
+        // The remove button floats on the corner so hidden chips don't leave gaps between keys.
+        .overlay(alignment: .topTrailing) {
+            if hovering && !listening {
                 Button(action: remove) {
-                    Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(FlowTheme.inkMuted)
-                        .frame(width: 16, height: 16).background(FlowTheme.surfaceMuted, in: Circle()).contentShape(Circle())
+                    Image(systemName: "xmark").font(.system(size: 7, weight: .bold)).foregroundStyle(FlowTheme.ink)
+                        .frame(width: 14, height: 14)
+                        .background(FlowTheme.surface, in: Circle())
+                        .overlay(Circle().stroke(FlowTheme.line, lineWidth: 1))
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .opacity(hovering ? 1 : 0)
+                .offset(x: 5, y: -5)
                 .help("Remove \(shortcut.display)")
                 .accessibilityLabel("Remove \(shortcut.display)")
             }
         }
-        .padding(.leading, 3).padding(.trailing, 2).padding(.vertical, 2)
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(hovering || listening ? FlowTheme.surfaceMuted : .clear))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
@@ -565,5 +573,6 @@ private struct ShortcutChip: View {
         .help(problem ?? "Click to change")
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
+        .accessibilityAction(named: "Remove \(shortcut.display)", remove)
     }
 }

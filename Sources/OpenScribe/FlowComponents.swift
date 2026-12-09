@@ -299,7 +299,7 @@ struct FlowPageHeader<Trailing: View>: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.system(size: 24, weight: .bold)).foregroundStyle(FlowTheme.ink)
                 if let subtitle {
-                    Text(subtitle).font(.system(size: 13)).foregroundStyle(FlowTheme.inkMuted).lineLimit(1)
+                    Text(subtitle).font(.system(size: 13)).foregroundStyle(FlowTheme.inkMuted).lineLimit(2)
                 }
             }
             Spacer(minLength: 12)

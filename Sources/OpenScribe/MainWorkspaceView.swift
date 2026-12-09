@@ -319,13 +319,13 @@ private struct SidebarRow: View {
                 if count > 0 {
                     Text("\(count)").font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(FlowTheme.inkFaint)
                 }
-                if let disclosure {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(FlowTheme.inkFaint)
-                        .rotationEffect(.degrees(disclosure ? 90 : 0))
-                        .opacity(disclosure || hovering || emphasized ? 1 : 0.6)
-                }
+                // Every row keeps the chevron's slot, so counts line up whether or not a row expands.
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(FlowTheme.inkFaint)
+                    .rotationEffect(.degrees(disclosure == true ? 90 : 0))
+                    .opacity(disclosure == nil ? 0 : disclosure == true || hovering || emphasized ? 1 : 0.6)
+                    .frame(width: 10)
             }
             .foregroundStyle(FlowTheme.ink)
             .padding(.horizontal, 9)
