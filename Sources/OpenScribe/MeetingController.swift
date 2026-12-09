@@ -413,7 +413,7 @@ final class MeetingController: ObservableObject {
         if !latest.segments.contains(where: { $0.id == segment.id }) { latest.segments.append(segment) }
         latest.segments.sort { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
         // Without headphones the microphone also hears the other side; keep their words on system audio only.
-        latest.segments = MeetingEcho.clean(latest.segments)
+        latest.segments = MeetingEcho.clean(latest.segments, around: segment)
         latest.duration = max(latest.duration, segment.start + segment.duration)
         try store.save(latest)
         streamingPartials[url] = nil

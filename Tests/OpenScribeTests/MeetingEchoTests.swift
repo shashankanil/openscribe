@@ -8,21 +8,24 @@ final class MeetingEchoTests: XCTestCase {
         MeetingSegment(id: "\(track)/chunk-\(Int(start)).wav", track: track, start: start, duration: duration, text: text)
     }
 
-    private let update = "So the quarterly numbers look good overall, revenue is up eight percent, and we should ship the release on Friday if QA signs off."
+    private let update = "So the quarterly numbers look good overall, revenue is up eight percent, and we should ship the release on Friday if QA signs off. Marketing has the launch post ready and support has updated the help center articles for the new billing page."
 
     func testSpeakerEchoIsRemovedAndTheUsersOwnWordsStay() {
         let system = segment("system", 0, update)
-        let mic = segment("microphone", 1, "the quarterly numbers look good overall revenue is up eight percent and we should ship the release on friday if qa signs off. Sounds great, I'll prepare the notes tonight.")
+        let mic = segment("microphone", 1, update.lowercased() + " Sounds great, I'll prepare the notes tonight.")
         let cleaned = MeetingEcho.clean([system, mic])
         XCTAssertEqual(cleaned[0], system)
         XCTAssertEqual(cleaned[1].text, "Sounds great, I'll prepare the notes tonight.")
         XCTAssertEqual(cleaned[1].rawText, mic.text)
     }
 
-    func testPureEchoDropsOutEvenWhenHeardSlightlyDifferently() {
-        let system = segment("system", 10, "Can everyone see my screen? This is the dashboard for last week's traffic numbers, broken down by region and by device type.")
-        let mic = segment("microphone", 12, "can everyone see my screen this is the dash board for last week's traffic numbers broken down by region and by device type")
-        XCTAssertEqual(MeetingEcho.clean([system, mic])[1].text, "")
+    func testEchoHeardDifferentlyStillDropsOut() {
+        // One word in five recognized differently through the room, as independent recognitions do.
+        let words = update.split(separator: " ").map(String.init)
+        let heard = words.enumerated().map { $0.offset % 5 == 2 ? "uh" : $0.element }.joined(separator: " ")
+        let cleaned = MeetingEcho.clean([segment("system", 10, update), segment("microphone", 12, heard)])
+        XCTAssertEqual(cleaned[1].rawText, heard)
+        XCTAssertEqual(cleaned[1].text, "")
     }
 
     func testRepeatingTheOtherSideBackIsNotEcho() {
@@ -37,12 +40,12 @@ final class MeetingEchoTests: XCTestCase {
         XCTAssertNil(cleaned[2].rawText)
     }
 
-    func testShortRemarksAreKeptEvenAmidEcho() {
-        let system = segment("system", 0, update + " Okay great, thank you so much everyone.")
-        let echo = segment("microphone", 0, update)
+    func testShortRepliesAreKeptEvenAmidEcho() {
+        let system = segment("system", 0, update + " So can we ship it on Friday?")
+        let reply = segment("microphone", 0, update + " so can we ship it on friday? Yes, definitely.")
         let thanks = segment("microphone", 15, "Thank you.")
-        let cleaned = MeetingEcho.clean([system, echo, thanks])
-        XCTAssertEqual(cleaned[1].text, "")
+        let cleaned = MeetingEcho.clean([system, reply, thanks])
+        XCTAssertEqual(cleaned[1].text, "Yes, definitely.")
         XCTAssertEqual(cleaned[2].text, "Thank you.")
     }
 
@@ -51,14 +54,29 @@ final class MeetingEchoTests: XCTestCase {
         let first = MeetingEcho.clean([mic])
         XCTAssertEqual(first[0].text, mic.text)
         XCTAssertNil(first[0].rawText)
-        let second = MeetingEcho.clean(first + [segment("system", 15, update)])
+        let system = segment("system", 15, update)
+        let second = MeetingEcho.clean(first + [system], around: system)
         XCTAssertEqual(second[0].text, "Before that, a quick update from my side on hiring.")
         XCTAssertEqual(second[0].rawText, mic.text)
         XCTAssertEqual(MeetingEcho.clean(second), second)
     }
-}
 
-extension MeetingEchoTests {
+    func testCleaningAfterEachSectionStaysFastInLongMeetings() {
+        // Two hours of 15-second sections on both tracks, with speaker echo throughout.
+        var segments: [MeetingSegment] = []
+        for index in 0..<480 {
+            let start = TimeInterval(index * 15)
+            let text = (0..<40).map { "word\((index * 40 + $0) % 997)" }.joined(separator: " ")
+            segments.append(segment("system", start, text))
+            segments.append(segment("microphone", start + 3, text))
+        }
+        let changed = segments[segments.count - 1]
+        let began = Date()
+        let cleaned = MeetingEcho.clean(segments, around: changed)
+        XCTAssertLessThan(Date().timeIntervalSince(began), 1.0)
+        XCTAssertEqual(cleaned.last?.text, "")
+    }
+
     func testIndicVowelSignsKeepWordsApart() {
         XCTAssertNotEqual(MeetingEcho.normalize("का"), MeetingEcho.normalize("की"))
         XCTAssertEqual(MeetingEcho.normalize("Report,"), MeetingEcho.normalize("report"))

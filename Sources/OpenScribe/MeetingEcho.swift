@@ -10,8 +10,8 @@ import Foundation
 ///
 /// Matching words alone aren't proof: people repeat each other ("by the end of next week?" "Sure, by the
 /// end of next week"), and with headphones there is no echo at all. So a section is only cleaned when the
-/// conversation around it shows real echo: most of what the other side said nearby reappears on the
-/// microphone. Short remarks ("Thank you", "Bye bye") are never touched.
+/// conversation around it shows real echo: a good share of what the other side said nearby reappears on
+/// the microphone. Short remarks ("Thank you", "Bye bye") are never touched.
 ///
 /// The microphone's original text is kept in `rawText`, so cleaning is repeatable as more sections
 /// arrive and nothing the recognizer heard is lost.
@@ -24,30 +24,42 @@ enum MeetingEcho {
     static let minimumRun = 4
     /// The stretch of conversation, either side of a section, that decides whether the speakers echo.
     static let evidenceWindow: TimeInterval = 90
-    /// Share of the other side's word runs nearby that must reappear on the microphone. Speaker echo
-    /// reproduces most of it (recognized a little differently); repeating someone back reproduces little.
-    static let evidenceThreshold = 0.4
+    /// Share of the other side's word runs nearby that must reappear on the microphone. The two tracks
+    /// are recognized independently, one through room speakers, so even real echo disagrees on a word in
+    /// five and keeps only about (4/5)^4 ≈ 40% of its 4-word runs; a repeat-back amid a conversation
+    /// keeps a few percent.
+    static let evidenceThreshold = 0.2
     /// Below this many word runs from the other side there isn't enough to judge, so nothing is removed.
-    static let evidenceMinimum = 12
+    static let evidenceMinimum = 24
+    /// Unmatched words between two echoed runs that are still echo, heard differently by the two tracks.
+    static let bridgedGap = 3
 
-    static func clean(_ segments: [MeetingSegment]) -> [MeetingSegment] {
-        let system = segments.filter { $0.track == "system" && !$0.text.isEmpty }.sorted { $0.start < $1.start }
+    /// Cleans the microphone sections. With `around`, only sections whose result that newly transcribed
+    /// section can change are recomputed; the rest are returned as they are.
+    static func clean(_ segments: [MeetingSegment], around changed: MeetingSegment? = nil) -> [MeetingSegment] {
+        let runs = Dictionary(segments.map { ($0.id, wordRuns(keys(for: $0.rawText ?? $0.text))) }, uniquingKeysWith: { first, _ in first })
+        let system = segments.filter { $0.track == "system" && !$0.text.isEmpty }
         let microphone = segments.filter { $0.track == "microphone" }
         func near(_ segment: MeetingSegment, _ list: [MeetingSegment], within margin: TimeInterval) -> [MeetingSegment] {
             list.filter { $0.start < segment.start + segment.duration + margin && $0.start + $0.duration > segment.start - margin }
         }
+        let reach = evidenceWindow + slack + (changed?.duration ?? 0)
         return segments.map { segment in
             guard segment.track == "microphone" else { return segment }
+            if let changed, segment.id != changed.id,
+               segment.start > changed.start + changed.duration + reach || segment.start + segment.duration < changed.start - reach {
+                return segment
+            }
             var cleaned = segment
             let original = segment.rawText ?? segment.text
-            let echoes = echoShare(system: near(segment, system, within: evidenceWindow).map(\.text),
-                                   microphone: near(segment, microphone, within: evidenceWindow).map { $0.rawText ?? $0.text })
-            guard echoes else {
+            let reference = near(segment, system, within: evidenceWindow).reduce(into: Set<[String]>()) { $0.formUnion(runs[$1.id] ?? []) }
+            let heard = near(segment, microphone, within: evidenceWindow).reduce(into: Set<[String]>()) { $0.formUnion(runs[$1.id] ?? []) }
+            guard echoes(reference: reference, heard: heard) else {
                 cleaned.text = original
                 cleaned.rawText = nil
                 return cleaned
             }
-            let nearby = near(segment, system, within: slack)
+            let nearby = near(segment, system, within: slack).sorted { $0.start < $1.start }
             let result = removeEcho(from: original, reference: nearby.map(\.text).joined(separator: " "))
             cleaned.text = result
             cleaned.rawText = result == original ? nil : original
@@ -55,59 +67,63 @@ enum MeetingEcho {
         }
     }
 
-    /// Whether the microphone reproduces most of what the other side said: the mark of speaker echo.
-    static func echoShare(system: [String], microphone: [String]) -> Bool {
-        func runs(_ texts: [String]) -> Set<[String]> {
-            var result = Set<[String]>()
-            for text in texts {
-                let keys = text.split(whereSeparator: \.isWhitespace).map { normalize(String($0)) }.filter { !$0.isEmpty }
-                guard keys.count >= minimumRun else { continue }
-                for start in 0...(keys.count - minimumRun) { result.insert(Array(keys[start..<(start + minimumRun)])) }
-            }
-            return result
-        }
-        let reference = runs(system)
+    /// Whether the microphone reproduces enough of what the other side said: the mark of speaker echo.
+    static func echoes(reference: Set<[String]>, heard: Set<[String]>) -> Bool {
         guard reference.count >= evidenceMinimum else { return false }
-        return Double(reference.intersection(runs(microphone)).count) / Double(reference.count) >= evidenceThreshold
+        return Double(reference.intersection(heard).count) / Double(reference.count) >= evidenceThreshold
     }
 
     /// `text` without the word runs it shares with `reference`.
     static func removeEcho(from text: String, reference: String) -> String {
         let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
         let keys = words.map(normalize)
-        let referenceKeys = reference.split(whereSeparator: \.isWhitespace).map { normalize(String($0)) }.filter { !$0.isEmpty }
-        guard !words.isEmpty, referenceKeys.count >= 2 else { return text }
+        let grams = wordRuns(Self.keys(for: reference))
+        guard !words.isEmpty, !grams.isEmpty else { return text }
 
         // Positions of real words (punctuation-only tokens ride along with their neighbours).
         let positions = keys.indices.filter { !keys[$0].isEmpty }
         let sequence = positions.map { keys[$0] }
-        var echoed = [Bool](repeating: false, count: sequence.count)
-
         // Short remarks ("Thank you", "Bye bye") are what both sides say all the time; leave them be.
-        if sequence.count >= minimumRun {
-            var grams = Set<[String]>()
-            if referenceKeys.count >= minimumRun {
-                for start in 0...(referenceKeys.count - minimumRun) { grams.insert(Array(referenceKeys[start..<(start + minimumRun)])) }
+        guard sequence.count >= minimumRun else { return text }
+        var echoed = [Bool](repeating: false, count: sequence.count)
+        for start in 0...(sequence.count - minimumRun) where grams.contains(Array(sequence[start..<(start + minimumRun)])) {
+            for index in start..<(start + minimumRun) { echoed[index] = true }
+        }
+        // Grow echoed runs over a word the two recognitions heard differently: a run next to confirmed
+        // echo that matches on three of its four words is echo too. This reaches the edges of a section,
+        // which bridging (below) can't. Never on its own, so a user's "I think so, but…" isn't touched.
+        let loose = Set(grams.flatMap { gram in (0..<minimumRun).map { masked(gram, at: $0) } })
+        var grew = true
+        while grew {
+            grew = false
+            for start in 0...(sequence.count - minimumRun) {
+                let span = start..<(start + minimumRun)
+                guard span.contains(where: { echoed[$0] }), span.contains(where: { !echoed[$0] }) else { continue }
+                let gram = Array(sequence[span])
+                if (0..<minimumRun).contains(where: { loose.contains(masked(gram, at: $0)) }) {
+                    for index in span { echoed[index] = true }
+                    grew = true
+                }
             }
-            for start in 0...(sequence.count - minimumRun) where grams.contains(Array(sequence[start..<(start + minimumRun)])) {
-                for index in start..<(start + minimumRun) { echoed[index] = true }
-            }
-            // A word or two the recognizer heard differently between two echoed runs is echo too.
-            var index = 0
-            while index < echoed.count {
-                guard !echoed[index] else { index += 1; continue }
-                var end = index
-                while end < echoed.count, !echoed[end] { end += 1 }
-                if index > 0, end < echoed.count, end - index <= 2 { for gap in index..<end { echoed[gap] = true } }
-                index = end
-            }
+        }
+        // A few words the two recognitions heard differently between echoed runs are echo too.
+        var index = 0
+        while index < echoed.count {
+            guard !echoed[index] else { index += 1; continue }
+            var end = index
+            while end < echoed.count, !echoed[end] { end += 1 }
+            if index > 0, end < echoed.count, end - index <= bridgedGap { for gap in index..<end { echoed[gap] = true } }
+            index = end
         }
 
         let echoCount = echoed.filter { $0 }.count
         guard echoCount > 0 else { return text }
-        let remaining = sequence.count - echoCount
-        // Two stray words left around a long echo are recognizer noise, not something the user said.
-        if remaining == 0 || (remaining < 3 && echoCount >= 8) { return "" }
+        let remaining = echoed.indices.filter { !echoed[$0] }
+        // A single word cut off at a section edge next to a long echo is a fragment of that echo.
+        // Anything more ("Yes, definitely.") is the user's and stays.
+        if remaining.isEmpty || (remaining.count == 1 && echoCount >= 8 && (remaining[0] == 0 || remaining[0] == echoed.count - 1)) {
+            return ""
+        }
 
         var keep = [Bool](repeating: true, count: words.count)
         for (offset, position) in positions.enumerated() where echoed[offset] { keep[position] = false }
@@ -120,12 +136,29 @@ enum MeetingEcho {
         return words.indices.filter { keep[$0] }.map { words[$0] }.joined(separator: " ")
     }
 
+    private static func masked(_ gram: [String], at position: Int) -> [String] {
+        var gram = gram
+        gram[position] = "\u{0}"
+        return gram
+    }
+
+    private static func keys(for text: String) -> [String] {
+        text.split(whereSeparator: \.isWhitespace).map { normalize(String($0)) }.filter { !$0.isEmpty }
+    }
+
+    private static func wordRuns(_ keys: [String]) -> Set<[String]> {
+        guard keys.count >= minimumRun else { return [] }
+        return Set((0...(keys.count - minimumRun)).map { Array(keys[$0..<($0 + minimumRun)]) })
+    }
+
+    private static let wordCharacters = CharacterSet.alphanumerics.union(.nonBaseCharacters)
+
     /// Case and punctuation differ between two recognitions of the same words. Combining marks stay:
     /// in Hindi, Kannada and other Indic scripts the vowel signs are what tell words apart.
     static func normalize(_ word: String) -> String {
-        let kept = CharacterSet.alphanumerics.union(.nonBaseCharacters)
-        return word.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
-            .unicodeScalars.filter { kept.contains($0) }
-            .map(String.init).joined()
+        var scalars = String.UnicodeScalarView()
+        for scalar in word.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil).unicodeScalars
+        where wordCharacters.contains(scalar) { scalars.append(scalar) }
+        return String(scalars)
     }
 }
