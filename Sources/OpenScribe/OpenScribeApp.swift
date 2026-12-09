@@ -68,6 +68,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        if CommandLine.arguments.contains("--agent-smoke") || CommandLine.arguments.contains("--summary-smoke") {
+            maintenanceMode = true
+            Task { @MainActor in exit(await IntelligenceSmoke.run(arguments: CommandLine.arguments)) }
+            return
+        }
+
         if CommandLine.arguments.contains("--update-smoke") {
             // Checks the feed, installs any verified update without relaunching, prints a result line, and exits.
             maintenanceMode = true
@@ -101,6 +107,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UpdateController.shared.start()
         }
         if CommandLine.arguments.contains("--show-workspace") { AppController.shared.openMainWindow() }
+        if CommandLine.arguments.contains("--request-permissions") {
+            // Support aid after a signature change: lists OpenScribe in Accessibility and Screen Recording and
+            // shows macOS's own prompts, so only the switches are left. macOS never lets an app turn them on itself.
+            let permissions = AppController.shared.permissions
+            permissions.requestAccessibilityPrompt()
+            permissions.requestScreenRecording()
+            Task { @MainActor in await permissions.requestMicrophonePermission() }
+        }
         #if DEBUG
         if CommandLine.arguments.contains("--show-quick-panel") { statusBarController?.showQuickPanel() }
         #endif
