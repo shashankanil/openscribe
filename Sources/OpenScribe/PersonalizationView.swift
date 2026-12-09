@@ -28,9 +28,11 @@ struct PersonalizationView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                FlowTabs(items: PersonalizationSection.allCases.map { ($0, $0.rawValue) }, selection: $section)
-                Text(section.detail).font(.system(size: 13)).foregroundStyle(FlowTheme.inkMuted)
+            VStack(alignment: .leading, spacing: FlowLayout.sectionSpacing) {
+                VStack(alignment: .leading, spacing: 10) {
+                    FlowTabs(items: PersonalizationSection.allCases.map { ($0, $0.rawValue) }, selection: $section)
+                    Text(section.detail).font(.system(size: 13)).foregroundStyle(FlowTheme.inkMuted).padding(.leading, 4)
+                }
                 if section == .dictionary {
                     FlowSettingsGroup(title: "Vocabulary") {
                         FlowSettingsRow(title: "Names & terminology", detail: controller.settings.customVocabulary.isEmpty
@@ -43,19 +45,19 @@ struct PersonalizationView: View {
                     }
                     smartCorrections
                 }
-                HStack {
-                    Text(section == .dictionary ? "Corrections" : section.rawValue).font(.system(size: 13, weight: .semibold))
-                    Spacer()
-                    Button { editor = .init(kind: section == .dictionary ? .correction : section == .snippets ? .snippet : .appStyle) } label: {
-                        Label(section.addTitle, systemImage: "plus")
-                    }.buttonStyle(.flowSecondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    FlowSectionHeader(title: section == .dictionary ? "Corrections" : section.rawValue) {
+                        Button { editor = .init(kind: section == .dictionary ? .correction : section == .snippets ? .snippet : .appStyle) } label: {
+                            Label(section.addTitle, systemImage: "plus")
+                        }.buttonStyle(.flow(.secondary, size: .small))
+                    }
+                    entries
+                    FlowFootnote(section == .dictionary ? "Corrections work even when writing cleanup is off. Vocabulary also guides the speech model and AI cleanup."
+                                 : section == .snippets ? "A trigger must be the entire dictation. Snippets insert their exact text and skip cleanup."
+                                 : "App styles apply when writing cleanup is on, using the app where recording starts.")
                 }
-                entries
-                Text(section == .dictionary ? "Corrections work even when writing cleanup is off. Vocabulary also guides the speech model and AI cleanup."
-                     : section == .snippets ? "A trigger must be the entire dictation. Snippets insert their exact text and skip cleanup."
-                     : "App styles apply when writing cleanup is on, using the app where recording starts.")
-                    .font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkFaint).fixedSize(horizontal: false, vertical: true)
-            }.frame(maxWidth: 760).padding(.horizontal, 32).padding(.vertical, 24).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .flowPageBody()
         }
         .sheet(item: $editor) { draft in
             PersonalizationEditor(controller: controller, initial: draft) { editor = nil }
@@ -77,8 +79,8 @@ struct PersonalizationView: View {
                 }
             }(), symbol: "waveform.badge.magnifyingglass") {
                 Toggle("Send words to the speech model", isOn: binding(\.speechHints)).labelsHidden().toggleStyle(.switch)
-                    .disabled(support == .cleanupOnly)
             }
+            .disabled(support == .cleanupOnly)
             FlowRowDivider()
             FlowSettingsRow(title: "Understand spoken corrections",
                             detail: "Say “Shashank, S-H-A-S-H-A-N-K” or “Friday, no wait, Thursday”. A quick AI check runs only when a dictation sounds like a correction, and changes only what it’s sure of.",
@@ -88,14 +90,14 @@ struct PersonalizationView: View {
             FlowRowDivider()
             FlowSettingsRow(title: "Learn words you spell out", detail: "Adds them to your vocabulary so they’re right next time.", symbol: "plus.bubble") {
                 Toggle("Learn words you spell out", isOn: binding(\.learnSpelledWords)).labelsHidden().toggleStyle(.switch)
-                    .disabled(!settings.spokenCorrections)
             }
+            .disabled(!settings.spokenCorrections)
             FlowRowDivider()
             FlowSettingsRow(title: "Correction model", detail: "A small, fast model keeps this quick. Uses \(settings.languageModelProvider.title), like cleanup.", symbol: "cpu") {
                 TextField(SpokenCorrection.model(for: { var s = settings; s.correctionModel = ""; return s }()), text: binding(\.correctionModel))
-                    .textFieldStyle(.roundedBorder).frame(width: 220)
-                    .disabled(!settings.spokenCorrections)
+                    .flowField().frame(width: 220)
             }
+            .disabled(!settings.spokenCorrections)
         }
     }
 
@@ -119,7 +121,7 @@ struct PersonalizationView: View {
                             rowActions(edit: { editor = .init(kind: .correction, originalID: rule.id, trigger: rule.heard, replacement: rule.replacement) }, remove: {
                                 controller.updateSettings { $0.correctionRules.removeAll { $0.id == rule.id } }
                             })
-                        }.padding(16)
+                        }.padding(.horizontal, 14).padding(.vertical, 11)
                         if rule.id != controller.settings.correctionRules.last?.id { FlowRowDivider() }
                     }
                 }
@@ -138,7 +140,7 @@ struct PersonalizationView: View {
                             rowActions(edit: { editor = .init(kind: .snippet, originalID: snippet.id, trigger: snippet.trigger, replacement: snippet.replacement) }, remove: {
                                 controller.updateSettings { $0.snippets.removeAll { $0.id == snippet.id } }
                             })
-                        }.padding(16)
+                        }.padding(.horizontal, 14).padding(.vertical, 11)
                         if snippet.id != controller.settings.snippets.last?.id { FlowRowDivider() }
                     }
                 }
@@ -157,7 +159,7 @@ struct PersonalizationView: View {
                             rowActions(edit: { editor = .init(kind: .appStyle, originalBundle: identifier, trigger: identifier, tone: controller.settings.appWritingTones[identifier] ?? .natural) }, remove: {
                                 controller.updateSettings { $0.appWritingTones.removeValue(forKey: identifier) }
                             })
-                        }.padding(16)
+                        }.padding(.horizontal, 14).padding(.vertical, 11)
                         if identifier != apps.last { FlowRowDivider() }
                     }
                 }
@@ -165,14 +167,11 @@ struct PersonalizationView: View {
         }
     }
     private func empty(_ title: String, symbol: String) -> some View {
-        VStack(spacing: 12) {
-            Image(systemName: symbol).font(.system(size: 24, weight: .light)).foregroundStyle(FlowTheme.inkFaint)
+        VStack(spacing: 10) {
+            Image(systemName: symbol).font(.system(size: 22, weight: .light)).foregroundStyle(FlowTheme.inkFaint)
             Text(title).font(.system(size: 13)).foregroundStyle(FlowTheme.inkMuted)
-            Button(section.addTitle) { editor = .init(kind: section == .dictionary ? .correction : section == .snippets ? .snippet : .appStyle) }
-                .buttonStyle(.flowGhost)
-        }.frame(maxWidth: .infinity).padding(.vertical, 34)
-            .background(FlowTheme.surface, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(FlowTheme.line, lineWidth: 1))
+        }.frame(maxWidth: .infinity).padding(.vertical, 28)
+            .flowGroupCard()
     }
     private func rowActions(edit: @escaping () -> Void, remove: @escaping () -> Void) -> some View {
         HStack(spacing: 3) {

@@ -107,6 +107,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UpdateController.shared.start()
         }
         if CommandLine.arguments.contains("--show-workspace") { AppController.shared.openMainWindow() }
+        // `--show-section stats` (any WorkspaceSection raw value) opens the workspace on that page.
+        if let index = CommandLine.arguments.firstIndex(of: "--show-section"), CommandLine.arguments.indices.contains(index + 1),
+           let section = WorkspaceSection(rawValue: CommandLine.arguments[index + 1]) {
+            AppController.shared.open(section)
+        }
         if CommandLine.arguments.contains("--request-permissions") {
             // Support aid after a signature change: lists OpenScribe in Accessibility and Screen Recording and
             // shows macOS's own prompts, so only the switches are left. macOS never lets an app turn them on itself.

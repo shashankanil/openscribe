@@ -19,22 +19,31 @@ struct CalendarSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: FlowLayout.sectionSpacing) {
                 FlowPageHeader(title: "Calendar", subtitle: "Your schedule, with recording on your terms.") {
                     Button("Recording setup", systemImage: "slider.horizontal.3") { showSetup = true }.buttonStyle(.flowSecondary)
                 }
                 if !calendar.authorized {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Image(systemName: "calendar").font(.system(size: 30)).foregroundStyle(FlowTheme.accent)
-                        Text("Bring your meetings into view").font(.headline)
-                        Text("See calendars already synced to your Mac, including Google. You choose which meetings to record.").foregroundStyle(.secondary)
-                        Button("Allow calendar access") { Task { await calendar.requestAccess() } }.buttonStyle(.flowPrimary)
-                        Button("Add a Google account") { addAccount() }.buttonStyle(.link)
-                    }.padding(24).frame(maxWidth: .infinity, alignment: .leading).background(FlowTheme.surface, in: RoundedRectangle(cornerRadius: 14))
+                    HStack(alignment: .top, spacing: 16) {
+                        Image(systemName: "calendar").font(.system(size: 20, weight: .medium)).foregroundStyle(FlowTheme.accent)
+                            .frame(width: 44, height: 44)
+                            .background(FlowTheme.accentSoft, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Bring your meetings into view").font(.system(size: 15, weight: .semibold)).foregroundStyle(FlowTheme.ink)
+                            Text("See calendars already synced to your Mac, including Google. You choose which meetings to record.")
+                                .font(.system(size: 13)).foregroundStyle(FlowTheme.inkMuted).fixedSize(horizontal: false, vertical: true)
+                            HStack(spacing: 10) {
+                                Button("Allow calendar access") { Task { await calendar.requestAccess() } }.buttonStyle(.flowPrimary)
+                                Button("Add a Google account") { addAccount() }.buttonStyle(.flowGhost)
+                            }.padding(.top, 10)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .flowCard(padding: 22)
                 } else {
                     HStack {
                         Label(app.settings.calendarEnabled && !app.settings.calendarIDs.isEmpty ? "Meeting prompts on" : "Browsing only", systemImage: app.settings.calendarEnabled ? "bell" : "calendar")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted)
                         Spacer()
                         Picker("Show", selection: $sourceFilter) {
                             Text("All calendars").tag("all")
@@ -44,8 +53,9 @@ struct CalendarSettingsView: View {
                     monthView
                     agendaView
                 }
-                if let error = calendar.error { Text(error).font(.caption).foregroundStyle(.red) }
-            }.padding(.horizontal, 32).padding(.top, 28).padding(.bottom, 24).frame(maxWidth: 1000).frame(maxWidth: .infinity, alignment: .leading)
+                if let error = calendar.error { Text(error).font(.system(size: 12)).foregroundStyle(FlowTheme.recording) }
+            }
+            .flowPageBody(maxWidth: FlowLayout.wideWidth, top: 28)
         }
         .onAppear { calendar.showMonth(month) }
         .sheet(isPresented: $showSetup) { setup }
@@ -62,7 +72,7 @@ struct CalendarSettingsView: View {
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 7), spacing: 5) {
                 ForEach(0..<7, id: \.self) { offset in
-                    Text(dates.shortWeekdaySymbols[(dates.firstWeekday - 1 + offset) % 7]).font(.caption).foregroundStyle(.secondary)
+                    Text(dates.shortWeekdaySymbols[(dates.firstWeekday - 1 + offset) % 7]).font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted)
                         .frame(maxWidth: .infinity).padding(.bottom, 5)
                 }
                 ForEach(monthDays.indices, id: \.self) { index in
@@ -76,9 +86,9 @@ struct CalendarSettingsView: View {
                                     if dates.isDateInToday(day) { Circle().fill(FlowTheme.accent).frame(width: 5, height: 5) }
                                 }
                                 ForEach(events.prefix(2)) { event in
-                                    Text(event.title).font(.system(size: 10)).lineLimit(1).foregroundStyle(.secondary)
+                                    Text(event.title).font(.system(size: 10)).lineLimit(1).foregroundStyle(FlowTheme.inkMuted)
                                 }
-                                if events.count > 2 { Text("+\(events.count - 2) more").font(.system(size: 10)).foregroundStyle(.secondary) }
+                                if events.count > 2 { Text("+\(events.count - 2) more").font(.system(size: 10)).foregroundStyle(FlowTheme.inkMuted) }
                                 Spacer(minLength: 0)
                             }.padding(8).frame(maxWidth: .infinity, minHeight: 74, maxHeight: 74, alignment: .topLeading)
                                 .background(dates.isDate(day, inSameDayAs: selectedDay) ? FlowTheme.accentSoft : FlowTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 8))
@@ -93,13 +103,13 @@ struct CalendarSettingsView: View {
     private var agendaView: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(selectedDay.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())).font(.headline)
+                Text(selectedDay.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())).font(.system(size: 15, weight: .semibold))
                 Spacer()
-                Text("\(dayEvents.count) events").font(.caption).foregroundStyle(.secondary)
+                Text("\(dayEvents.count) events").font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted)
             }
             if dayEvents.isEmpty {
                 Label("Nothing scheduled. A little room to breathe.", systemImage: "sun.max")
-                    .font(.callout).foregroundStyle(.secondary).padding(.vertical, 20)
+                    .font(.system(size: 13)).foregroundStyle(FlowTheme.inkMuted).padding(.vertical, 20)
             }
             ForEach(dayEvents) { event in eventRow(event) }
         }.frame(maxWidth: .infinity, alignment: .leading).flowCard(padding: 20)
@@ -112,17 +122,17 @@ struct CalendarSettingsView: View {
         return HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(event.isAllDay ? "All day" : event.start.formatted(date: .omitted, time: .shortened)).font(.system(size: 12, weight: .semibold))
-                if !event.isAllDay { Text(event.end, style: .time).font(.caption).foregroundStyle(.secondary) }
+                if !event.isAllDay { Text(event.end, style: .time).font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted) }
             }.frame(width: 78, alignment: .leading)
             RoundedRectangle(cornerRadius: 2).fill(FlowTheme.accent).frame(width: 3, height: 42)
             VStack(alignment: .leading, spacing: 5) {
                 Text(event.title).font(.system(size: 13, weight: .semibold))
-                Text(event.calendarName).font(.caption).foregroundStyle(.secondary)
+                Text(event.calendarName).font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted)
                 Text(event.end < Date() ? "Ended" : excluded ? "Excluded by title rule" : calendar.isSkipped(event) ? "Recording skipped" : !eligible ? "No recording prompt" : watched ? "Will ask before recording" : "Calendar not watched")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted)
             }.frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .trailing, spacing: 8) {
-                if let link = event.link { Link("Join", destination: link).font(.caption) }
+                if let link = event.link { Link("Join", destination: link).font(.system(size: 11.5)) }
                 if event.end > Date(), eligible, !excluded {
                     Button(calendar.isSkipped(event) ? "Undo skip" : "Skip recording") {
                         if calendar.isSkipped(event) { calendar.allow(event) } else { calendar.skip(event) }
@@ -138,8 +148,8 @@ struct CalendarSettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     Toggle("Ask to record calendar meetings", isOn: binding(\.calendarEnabled)).toggleStyle(.switch)
-                    Text("Calendars to watch").font(.headline)
-                    Text("These selections control prompts, not what appears in your calendar.").font(.caption).foregroundStyle(.secondary)
+                    Text("Calendars to watch").font(.system(size: 15, weight: .semibold))
+                    Text("These selections control prompts, not what appears in your calendar.").font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted)
                     ForEach(calendar.calendars) { choice in
                         Toggle(choice.title + " · " + choice.account, isOn: Binding(get: { app.settings.calendarIDs.contains(choice.id) }, set: { selected in
                             app.updateSettings { $0.calendarIDs.removeAll { $0 == choice.id }; if selected { $0.calendarIDs.append(choice.id) } }
@@ -150,11 +160,11 @@ struct CalendarSettingsView: View {
                     Divider()
                     Toggle("Only events with guests or a meeting link", isOn: binding(\.calendarMeetingsOnly))
                     Toggle("Record if unanswered after 60 seconds", isOn: binding(\.calendarAutoStart))
-                    Text("With this on, an unanswered prompt starts local recording. Choosing No stops it.").font(.caption).foregroundStyle(.secondary)
+                    Text("With this on, an unanswered prompt starts local recording. Choosing No stops it.").font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted)
                     Toggle("Transcribe live after I choose Yes", isOn: binding(\.meetingLiveTranscription))
                     Toggle("Summarize when the meeting ends", isOn: binding(\.calendarSummarize))
                     Divider()
-                    Text("Always skip matching titles").font(.headline)
+                    Text("Always skip matching titles").font(.system(size: 15, weight: .semibold))
                     HStack {
                         TextField("For example: personal or 1:1", text: $excludedTitle).flowField()
                         Button("Add") {
@@ -166,7 +176,7 @@ struct CalendarSettingsView: View {
                     ForEach(app.settings.calendarExcludedTitles, id: \.self) { phrase in
                         HStack { Text(phrase); Spacer(); Button("Remove") { app.updateSettings { $0.calendarExcludedTitles.removeAll { $0 == phrase } }; calendar.refresh() } }
                     }
-                    Text("OpenScribe must be running. Recording uses your microphone and system audio. Calendar timing does not confirm that a call is connected.").font(.caption).foregroundStyle(.secondary)
+                    Text("OpenScribe must be running. Recording uses your microphone and system audio. Calendar timing does not confirm that a call is connected.").font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted)
                 }.padding(.trailing, 8)
             }
         }.padding(26).frame(width: 540, height: 620).background(FlowTheme.background)

@@ -254,14 +254,17 @@ struct InsightsSummaryView: View {
         let tickets = insights.actionItems.filter { intelligence.ticket(for: "\(record.id.uuidString)/\($0.id)") != nil }.count
         let carried = insights.actionItems.filter { $0.carriedOverFrom != nil }.count
         let logged = intelligence.decisionLogName
+        let actionDetail = [tickets > 0 ? "\(tickets) ticket\(tickets == 1 ? "" : "s") created" : nil, carried > 0 ? "\(carried) carried over" : nil]
+            .compactMap { $0 }.joined(separator: " · ")
         return HStack(spacing: 12) {
             NumberTile(symbol: "flag", title: "Decisions", value: insights.decisions.count,
                        detail: logged.map { "Logged to \($0)" } ?? "Not logged", detailIsGood: logged != nil, action: openActions)
             NumberTile(symbol: "checklist", title: "Action items", value: insights.actionItems.count,
-                       detail: [tickets > 0 ? "\(tickets) ticket\(tickets == 1 ? "" : "s") created" : nil, carried > 0 ? "\(carried) carried over" : nil]
-                        .compactMap { $0 }.joined(separator: " · "), action: openActions)
+                       detail: !actionDetail.isEmpty ? actionDetail : insights.actionItems.isEmpty ? "None this meeting" : "No tickets yet",
+                       action: openActions)
             NumberTile(symbol: "questionmark.circle", title: "Open questions", value: insights.openQuestions.count,
-                       detail: insights.parkingLot.isEmpty ? "" : "\(insights.parkingLot.count) more in the parking lot", action: openActions)
+                       detail: !insights.parkingLot.isEmpty ? "\(insights.parkingLot.count) more in the parking lot"
+                        : insights.openQuestions.isEmpty ? "None raised" : "To follow up", action: openActions)
         }
     }
 
@@ -269,7 +272,7 @@ struct InsightsSummaryView: View {
 
     private var timelineSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionHeading(title: "Timeline", detail: "\(insights.topics.count) topics · \(Int((duration / 60).rounded())) min") {
+            SectionHeading(title: "Timeline", detail: "\(insights.topics.count) \(insights.topics.count == 1 ? "topic" : "topics") · \(Int((duration / 60).rounded())) min") {
                 Text("Scroll sideways · click a topic to read it").font(.system(size: 11)).foregroundStyle(FlowTheme.inkFaint)
             }
             VStack(alignment: .leading, spacing: 0) {

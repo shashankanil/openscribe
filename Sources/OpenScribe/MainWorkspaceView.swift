@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum WorkspaceSection: String, CaseIterable, Identifiable {
-    case notes, meetings, general, shortcuts, connections, ai, meetingsAI, personalize, privacy, permissions, calendar, phone
+    case notes, meetings, stats, general, shortcuts, connections, ai, meetingsAI, personalize, privacy, permissions, calendar, phone
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -9,6 +9,7 @@ enum WorkspaceSection: String, CaseIterable, Identifiable {
         case .phone: return "Phone"
         case .notes: return "Notes"
         case .meetings: return "Meetings"
+        case .stats: return "Stats"
         case .general: return "General"
         case .shortcuts: return "Shortcuts"
         case .connections: return "API & Models"
@@ -25,6 +26,7 @@ enum WorkspaceSection: String, CaseIterable, Identifiable {
         case .phone: return "smartphone"
         case .notes: return "text.alignleft"
         case .meetings: return "person.2.wave.2"
+        case .stats: return "flame"
         case .general: return "slider.horizontal.3"
         case .shortcuts: return "command"
         case .connections: return "network"
@@ -36,7 +38,7 @@ enum WorkspaceSection: String, CaseIterable, Identifiable {
         }
     }
 
-    static let library: [WorkspaceSection] = [.notes, .meetings, .calendar]
+    static let library: [WorkspaceSection] = [.notes, .meetings, .calendar, .stats]
     static let settings: [WorkspaceSection] = [.general, .shortcuts, .connections, .meetingsAI, .ai, .phone, .personalize, .privacy, .permissions]
     var isSettings: Bool { Self.settings.contains(self) }
     var group: SidebarGroup { SidebarGroup.all.first { $0.sections.contains(self) }! }
@@ -55,6 +57,7 @@ struct SidebarGroup: Identifiable, Equatable {
 
     static let notes = SidebarGroup(id: "notes", title: "Notes", symbol: "text.alignleft", sections: [.notes], isSettings: false)
     static let meetings = SidebarGroup(id: "meetings", title: "Meetings", symbol: "person.2.wave.2", sections: [.meetings, .calendar], isSettings: false)
+    static let stats = SidebarGroup(id: "stats", title: "Stats", symbol: "flame", sections: [.stats], isSettings: false)
     static let preferences = SidebarGroup(id: "preferences", title: "Preferences", symbol: "slider.horizontal.3",
                                           sections: [.general, .shortcuts, .personalize], isSettings: true)
     static let ai = SidebarGroup(id: "ai", title: "AI", symbol: "sparkles", sections: [.connections, .meetingsAI, .ai], isSettings: true)
@@ -62,7 +65,7 @@ struct SidebarGroup: Identifiable, Equatable {
     static let privacy = SidebarGroup(id: "privacy", title: "Privacy & Access", symbol: "lock.shield",
                                       sections: [.privacy, .permissions], isSettings: true)
 
-    static let all: [SidebarGroup] = [.notes, .meetings, .preferences, .ai, .phone, .privacy]
+    static let all: [SidebarGroup] = [.notes, .meetings, .stats, .preferences, .ai, .phone, .privacy]
 
     /// Sub-items use the page title, except the group's own page.
     static func childTitle(_ section: WorkspaceSection) -> String {
@@ -113,6 +116,7 @@ struct MainWorkspaceView: View {
                     page(NotesView(controller: controller), visible: section == .notes)
                     page(MeetingsView(controller: controller), visible: section == .meetings)
                     page(CalendarSettingsView(app: controller, calendar: controller.calendar), visible: section == .calendar)
+                    page(StatsView(controller: controller), visible: section == .stats)
                     page(SettingsView(controller: controller, section: section), visible: section.isSettings)
                 }
                 .animation(.easeOut(duration: 0.16), value: section)
@@ -245,7 +249,7 @@ struct MainWorkspaceView: View {
                 }
             }
         }
-        .padding(.horizontal, 28)
+        .padding(.horizontal, FlowLayout.pageInset)
         .padding(.top, 14)
         .animation(FlowTheme.spring, value: controller.hasFailedRecording)
         .animation(FlowTheme.spring, value: meetings.occupiesCapture)
@@ -311,17 +315,18 @@ private struct SidebarRow: View {
                     .foregroundStyle(selected || emphasized ? FlowTheme.accent : FlowTheme.inkMuted)
                     .frame(width: 18)
                 Text(title).font(.system(size: 13, weight: selected || emphasized ? .semibold : .medium))
+                    .lineLimit(1).layoutPriority(1)
                 Spacer(minLength: 0)
                 if count > 0 {
                     Text("\(count)").font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(FlowTheme.inkFaint)
                 }
-                if let disclosure {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(FlowTheme.inkFaint)
-                        .rotationEffect(.degrees(disclosure ? 90 : 0))
-                        .opacity(disclosure || hovering || emphasized ? 1 : 0.6)
-                }
+                // Every row keeps the chevron's slot, so counts line up whether or not a row expands.
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(FlowTheme.inkFaint)
+                    .rotationEffect(.degrees(disclosure == true ? 90 : 0))
+                    .opacity(disclosure == nil ? 0 : disclosure == true || hovering || emphasized ? 1 : 0.6)
+                    .frame(width: 8)
             }
             .foregroundStyle(FlowTheme.ink)
             .padding(.horizontal, 9)

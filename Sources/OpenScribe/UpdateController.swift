@@ -191,25 +191,25 @@ struct UpdateSettingsSection: View {
             FlowSettingsRow(title: "OpenScribe \(updates.currentVersion)", detail: statusDetail, symbol: "arrow.triangle.2.circlepath") {
                 if updates.readyVersion != nil {
                     Button("Install and relaunch") { updates.installAndRelaunch() }
-                        .buttonStyle(.flow(.primary, size: .small))
+                        .buttonStyle(.flowPrimary)
                         .disabled(!updates.canInstallNow)
                         .help(updates.canInstallNow ? "Restart OpenScribe on the new version" : "Finish recording first")
                 } else {
                     Button("Check for updates") { updates.checkForUpdates() }
-                        .buttonStyle(.flow(.secondary, size: .small))
+                        .buttonStyle(.flowSecondary)
                         .disabled(!updates.isAvailable || !updates.canCheckForUpdates)
                 }
             }
             FlowRowDivider()
-            FlowSettingsRow(title: "Check automatically", detail: "Looks for a new version every few hours.") {
+            FlowSettingsRow(title: "Check automatically", detail: "Looks for a new version every few hours.", symbol: "clock.arrow.circlepath") {
                 Toggle("Check automatically", isOn: $updates.automaticallyChecks).labelsHidden().toggleStyle(.switch)
-                    .disabled(!updates.isAvailable)
             }
+            .disabled(!updates.isAvailable)
             FlowRowDivider()
-            FlowSettingsRow(title: "Download in the background", detail: "Have updates ready to install when you are.") {
+            FlowSettingsRow(title: "Download in the background", detail: "Have updates ready to install when you are.", symbol: "arrow.down.circle") {
                 Toggle("Download in the background", isOn: $updates.automaticallyDownloads).labelsHidden().toggleStyle(.switch)
-                    .disabled(!updates.isAvailable || !updates.automaticallyChecks)
             }
+            .disabled(!updates.isAvailable || !updates.automaticallyChecks)
         }
     }
 
