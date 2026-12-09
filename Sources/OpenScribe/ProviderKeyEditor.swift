@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ProviderConnectionCard: View {
+    private static let markSize: CGFloat = 40
     @ObservedObject var controller: AppController
     let purpose: CredentialKey
     @State private var showEditor = false
@@ -12,36 +13,40 @@ struct ProviderConnectionCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 14) {
-                ProviderMark(title: draft.title, size: 46)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(draft.title).font(.system(size: 18, weight: .semibold))
+            HStack(spacing: 12) {
+                ProviderMark(title: draft.title, size: Self.markSize)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(draft.title).font(.system(size: 15, weight: .semibold))
                     HStack(spacing: 5) {
-                        Circle().fill(hasKey ? FlowTheme.success : FlowTheme.warning).frame(width: 5, height: 5)
-                        Text(hasKey ? "API key saved" : "API key required").font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted)
+                        Circle().fill(hasKey ? FlowTheme.success : FlowTheme.warning).frame(width: 6, height: 6)
+                        Text(hasKey ? "API key saved" : "API key required").font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted)
                     }
                 }
                 Spacer()
                 Button(hasKey ? "Configure…" : "Connect provider…") { showEditor = true }
                     .buttonStyle(.flow(hasKey ? .secondary : .primary))
-            }.padding(20)
-            Rectangle().fill(FlowTheme.line).frame(height: 1)
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("MODEL").font(.system(size: 10, weight: .semibold)).tracking(0.8).foregroundStyle(FlowTheme.inkFaint)
-                    Text(draft.model).font(.system(size: 12, weight: .medium, design: .monospaced)).textSelection(.enabled).lineLimit(2)
-                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 14)
+            FlowRowDivider()
+            // The model sits under the provider name, on the same text column.
+            HStack(spacing: 10) {
+                Text("Model").font(.system(size: 12, weight: .medium)).foregroundStyle(FlowTheme.inkMuted)
+                Text(draft.model).font(.system(size: 12, weight: .medium, design: .monospaced)).textSelection(.enabled).lineLimit(1)
+                    .truncationMode(.middle)
                 Spacer()
                 Menu {
                     Button("Change provider or key…") { showEditor = true }
                     if hasKey { Button("Remove API key…", role: .destructive) { showRemove = true } }
                 } label: { Image(systemName: "ellipsis") }
                     .flowMenuButton().help("Connection actions")
-            }.padding(.horizontal, 20).padding(.vertical, 16)
-            if let failure { Text(failure).font(.system(size: 12)).foregroundStyle(FlowTheme.recording).padding(.horizontal, 20).padding(.bottom, 16) }
+            }
+            .padding(.leading, 14 + Self.markSize + 12).padding(.trailing, 10).padding(.vertical, 6)
+            if let failure {
+                Text(failure).font(.system(size: 11.5)).foregroundStyle(FlowTheme.recording)
+                    .padding(.leading, 14 + Self.markSize + 12).padding(.trailing, 14).padding(.bottom, 11)
+            }
         }
-        .background(FlowTheme.surface, in: RoundedRectangle(cornerRadius: 13))
-        .overlay(RoundedRectangle(cornerRadius: 13).stroke(FlowTheme.line, lineWidth: 1))
+        .flowGroupCard()
         .sheet(isPresented: $showEditor) {
             ProviderConnectionEditor(controller: controller, purpose: purpose) { showEditor = false }
         }
@@ -367,9 +372,8 @@ private struct ProviderMark: View {
     var size: CGFloat
     var body: some View {
         Text(String(title.prefix(1))).font(.system(size: size * 0.45, weight: .semibold, design: .rounded))
-            .foregroundStyle(FlowTheme.inkMuted).frame(width: size, height: size)
-            .background(FlowTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: size * 0.25))
-            .overlay(RoundedRectangle(cornerRadius: size * 0.25).stroke(FlowTheme.line, lineWidth: 1))
+            .foregroundStyle(FlowTheme.accent).frame(width: size, height: size)
+            .background(FlowTheme.accentSoft, in: RoundedRectangle(cornerRadius: size * 0.25, style: .continuous))
             .accessibilityHidden(true)
     }
 }

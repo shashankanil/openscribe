@@ -231,7 +231,8 @@ struct ActivityCalendar: View {
     /// The square size that fits every week across the available width, within readable bounds.
     private func cell(weeks: Int) -> CGFloat {
         guard width > 0, weeks > 0 else { return 11 }
-        let available = width - Self.labelWidth - 6 - gap * CGFloat(weeks - 1)
+        // Leave room at the end for the last month's label, which can run past its column.
+        let available = width - Self.labelWidth - 6 - gap * CGFloat(weeks - 1) - 14
         return min(16, max(10, available / CGFloat(weeks)))
     }
 
