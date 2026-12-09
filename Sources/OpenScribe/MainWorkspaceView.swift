@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum WorkspaceSection: String, CaseIterable, Identifiable {
-    case notes, meetings, general, shortcuts, connections, ai, meetingsAI, personalize, privacy, permissions, calendar, phone
+    case notes, meetings, stats, general, shortcuts, connections, ai, meetingsAI, personalize, privacy, permissions, calendar, phone
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -9,6 +9,7 @@ enum WorkspaceSection: String, CaseIterable, Identifiable {
         case .phone: return "Phone"
         case .notes: return "Notes"
         case .meetings: return "Meetings"
+        case .stats: return "Stats"
         case .general: return "General"
         case .shortcuts: return "Shortcuts"
         case .connections: return "API & Models"
@@ -25,6 +26,7 @@ enum WorkspaceSection: String, CaseIterable, Identifiable {
         case .phone: return "smartphone"
         case .notes: return "text.alignleft"
         case .meetings: return "person.2.wave.2"
+        case .stats: return "flame"
         case .general: return "slider.horizontal.3"
         case .shortcuts: return "command"
         case .connections: return "network"
@@ -36,7 +38,7 @@ enum WorkspaceSection: String, CaseIterable, Identifiable {
         }
     }
 
-    static let library: [WorkspaceSection] = [.notes, .meetings, .calendar]
+    static let library: [WorkspaceSection] = [.notes, .meetings, .calendar, .stats]
     static let settings: [WorkspaceSection] = [.general, .shortcuts, .connections, .meetingsAI, .ai, .phone, .personalize, .privacy, .permissions]
     var isSettings: Bool { Self.settings.contains(self) }
     var group: SidebarGroup { SidebarGroup.all.first { $0.sections.contains(self) }! }
@@ -55,6 +57,7 @@ struct SidebarGroup: Identifiable, Equatable {
 
     static let notes = SidebarGroup(id: "notes", title: "Notes", symbol: "text.alignleft", sections: [.notes], isSettings: false)
     static let meetings = SidebarGroup(id: "meetings", title: "Meetings", symbol: "person.2.wave.2", sections: [.meetings, .calendar], isSettings: false)
+    static let stats = SidebarGroup(id: "stats", title: "Stats", symbol: "flame", sections: [.stats], isSettings: false)
     static let preferences = SidebarGroup(id: "preferences", title: "Preferences", symbol: "slider.horizontal.3",
                                           sections: [.general, .shortcuts, .personalize], isSettings: true)
     static let ai = SidebarGroup(id: "ai", title: "AI", symbol: "sparkles", sections: [.connections, .meetingsAI, .ai], isSettings: true)
@@ -62,7 +65,7 @@ struct SidebarGroup: Identifiable, Equatable {
     static let privacy = SidebarGroup(id: "privacy", title: "Privacy & Access", symbol: "lock.shield",
                                       sections: [.privacy, .permissions], isSettings: true)
 
-    static let all: [SidebarGroup] = [.notes, .meetings, .preferences, .ai, .phone, .privacy]
+    static let all: [SidebarGroup] = [.notes, .meetings, .stats, .preferences, .ai, .phone, .privacy]
 
     /// Sub-items use the page title, except the group's own page.
     static func childTitle(_ section: WorkspaceSection) -> String {
@@ -113,6 +116,7 @@ struct MainWorkspaceView: View {
                     page(NotesView(controller: controller), visible: section == .notes)
                     page(MeetingsView(controller: controller), visible: section == .meetings)
                     page(CalendarSettingsView(app: controller, calendar: controller.calendar), visible: section == .calendar)
+                    page(StatsView(controller: controller), visible: section == .stats)
                     page(SettingsView(controller: controller, section: section), visible: section.isSettings)
                 }
                 .animation(.easeOut(duration: 0.16), value: section)
