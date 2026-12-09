@@ -8,6 +8,11 @@ import Foundation
 /// microphone section that repeat what system audio captured at the same time are removed from the
 /// microphone section. A section that was nothing but echo ends up empty and drops out of the transcript.
 ///
+/// Matching words alone aren't proof: people repeat each other ("by the end of next week?" "Sure, by the
+/// end of next week"), and with headphones there is no echo at all. So a section is only cleaned when the
+/// conversation around it shows real echo: most of what the other side said nearby reappears on the
+/// microphone. Short remarks ("Thank you", "Bye bye") are never touched.
+///
 /// The microphone's original text is kept in `rawText`, so cleaning is repeatable as more sections
 /// arrive and nothing the recognizer heard is lost.
 enum MeetingEcho {
@@ -17,19 +22,53 @@ enum MeetingEcho {
     /// Words in a row that must match before a run counts as echo; short common phrases ("I think so")
     /// are said by both sides all the time.
     static let minimumRun = 4
+    /// The stretch of conversation, either side of a section, that decides whether the speakers echo.
+    static let evidenceWindow: TimeInterval = 90
+    /// Share of the other side's word runs nearby that must reappear on the microphone. Speaker echo
+    /// reproduces most of it (recognized a little differently); repeating someone back reproduces little.
+    static let evidenceThreshold = 0.4
+    /// Below this many word runs from the other side there isn't enough to judge, so nothing is removed.
+    static let evidenceMinimum = 12
 
     static func clean(_ segments: [MeetingSegment]) -> [MeetingSegment] {
         let system = segments.filter { $0.track == "system" && !$0.text.isEmpty }.sorted { $0.start < $1.start }
+        let microphone = segments.filter { $0.track == "microphone" }
+        func near(_ segment: MeetingSegment, _ list: [MeetingSegment], within margin: TimeInterval) -> [MeetingSegment] {
+            list.filter { $0.start < segment.start + segment.duration + margin && $0.start + $0.duration > segment.start - margin }
+        }
         return segments.map { segment in
             guard segment.track == "microphone" else { return segment }
             var cleaned = segment
             let original = segment.rawText ?? segment.text
-            let nearby = system.filter { $0.start < segment.start + segment.duration + slack && $0.start + $0.duration > segment.start - slack }
+            let echoes = echoShare(system: near(segment, system, within: evidenceWindow).map(\.text),
+                                   microphone: near(segment, microphone, within: evidenceWindow).map { $0.rawText ?? $0.text })
+            guard echoes else {
+                cleaned.text = original
+                cleaned.rawText = nil
+                return cleaned
+            }
+            let nearby = near(segment, system, within: slack)
             let result = removeEcho(from: original, reference: nearby.map(\.text).joined(separator: " "))
             cleaned.text = result
             cleaned.rawText = result == original ? nil : original
             return cleaned
         }
+    }
+
+    /// Whether the microphone reproduces most of what the other side said: the mark of speaker echo.
+    static func echoShare(system: [String], microphone: [String]) -> Bool {
+        func runs(_ texts: [String]) -> Set<[String]> {
+            var result = Set<[String]>()
+            for text in texts {
+                let keys = text.split(whereSeparator: \.isWhitespace).map { normalize(String($0)) }.filter { !$0.isEmpty }
+                guard keys.count >= minimumRun else { continue }
+                for start in 0...(keys.count - minimumRun) { result.insert(Array(keys[start..<(start + minimumRun)])) }
+            }
+            return result
+        }
+        let reference = runs(system)
+        guard reference.count >= evidenceMinimum else { return false }
+        return Double(reference.intersection(runs(microphone)).count) / Double(reference.count) >= evidenceThreshold
     }
 
     /// `text` without the word runs it shares with `reference`.
@@ -44,10 +83,8 @@ enum MeetingEcho {
         let sequence = positions.map { keys[$0] }
         var echoed = [Bool](repeating: false, count: sequence.count)
 
-        if sequence.count < minimumRun {
-            // A short remark counts as echo only when all of it appears, in order, in system audio.
-            if sequence.count >= 2, contains(referenceKeys, run: sequence) { echoed = echoed.map { _ in true } }
-        } else {
+        // Short remarks ("Thank you", "Bye bye") are what both sides say all the time; leave them be.
+        if sequence.count >= minimumRun {
             var grams = Set<[String]>()
             if referenceKeys.count >= minimumRun {
                 for start in 0...(referenceKeys.count - minimumRun) { grams.insert(Array(referenceKeys[start..<(start + minimumRun)])) }
@@ -83,15 +120,12 @@ enum MeetingEcho {
         return words.indices.filter { keep[$0] }.map { words[$0] }.joined(separator: " ")
     }
 
-    private static func contains(_ haystack: [String], run: [String]) -> Bool {
-        guard haystack.count >= run.count else { return false }
-        return (0...(haystack.count - run.count)).contains { Array(haystack[$0..<($0 + run.count)]) == run }
-    }
-
-    /// Case, accents and punctuation differ between two recognitions of the same words.
+    /// Case and punctuation differ between two recognitions of the same words. Combining marks stay:
+    /// in Hindi, Kannada and other Indic scripts the vowel signs are what tell words apart.
     static func normalize(_ word: String) -> String {
-        word.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
-            .unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
+        let kept = CharacterSet.alphanumerics.union(.nonBaseCharacters)
+        return word.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
+            .unicodeScalars.filter { kept.contains($0) }
             .map(String.init).joined()
     }
 }

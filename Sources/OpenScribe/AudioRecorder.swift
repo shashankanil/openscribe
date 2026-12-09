@@ -399,6 +399,8 @@ final class AudioRecorder: ObservableObject {
         storeFormat = nil
         lostSince = nil
         stallRestarts = 0
+        pendingForce = false
+        pendingStall = false
         if externalFormat != nil {
             externalFormat = nil
             return
