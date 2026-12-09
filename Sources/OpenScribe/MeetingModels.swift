@@ -18,6 +18,9 @@ struct MeetingSegment: Codable, Identifiable, Equatable {
     var start: TimeInterval
     var duration: TimeInterval
     var text: String
+    /// The microphone's text before the other side's echo was removed (see `MeetingEcho`); nil when
+    /// nothing was removed.
+    var rawText: String? = nil
     var timestamp: String { Self.timestamp(start) }
     static func timestamp(_ seconds: TimeInterval) -> String {
         let seconds = max(0, Int(seconds))

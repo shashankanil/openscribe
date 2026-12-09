@@ -22,7 +22,14 @@ final class ShortcutEngineTests: XCTestCase {
     }
 
     /// Actions are delivered on the next main-queue turn.
-    private func drain() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+    private func drain() {
+        // The main queue is FIFO: once a marker queued now has run, every action dispatched before it has
+        // too. A fixed wait was flaky when earlier tests left work on the main queue.
+        var drained = false
+        DispatchQueue.main.async { drained = true }
+        let deadline = Date().addingTimeInterval(5)
+        while !drained, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    }
 
     private let option = UInt64(NSEvent.ModifierFlags.option.rawValue)
     private let command = UInt64(NSEvent.ModifierFlags.command.rawValue)

@@ -41,6 +41,19 @@ final class MeetingController: ObservableObject {
     private var origin: TimeInterval = 0
     private var beganAt: Date?
     private var sleepObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
+    /// Paused by the Mac going to sleep rather than by the user, so it resumes on wake.
+    private var pausedForSleep = false
+    private var sleptAt: Date?
+    /// Identifies the resume-after-wake in progress; anything the user does cancels it.
+    private var wakeToken: UUID?
+    /// What's happening to a source while the meeting keeps recording: a microphone switch,
+    /// a lost device being waited for, or system audio reconnecting.
+    @Published private(set) var captureNotice: String?
+    private var microphoneNotice: String? { didSet { updateCaptureNotice() } }
+    private var systemNotice: String? { didSet { updateCaptureNotice() } }
+    private var switchNotice: String? { didSet { updateCaptureNotice() } }
+    private var switchNoticeTask: Task<Void, Never>?
     private var storeSubscription: AnyCancellable?
 
     init(store: MeetingStore? = nil, speechKey: (() -> String)? = nil,
@@ -51,19 +64,86 @@ final class MeetingController: ObservableObject {
         let store = store ?? MeetingStore()
         self.store = store
         storeSubscription = store.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+        // A meeting outlives its devices: headphones, Bluetooth and docks come and go, and the
+        // recorder follows them. Only a storage failure reaches this handler.
+        microphone.waitsForDevice = true
         microphone.onInterruption = { [weak self] error in
             guard let self, self.isRecording else { return }
             self.error = "Microphone recording interrupted: \(error.localizedDescription)"
             self.pause()
         }
-        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.pause() }
+        microphone.onDeviceChange = { [weak self] name in
+            guard let self else { return }
+            self.microphoneNotice = self.microphone.deviceNotice
+            if let name { self.flashSwitch("Microphone switched to \(name)") }
         }
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            let sleptAt = Date()
+            Task { @MainActor in
+                // Not while a pause (likely the user's own) is already under way.
+                guard let self, self.isRecording, !self.isBusy else { return }
+                self.pausedForSleep = true
+                self.sleptAt = sleptAt
+                self.pause()
+            }
+        }
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.resumeAfterWake() }
+        }
+        system.onStatus = { [weak self] notice in self?.systemNotice = notice }
         system.onFailure = { [weak self] error in
-            guard let self, self.isRecording else { return }
+            // Also while starting: system audio starts before the microphone, which may wait on a prompt.
+            guard let self, self.activeID != nil, self.isRecording || self.isBusy else { return }
+            // The microphone keeps recording when system audio was stopped from the menu bar or lost
+            // its permission; a storage failure stops everything.
+            if !(error is RecorderError), self.microphone.isRecording || self.isBusy {
+                self.systemNotice = "System audio stopped: \(error.localizedDescription) The microphone is still recording; pause and resume to restart it."
+                return
+            }
             self.error = "System audio stopped: \(error.localizedDescription)"
             self.pause()
         }
+    }
+
+    /// Resumes a meeting that sleep paused, retrying while displays and audio devices come back.
+    /// After a long sleep (the lid closed at the end of the day) it stays paused rather than start
+    /// recording unannounced.
+    private func resumeAfterWake() async {
+        guard pausedForSleep, let sleptAt else { return }
+        pausedForSleep = false
+        guard Date().timeIntervalSince(sleptAt) < 5 * 60, let id = activeID else { return }
+        let token = UUID()
+        wakeToken = token
+        for delay in [2.0, 5.0, 10.0] {
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            await task?.value
+            guard wakeToken == token, activeID == id, isPaused, !isBusy, let record = store.record(id) else { return }
+            startSources(record)
+            await task?.value
+            if isRecording { error = nil; return }
+        }
+    }
+
+    private func updateCaptureNotice() {
+        let notice = microphoneNotice ?? systemNotice ?? switchNotice
+        if captureNotice != notice { captureNotice = notice }
+    }
+
+    private func flashSwitch(_ message: String) {
+        switchNotice = message
+        switchNoticeTask?.cancel()
+        switchNoticeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.switchNotice = nil
+        }
+    }
+
+    private func clearCaptureNotices() {
+        switchNoticeTask?.cancel()
+        microphoneNotice = nil
+        systemNotice = nil
+        switchNotice = nil
     }
 
     var meetings: [MeetingRecord] { store.meetings }
@@ -125,13 +205,19 @@ final class MeetingController: ObservableObject {
                 try store.save(updated)
                 isRecording = true
                 isPaused = false
+                error = nil
                 progress = "Recording"
                 if record.liveTranscription == true { startLiveTranscription(record.id) }
             } catch {
-                streaming?.cancel()
-                streamingPartials = [:]
                 if microphone.isRecording { _ = try? microphone.stop() }
                 try? await system.stop()
+                // A failed resume keeps the meeting: it stays paused with what was recorded so far.
+                if isPaused {
+                    self.error = "Couldn’t resume recording: \(error.localizedDescription)"
+                    return
+                }
+                streaming?.cancel()
+                streamingPartials = [:]
                 liveID = nil
                 liveTask?.cancel()
                 await liveTask?.value
@@ -153,12 +239,23 @@ final class MeetingController: ObservableObject {
     }
 
     func resume() {
+        pausedForSleep = false
+        wakeToken = nil
         guard isPaused, !isBusy, let id = activeID, let record = store.record(id) else { return }
         startSources(record)
     }
 
+    /// Pause requested by the user (not by sleep), so waking the Mac doesn't resume it.
+    func userPause() {
+        pausedForSleep = false
+        wakeToken = nil
+        pause()
+    }
+
     func finish(summarize: Bool? = nil) {
         guard !isBusy, let id = activeID else { return }
+        pausedForSleep = false
+        wakeToken = nil
         isBusy = true
         task = Task { [weak self] in
             guard let self else { return }
@@ -188,6 +285,7 @@ final class MeetingController: ObservableObject {
             do { _ = try microphone.stop() } catch { failure = error }
         }
         do { try await system.stop() } catch { failure = error }
+        clearCaptureNotices()
         isRecording = false
         isPaused = !final
         if var record = store.record(id) {
@@ -314,6 +412,8 @@ final class MeetingController: ObservableObject {
         guard var latest = store.record(id) else { return }
         if !latest.segments.contains(where: { $0.id == segment.id }) { latest.segments.append(segment) }
         latest.segments.sort { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
+        // Without headphones the microphone also hears the other side; keep their words on system audio only.
+        latest.segments = MeetingEcho.clean(latest.segments, around: segment)
         latest.duration = max(latest.duration, segment.start + segment.duration)
         try store.save(latest)
         streamingPartials[url] = nil

@@ -1,6 +1,7 @@
 import AVFoundation
 import AudioToolbox
 import Combine
+import CoreAudio
 import Foundation
 import OpenScribeObjC
 
@@ -11,8 +12,21 @@ final class AudioRecorder: ObservableObject {
     @Published private(set) var inputLevels = Array(repeating: Float(0.04), count: 11)
     /// Loudest meter reading of the current recording, used to recognise stray taps with no speech.
     private(set) var peakLevel: Float = 0
+    /// The microphone audio is coming from right now.
+    @Published private(set) var activeDeviceName: String?
+    /// Set while the microphone is lost and the recorder is waiting for one to come back.
+    @Published private(set) var deviceNotice: String?
 
-    private let engine = AVAudioEngine()
+    /// Meetings keep waiting for a microphone indefinitely; dictation gives up after a short grace period.
+    var waitsForDevice = false
+    /// Called when the recording cannot continue: storage failed, or (when `waitsForDevice` is false)
+    /// no microphone came back in time.
+    var onInterruption: ((Error) -> Void)?
+    /// Called on the main actor when the recording moves to another microphone (its name), or loses
+    /// one (nil). Lets the owner tell the user without observing the meter-rate published values.
+    var onDeviceChange: ((String?) -> Void)?
+
+    private var engine = AVAudioEngine()
     private let chunkStore = AudioChunkStore()
     private var startedAt: Date?
     private var tapInstalled = false
@@ -20,8 +34,24 @@ final class AudioRecorder: ObservableObject {
     /// Set while recording from `appendExternal` rather than the audio engine.
     private var externalFormat: AVAudioFormat?
     private var externalFrames = 0
-    var onInterruption: ((Error) -> Void)?
     private var configurationObserver: NSObjectProtocol?
+
+    // Device following: what the user asked for, and what is actually running.
+    private var requestedDeviceUID = ""
+    private var timelineOrigin: TimeInterval?
+    private var boundDeviceID: AudioDeviceID?
+    private var boundFormat: AVAudioFormat?
+    /// The format the chunk store is writing, which can differ from `boundFormat` after a failed restart.
+    private var storeFormat: AVAudioFormat?
+    /// When the microphone was first found missing in the current outage; dictation gives up 3 s later.
+    private var lostSince: Date?
+    /// Restarts in a row for a device that never delivered audio; each one waits longer.
+    private var stallRestarts = 0
+    private var recoveryTask: Task<Void, Never>?
+    private var watchdogTask: Task<Void, Never>?
+    private var hardwareListeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+    private let bufferClock = BufferClock()
+    private static let stallInterval: TimeInterval = 2.5
 
     var duration: TimeInterval {
         // Network audio arrives in bursts, so phone recordings are measured by the samples received.
@@ -31,12 +61,6 @@ final class AudioRecorder: ObservableObject {
     }
 
     init() {
-        configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.isRecording, self.externalFormat == nil, !self.engine.isRunning else { return }
-                self.onInterruption?(RecorderError.noInputDevice)
-            }
-        }
         chunkStore.onError = { [weak self] error in
             Task { @MainActor in self?.onInterruption?(error) }
         }
@@ -54,23 +78,17 @@ final class AudioRecorder: ObservableObject {
         guard granted else { throw RecorderError.microphonePermissionDenied }
 
         preservesFiles = directoryURL != nil
-        // Device changes can make AVAudioEngine raise Objective-C exceptions; surface them as errors.
-        let input: AVAudioInputNode = try Self.guarded { engine.inputNode }
-        do {
-            let chosenID = deviceUID.isEmpty ? MicrophoneDevice.defaultDeviceID() : MicrophoneDevice.available().first(where: { $0.id == deviceUID })?.deviceID
-            guard var id = chosenID, let unit = input.audioUnit else { throw RecorderError.noInputDevice }
-            guard AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
-                                       &id, UInt32(MemoryLayout.size(ofValue: id))) == noErr else { throw RecorderError.noInputDevice }
-        }
-        let format = try Self.guarded { input.outputFormat(forBus: 0) }
-        guard format.sampleRate > 0, format.channelCount > 0 else {
-            throw RecorderError.noInputDevice
-        }
+        requestedDeviceUID = deviceUID
+        self.timelineOrigin = timelineOrigin
+        // The chosen microphone when it is connected, otherwise the system default.
+        guard let device = MicrophoneDevice.resolve(requestedUID: deviceUID) else { throw RecorderError.noInputDevice }
+        let format = try prepareEngine(on: device.deviceID)
 
         let directory = directoryURL ?? FileManager.default.temporaryDirectory
             .appendingPathComponent("openscribe-recording-\(UUID().uuidString)", isDirectory: true)
         chunkStore.liveSink = liveSink
         try chunkStore.begin(format: format, directoryURL: directory)
+        storeFormat = format
         inputLevel = 0
         inputLevels = Array(repeating: 0.04, count: inputLevels.count)
         isRecording = true
@@ -78,19 +96,7 @@ final class AudioRecorder: ObservableObject {
         peakLevel = 0
 
         do {
-            let state = chunkStore
-            tapInstalled = true
-            try Self.guarded {
-                input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, time in
-                    state.updateMeter(Self.level(from: buffer))
-                    let timestamp = timelineOrigin.map { AVAudioTime.seconds(forHostTime: time.hostTime) - $0 }
-                    state.append(buffer, at: timestamp)
-                }
-            }
-            try Self.guarded {
-                engine.prepare()
-                try engine.start()
-            }
+            try runEngine(format: format)
         } catch {
             isRecording = false
             chunkStore.cancel()
@@ -98,7 +104,209 @@ final class AudioRecorder: ObservableObject {
             startedAt = nil
             throw error
         }
+        lostSince = nil
+        stallRestarts = 0
+        bind(device, format: format)
+        startFollowingDevices()
     }
+
+    // MARK: - Engine
+
+    /// A fresh engine bound to `deviceID`. After a device change an old AVAudioEngine can be left in a
+    /// state it never leaves, so every (re)start builds a new one.
+    private func prepareEngine(on deviceID: AudioDeviceID) throws -> AVAudioFormat {
+        teardownEngine()
+        let engine = AVAudioEngine()
+        self.engine = engine
+        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
+        // Fires when any device the engine touches changes: the input, the output, or their formats.
+        // Headphones, Bluetooth and screen-sharing apps all switch devices mid-meeting.
+        configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleRecovery(force: true) }
+        }
+        // Device changes can make AVAudioEngine raise Objective-C exceptions; surface them as errors.
+        let input: AVAudioInputNode = try Self.guarded { engine.inputNode }
+        var id = deviceID
+        guard let unit = input.audioUnit,
+              AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                   &id, UInt32(MemoryLayout.size(ofValue: id))) == noErr else { throw RecorderError.noInputDevice }
+        let format = try Self.guarded { input.outputFormat(forBus: 0) }
+        guard format.sampleRate > 0, format.channelCount > 0 else { throw RecorderError.noInputDevice }
+        return format
+    }
+
+    private func runEngine(format: AVAudioFormat) throws {
+        let state = chunkStore
+        let origin = timelineOrigin
+        let clock = bufferClock
+        let engine = engine
+        tapInstalled = true
+        try Self.guarded {
+            engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, time in
+                clock.tick()
+                state.updateMeter(Self.level(from: buffer))
+                let timestamp = origin.map { AVAudioTime.seconds(forHostTime: time.hostTime) - $0 }
+                state.append(buffer, at: timestamp)
+            }
+        }
+        bufferClock.reset()
+        try Self.guarded {
+            engine.prepare()
+            try engine.start()
+        }
+    }
+
+    private func bind(_ device: MicrophoneDevice, format: AVAudioFormat) {
+        let changed = boundDeviceID != nil && boundDeviceID != device.deviceID
+        let wasLost = deviceNotice != nil
+        boundDeviceID = device.deviceID
+        boundFormat = format
+        activeDeviceName = device.name
+        deviceNotice = nil
+        lostSince = nil
+        if changed || wasLost { onDeviceChange?(device.name) }
+    }
+
+    private func teardownEngine() {
+        try? ObjCTry.perform {
+            if self.engine.isRunning { self.engine.stop() }
+            if self.tapInstalled { self.engine.inputNode.removeTap(onBus: 0) }
+            self.engine.reset()
+        }
+        tapInstalled = false
+    }
+
+    // MARK: - Following device changes
+
+    private func startFollowingDevices() {
+        stopFollowingDevices()
+        for selector in [kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDevices] {
+            var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                // Registered on the main queue below.
+                MainActor.assumeIsolated { self?.scheduleRecovery(force: false) }
+            }
+            if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, block) == noErr {
+                hardwareListeners.append((address, block))
+            }
+        }
+        // A device can go silent without telling anyone (a Bluetooth link dropping, a USB hub resetting).
+        watchdogTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                guard self.isRecording, self.externalFormat == nil, self.recoveryTask == nil else { continue }
+                if self.bufferClock.hasDelivered { self.stallRestarts = 0 }
+                if self.bufferClock.secondsSinceLastBuffer > self.stallThreshold {
+                    // Lengthens the wait for the *next* engine; this one is restarted regardless.
+                    if !self.bufferClock.hasDelivered { self.stallRestarts += 1 }
+                    self.scheduleRecovery(force: true, delay: 0, stalled: true)
+                }
+            }
+        }
+    }
+
+    private func stopFollowingDevices() {
+        for (address, block) in hardwareListeners {
+            var address = address
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, block)
+        }
+        hardwareListeners = []
+        watchdogTask?.cancel()
+        watchdogTask = nil
+        recoveryTask?.cancel()
+        recoveryTask = nil
+    }
+
+    /// Device notifications arrive in bursts (a Bluetooth headset connecting changes the device list,
+    /// the default input and the default output within a second), so wait for them to settle.
+    /// `force` restarts even when the same device is still selected, e.g. after its format changed.
+    /// `stalled` restarts unconditionally: the watchdog already found the device silent.
+    private func scheduleRecovery(force: Bool, delay: TimeInterval = 0.4, stalled: Bool = false) {
+        guard isRecording, externalFormat == nil else { return }
+        let forced = force || pendingForce
+        let stall = stalled || pendingStall
+        pendingForce = forced
+        pendingStall = stall
+        recoveryTask?.cancel()
+        recoveryTask = Task { [weak self] in
+            if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+            guard !Task.isCancelled, let self else { return }
+            self.pendingForce = false
+            self.pendingStall = false
+            await self.recover(force: forced, stalled: stall)
+            if !Task.isCancelled { self.recoveryTask = nil }
+        }
+    }
+    private var pendingForce = false
+    private var pendingStall = false
+
+    /// How long without audio counts as stalled. A freshly opened device gets longer: Bluetooth headsets
+    /// can take several seconds to switch into call mode. A device that never delivers anything (a virtual
+    /// microphone whose app isn't running) is retried less and less often.
+    private var stallThreshold: TimeInterval {
+        bufferClock.hasDelivered ? Self.stallInterval : min(30, 6 * pow(2, Double(min(stallRestarts, 3))))
+    }
+
+    private func recover(force: Bool, stalled: Bool = false) async {
+        var attempt = 0
+        while isRecording, externalFormat == nil, !Task.isCancelled {
+            let target = MicrophoneDevice.resolve(requestedUID: requestedDeviceUID)
+            if let target {
+                let healthy = engine.isRunning && bufferClock.secondsSinceLastBuffer <= stallThreshold
+                if attempt == 0, !stalled, target.deviceID == boundDeviceID, healthy, !force || formatUnchanged { return }
+                do {
+                    try restart(on: target)
+                    return
+                } catch {
+                    NSLog("OpenScribe microphone restart on %@ failed: %@", target.name, error.localizedDescription)
+                }
+            }
+            // The outage is timed from its first failure, however many device events restart recovery.
+            let lost = lostSince ?? Date()
+            lostSince = lost
+            // A device that is present but not ready yet usually starts on the next try; don't cry wolf.
+            if deviceNotice == nil, target == nil || attempt >= 3 {
+                deviceNotice = "Microphone disconnected. Recording resumes when one is available."
+                activeDeviceName = nil
+                onDeviceChange?(nil)
+            }
+            if !waitsForDevice, Date().timeIntervalSince(lost) > 3 {
+                onInterruption?(RecorderError.noInputDevice)
+                return
+            }
+            attempt += 1
+            try? await Task.sleep(nanoseconds: UInt64(min(2.0, 0.25 * Double(attempt)) * 1_000_000_000))
+        }
+    }
+
+    /// A configuration change that left the running engine's input format alone needs no restart.
+    /// Bluetooth headsets post one when their microphone is first opened, which would otherwise loop.
+    private var formatUnchanged: Bool {
+        guard let boundFormat, let current = try? Self.guarded({ engine.inputNode.outputFormat(forBus: 0) }) else { return false }
+        return current.isEqual(boundFormat)
+    }
+
+    private func restart(on device: MicrophoneDevice) throws {
+        let format: AVAudioFormat
+        do { format = try prepareEngine(on: device.deviceID) } catch { teardownEngine(); throw error }
+        // One WAV section holds one format; a different microphone may use another sample rate.
+        if storeFormat.map({ !$0.isEqual(format) }) ?? true {
+            chunkStore.changeFormat(format)
+            storeFormat = format
+        }
+        do { try runEngine(format: format) } catch { teardownEngine(); throw error }
+        bind(device, format: format)
+    }
+
+    /// What AVAudioEngine posts when a device it uses changes; used by `--capture-smoke`.
+    func simulateConfigurationChange() {
+        // The engine stops itself before posting it.
+        try? ObjCTry.perform { self.engine.stop() }
+        NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engine)
+    }
+
+    // MARK: - Phone microphone
 
     /// Records audio pushed in by `appendExternal` (the paired phone's microphone) instead of a Mac input device.
     /// Chunks, metering, `stop()` and `cancel()` behave exactly as for the Mac microphone.
@@ -183,16 +391,21 @@ final class AudioRecorder: ObservableObject {
     }
 
     private func stopEngine() {
+        stopFollowingDevices()
+        deviceNotice = nil
+        activeDeviceName = nil
+        boundDeviceID = nil
+        boundFormat = nil
+        storeFormat = nil
+        lostSince = nil
+        stallRestarts = 0
+        pendingForce = false
+        pendingStall = false
         if externalFormat != nil {
             externalFormat = nil
             return
         }
-        try? ObjCTry.perform {
-            if self.engine.isRunning { self.engine.stop() }
-            if self.tapInstalled { self.engine.inputNode.removeTap(onBus: 0) }
-            self.engine.reset()
-        }
-        tapInstalled = false
+        teardownEngine()
     }
 
     private func receiveMeterLevel(_ level: Float) {
@@ -230,7 +443,13 @@ final class AudioRecorder: ObservableObject {
         return min(1, max(0, (rms - 0.003) * 18))
     }
 
-    deinit { if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) } }
+    deinit {
+        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
+        for (address, block) in hardwareListeners {
+            var address = address
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, block)
+        }
+    }
 
     private func requestPermission() async -> Bool {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -247,6 +466,19 @@ final class AudioRecorder: ObservableObject {
     }
 }
 
+
+/// When the microphone tap last delivered audio. Written on the audio thread, read on the main thread.
+final class BufferClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = Date()
+    private var delivered = false
+
+    func tick() { lock.lock(); last = Date(); delivered = true; lock.unlock() }
+    /// A new engine: restart the clock and wait for its first buffer.
+    func reset() { lock.lock(); last = Date(); delivered = false; lock.unlock() }
+    var hasDelivered: Bool { lock.lock(); defer { lock.unlock() }; return delivered }
+    var secondsSinceLastBuffer: TimeInterval { lock.lock(); defer { lock.unlock() }; return Date().timeIntervalSince(last) }
+}
 
 enum RecorderError: LocalizedError {
     case microphonePermissionDenied
