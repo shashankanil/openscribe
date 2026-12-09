@@ -173,7 +173,8 @@ final class SystemAudioReceiver: NSObject, SCStreamOutput {
         self.origin = origin
         super.init()
         store.liveSink = liveSink
-        store.onError = { [weak self] error in self?.failed = true; self?.onFailure?(error) }
+        // Any storage error is reported as one, so the recorder treats it as final.
+        store.onError = { [weak self] _ in self?.failed = true; self?.onFailure?(RecorderError.audioWriteFailed) }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of outputType: SCStreamOutputType) {
@@ -206,7 +207,7 @@ final class SystemAudioReceiver: NSObject, SCStreamOutput {
                 self.currentFormat = format
             }
             store.append(buffer, at: sampleBuffer.presentationTimeStamp.seconds - origin)
-        } catch { failed = true; onFailure?(error) }
+        } catch { failed = true; onFailure?(RecorderError.audioWriteFailed) }
         withExtendedLifetime(block) {}
     }
     private var currentFormat: AVAudioFormat?

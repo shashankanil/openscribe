@@ -78,10 +78,12 @@ final class MeetingController: ObservableObject {
             if let name { self.flashSwitch("Microphone switched to \(name)") }
         }
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            let sleptAt = Date()
             Task { @MainActor in
-                guard let self, self.isRecording else { return }
+                // Not while a pause (likely the user's own) is already under way.
+                guard let self, self.isRecording, !self.isBusy else { return }
                 self.pausedForSleep = true
-                self.sleptAt = Date()
+                self.sleptAt = sleptAt
                 self.pause()
             }
         }
@@ -203,6 +205,7 @@ final class MeetingController: ObservableObject {
                 try store.save(updated)
                 isRecording = true
                 isPaused = false
+                error = nil
                 progress = "Recording"
                 if record.liveTranscription == true { startLiveTranscription(record.id) }
             } catch {
@@ -409,6 +412,8 @@ final class MeetingController: ObservableObject {
         guard var latest = store.record(id) else { return }
         if !latest.segments.contains(where: { $0.id == segment.id }) { latest.segments.append(segment) }
         latest.segments.sort { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
+        // Without headphones the microphone also hears the other side; keep their words on system audio only.
+        latest.segments = MeetingEcho.clean(latest.segments)
         latest.duration = max(latest.duration, segment.start + segment.duration)
         try store.save(latest)
         streamingPartials[url] = nil

@@ -198,8 +198,9 @@ final class AudioRecorder: ObservableObject {
                 guard self.isRecording, self.externalFormat == nil, self.recoveryTask == nil else { continue }
                 if self.bufferClock.hasDelivered { self.stallRestarts = 0 }
                 if self.bufferClock.secondsSinceLastBuffer > self.stallThreshold {
+                    // Lengthens the wait for the *next* engine; this one is restarted regardless.
                     if !self.bufferClock.hasDelivered { self.stallRestarts += 1 }
-                    self.scheduleRecovery(force: true, delay: 0)
+                    self.scheduleRecovery(force: true, delay: 0, stalled: true)
                 }
             }
         }
@@ -220,20 +221,25 @@ final class AudioRecorder: ObservableObject {
     /// Device notifications arrive in bursts (a Bluetooth headset connecting changes the device list,
     /// the default input and the default output within a second), so wait for them to settle.
     /// `force` restarts even when the same device is still selected, e.g. after its format changed.
-    private func scheduleRecovery(force: Bool, delay: TimeInterval = 0.4) {
+    /// `stalled` restarts unconditionally: the watchdog already found the device silent.
+    private func scheduleRecovery(force: Bool, delay: TimeInterval = 0.4, stalled: Bool = false) {
         guard isRecording, externalFormat == nil else { return }
         let forced = force || pendingForce
+        let stall = stalled || pendingStall
         pendingForce = forced
+        pendingStall = stall
         recoveryTask?.cancel()
         recoveryTask = Task { [weak self] in
             if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
             guard !Task.isCancelled, let self else { return }
             self.pendingForce = false
-            await self.recover(force: forced)
+            self.pendingStall = false
+            await self.recover(force: forced, stalled: stall)
             if !Task.isCancelled { self.recoveryTask = nil }
         }
     }
     private var pendingForce = false
+    private var pendingStall = false
 
     /// How long without audio counts as stalled. A freshly opened device gets longer: Bluetooth headsets
     /// can take several seconds to switch into call mode. A device that never delivers anything (a virtual
@@ -242,13 +248,13 @@ final class AudioRecorder: ObservableObject {
         bufferClock.hasDelivered ? Self.stallInterval : min(30, 6 * pow(2, Double(min(stallRestarts, 3))))
     }
 
-    private func recover(force: Bool) async {
+    private func recover(force: Bool, stalled: Bool = false) async {
         var attempt = 0
         while isRecording, externalFormat == nil, !Task.isCancelled {
             let target = MicrophoneDevice.resolve(requestedUID: requestedDeviceUID)
             if let target {
                 let healthy = engine.isRunning && bufferClock.secondsSinceLastBuffer <= stallThreshold
-                if attempt == 0, target.deviceID == boundDeviceID, healthy, !force || formatUnchanged { return }
+                if attempt == 0, !stalled, target.deviceID == boundDeviceID, healthy, !force || formatUnchanged { return }
                 do {
                     try restart(on: target)
                     return
