@@ -36,6 +36,10 @@ enum MeetingEcho {
     /// eleven words): echo of fifteen seconds of talk reproduces many, repeating a phrase back only a few.
     /// The window can show echo while this section has none, e.g. after switching to headphones.
     static let localMinimum = 8
+    /// And at least this share of what the other side said during the section's own time (each system
+    /// section weighted by how much of it overlaps). Real echo reproduces ~40% even with one word in five
+    /// heard differently; repeating a sentence back reproduces a fraction of a fifteen-second turn.
+    static let localShare = 0.3
     /// Unmatched words between two echoed runs that are still echo, heard differently by the two tracks.
     static let bridgedGap = 3
 
@@ -62,7 +66,14 @@ enum MeetingEcho {
             let nearby = near(segment, system, within: slack).sorted { $0.start < $1.start }
             let local = nearby.reduce(into: Set<[String]>()) { $0.formUnion(runs[$1.id] ?? []) }
             let own = runs[segment.id] ?? []
-            guard echoes(reference: reference, heard: heard), local.intersection(own).count >= localMinimum else {
+            let matched = local.intersection(own).count
+            let expected = system.reduce(0.0) { total, other in
+                let overlap = min(segment.start + segment.duration, other.start + other.duration) - max(segment.start, other.start)
+                guard overlap > 0, other.duration > 0 else { return total }
+                return total + Double(runs[other.id]?.count ?? 0) * min(1, overlap / other.duration)
+            }
+            guard echoes(reference: reference, heard: heard), matched >= localMinimum,
+                  expected > 0, Double(matched) / expected >= localShare else {
                 cleaned.text = original
                 cleaned.rawText = nil
                 return cleaned
@@ -123,7 +134,18 @@ enum MeetingEcho {
             guard !echoed[index] else { index += 1; continue }
             var end = index
             while end < echoed.count, !echoed[end] { end += 1 }
-            if index > 0, end < echoed.count, end - index <= bridgedGap { for gap in index..<end { echoed[gap] = true } }
+            if index > 0, end < echoed.count, end - index <= bridgedGap {
+                // Unless the other side said the words either side of the gap back to back: then the gap
+                // was inserted, the user talking over them ("…on Friday, no, Thursday, if QA signs off…").
+                // A misheard word replaces one of theirs, so that junction never matches and is bridged.
+                let lead = max(0, index - minimumRun + 1)
+                let joined = Array(sequence[lead..<index]) + Array(sequence[end..<min(sequence.count, end + minimumRun - 1)])
+                let left = index - lead
+                let inserted = joined.count >= minimumRun && (0...(joined.count - minimumRun)).contains { start in
+                    start < left && start + minimumRun > left && grams.contains(Array(joined[start..<(start + minimumRun)]))
+                }
+                if !inserted { for gap in index..<end { echoed[gap] = true } }
+            }
             index = end
         }
 

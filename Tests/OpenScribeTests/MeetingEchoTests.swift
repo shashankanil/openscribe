@@ -41,6 +41,21 @@ final class MeetingEchoTests: XCTestCase {
         XCTAssertEqual(MeetingEcho.clean([system, segment("microphone", 0, asked), thanks])[2].text, "Thank you.")
     }
 
+    func testInterjectionsSpokenOverTheEchoAreKept() {
+        let system = segment("system", 0, update)
+        let heard = update.replacingOccurrences(of: "on Friday if QA", with: "on Friday no, Thursday. if QA")
+            .replacingOccurrences(of: "ready and support", with: "ready Wait a second. and support")
+        XCTAssertEqual(MeetingEcho.clean([system, segment("microphone", 0, heard)])[1].text, "no, Thursday. Wait a second.")
+    }
+
+    func testLongRepeatAfterSwitchingToHeadphonesIsKept() {
+        // Speakers first (echo), then headphones: the user restates a dozen of the other side's words.
+        let later = segment("system", 30, "Next topic is hiring. We have three open roles and the design lead position has been open the longest, so that one is the priority for this quarter, and the backend roles can wait until the budget review in March.")
+        let mine = segment("microphone", 30, "Right, so the design lead position has been open the longest, so we hire for it first. Makes sense.")
+        let cleaned = MeetingEcho.clean([segment("system", 0, update), segment("microphone", 0, update), later, mine])
+        XCTAssertEqual(cleaned[3].text, mine.text)
+    }
+
     func testRepeatingTheOtherSideBackIsNotEcho() {
         // With headphones there's no echo; the user simply repeats a phrase in their answer.
         let system = [
