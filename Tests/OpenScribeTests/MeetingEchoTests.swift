@@ -53,6 +53,13 @@ final class MeetingEchoTests: XCTestCase {
         XCTAssertEqual(MeetingEcho.clean([segment("system", 0, update), segment("microphone", 0, heard)])[1].text, "Fridya no, Thursday.")
     }
 
+    func testSeveralMisheardEchoWordsInARowDropOut() {
+        for (said, heard) in [("on Friday if", "uh uh"), ("on Friday if QA", "uh uh uh"), ("Friday if", "fry day iff")] {
+            let mic = update.replacingOccurrences(of: said, with: heard)
+            XCTAssertEqual(MeetingEcho.clean([segment("system", 0, update), segment("microphone", 0, mic)])[1].text, "", heard)
+        }
+    }
+
     func testRepeatsOfAShortOrPartlyOverlappingTurnAreKept() {
         let echo = [segment("system", 0, update), segment("microphone", 0, update)]
         // Their whole turn during this section is one short sentence, which the user repeats.

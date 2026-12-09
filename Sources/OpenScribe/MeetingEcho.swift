@@ -164,7 +164,9 @@ enum MeetingEcho {
                     guard joined.count >= minimumRun else { return false }
                     let position = standIn < left ? standIn - lead : split + (standIn - right)
                     return (0...(joined.count - minimumRun)).contains { start in
-                        guard start < split, start + minimumRun > split, (start..<(start + minimumRun)).contains(position) else { return false }
+                        // The run covers the stand-in and a real word on each side of the junction: the
+                        // stand-in plus three words of a run is always in `loose` and would prove nothing.
+                        guard start < min(split, position), start + minimumRun > max(split, position + 1) else { return false }
                         return loose.contains(masked(Array(joined[start..<(start + minimumRun)]), at: position - start))
                     }
                 }
