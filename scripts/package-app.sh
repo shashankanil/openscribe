@@ -5,14 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="${CONFIGURATION:-release}"
 swift build -c "$CONFIG" --package-path "$ROOT" >/dev/null
 BIN_PATH="$(swift build --show-bin-path -c "$CONFIG" --package-path "$ROOT")"
-SIGNING_IDENTITY="${CODESIGN_IDENTITY:-}"
-if [[ -z "$SIGNING_IDENTITY" ]]; then
-    SIGNING_IDENTITY="$(security find-identity -v -p codesigning | /usr/bin/awk 'match($0, /"[^"]+"/) { print substr($0, RSTART + 1, RLENGTH - 2); exit }')"
-fi
-if [[ -z "$SIGNING_IDENTITY" ]]; then
-    print -u2 "No stable code-signing identity found. Set CODESIGN_IDENTITY or install a signing certificate."
-    exit 1
-fi
+source "$ROOT/scripts/signing-identity.sh"
 
 OUTPUT_DIR="${PACKAGE_OUTPUT_DIR:-$ROOT/dist}"
 APP="$OUTPUT_DIR/OpenScribe.app"

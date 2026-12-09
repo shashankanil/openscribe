@@ -68,6 +68,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        if CommandLine.arguments.contains("--agent-smoke") || CommandLine.arguments.contains("--summary-smoke") {
+            maintenanceMode = true
+            Task { @MainActor in exit(await IntelligenceSmoke.run(arguments: CommandLine.arguments)) }
+            return
+        }
+
         if CommandLine.arguments.contains("--update-smoke") {
             // Checks the feed, installs any verified update without relaunching, prints a result line, and exits.
             maintenanceMode = true

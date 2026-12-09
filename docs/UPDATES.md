@@ -22,7 +22,7 @@ OpenScribe updates itself with [Sparkle 2](https://sparkle-project.org) (pinned 
 - If you just quit OpenScribe, Sparkle installs the update on the way out. The next launch is the new version.
 - **Check for Updates…** in the menu-bar menu shows Sparkle's standard window: progress, release notes, or "You're up to date".
 - Settings → Updates also has two toggles: **Check automatically** and **Download in the background**. With background downloads off, Sparkle shows its standard update alert instead. OpenScribe can run without a Dock icon, so the alert never takes focus.
-- Settings, provider keys, notes, and Accessibility and Microphone permissions carry over. macOS ties those permissions to the code-signing identity, and every update is signed with the same identity.
+- Settings, provider keys, notes, and Accessibility and Microphone permissions carry over. macOS ties those permissions to the code-signing identity, and every update is signed with the same identity (see [Code signing](#code-signing)).
 
 The updater is off in DEBUG builds, under `swift run` and `swift test`, and in any process that isn't an `.app` bundle with `SUFeedURL` and `SUPublicEDKey` (see `UpdateController.bundleSupportsUpdates`).
 
@@ -58,6 +58,30 @@ To fix a feed that is already published, edit and re-sign it by rerunning `gener
 
 The tools come from Sparkle's Swift package artifact. Run `swift package resolve` if `.build/artifacts/sparkle` is missing. For CI, pass the key on stdin (`--ed-key-file -`) or set `SPARKLE_ED_KEY_FILE` for `release.sh`.
 
+## Code signing
+
+Builds are signed with **OpenScribe Signing**, a self-signed code-signing certificate (RSA 3072, valid to 2036-12-04, SHA-1 `4F555FA329EF310409B4F0C5739AD210E5E3D868`). `scripts/signing-identity.sh` picks it for `package-app.sh`, `package-dmg.sh` and `release.sh`; `CODESIGN_IDENTITY` still overrides it (`-` signs ad-hoc). The designated requirement it produces is
+
+```
+identifier "org.open-source.openscribe" and certificate root = H"4f555fa329ef310409b4f0c5739ad210e5e3d868"
+```
+
+It is the same for every build, so macOS keeps Accessibility, Microphone and Screen Recording grants across rebuilds and updates. An ad-hoc signature (v0.8.0 and v0.8.1) is tied to one exact build, and every update asked for those permissions again. The certificate is not trusted by macOS and doesn't need to be: Gatekeeper treats the app as unnotarized either way.
+
+The certificate sits in its own keychain, `~/.openscribe-release/openscribe-signing.keychain-db`, so `codesign` never shows a Keychain dialog. The script unlocks it with `openscribe-signing.keychain.password` (extra keychains lock at restart). `openscribe-signing.p12` and its `.password` file are the backup; all four files are chmod 600 and never in the repo. **Back them up with the Sparkle key.** Losing the certificate means one more round of permission prompts for every user, not a broken update path.
+
+Restore on a new Mac:
+
+```sh
+D=~/.openscribe-release; KC=$D/openscribe-signing.keychain-db
+openssl rand -base64 24 | tr -d '\n' > $D/openscribe-signing.keychain.password
+security create-keychain -p "$(<$D/openscribe-signing.keychain.password)" $KC && security set-keychain-settings $KC
+security unlock-keychain -p "$(<$D/openscribe-signing.keychain.password)" $KC
+security import $D/openscribe-signing.p12 -k $KC -f pkcs12 -P "$(<$D/openscribe-signing.p12.password)" -T /usr/bin/codesign
+security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$(<$D/openscribe-signing.keychain.password)" $KC
+security list-keychains -d user -s $(security list-keychains -d user | tr -d '"') $KC
+```
+
 **Rotation rule.** Sparkle accepts an update if either the EdDSA signature matches the installed app's key, or the update's Apple code signature satisfies the installed app's designated requirement. Never change the EdDSA key and the signing certificate in the same release.
 
 ## How verification works
@@ -66,15 +90,9 @@ The following comes from Sparkle 2.10.1 source (`.build/checkouts/Sparkle`) and 
 
 **EdDSA.** The app requires an EdDSA key. Without one, Sparkle refuses to update (`SPUUpdater.m`: "updates need to be signed with an EdDSA key"). The `Autoupdate` installer checks the downloaded archive against the public key of the *installed* app (`SUUpdateValidator.m`, `validateUpdateForHost:`). A tampered signature is rejected; this was tested locally, see below.
 
-**Apple code signature.** When the installed app is code-signed, Sparkle also checks the update with `SecStaticCodeCheckValidityWithErrors` against the old app's designated requirement (`SUCodeSigningVerifier.m`). For OpenScribe that requirement is:
+**Apple code signature.** When the installed app is code-signed, Sparkle also checks the update with `SecStaticCodeCheckValidityWithErrors` against the old app's designated requirement (`SUCodeSigningVerifier.m`). For OpenScribe the requirement is the one under [Code signing](#code-signing). Builds up to v0.7.0 required the Apple Development certificate `… (3BNFP2VQ73)`, which expired on 2026-12-04; v0.8.0 and v0.8.1 were ad-hoc signed, so their requirement is their own hash.
 
-```
-identifier "org.open-source.openscribe" and anchor apple generic
-  and certificate leaf[subject.CN] = "Apple Development: … (3BNFP2VQ73)"
-  and certificate 1[field.1.2.840.113635.100.6.2.1]
-```
-
-Sparkle accepts the update if EdDSA passes or the designated requirement passes. If the update is code-signed but its signature is broken, Sparkle rejects it even when EdDSA passes. Sparkle does not require a Developer ID certificate on this path. The Developer-ID-only check (`andMatchesDeveloperIDTeam…`) is used only with `SUVerifyUpdateBeforeExtraction`, which OpenScribe does not set. An Apple Development certificate works.
+Sparkle accepts the update if EdDSA passes or the designated requirement passes. If the update is code-signed but its signature is broken, Sparkle rejects it even when EdDSA passes. Sparkle does not require a Developer ID certificate on this path. The Developer-ID-only check (`andMatchesDeveloperIDTeam…`) is used only with `SUVerifyUpdateBeforeExtraction`, which OpenScribe does not set. An Apple Development certificate works, and so does a self-signed or ad-hoc signature: when the requirement doesn't match, a valid EdDSA signature still installs the update, and Sparkle only rejects a code signature that is broken.
 
 **Quarantine and Gatekeeper.** Sparkle downloads with `URLSession`, which does not add `com.apple.quarantine` because OpenScribe doesn't set `LSFileQuarantineEnabled`. The installer also strips quarantine from the new bundle explicitly (`SUPlainInstaller.m`, `releaseItemFromQuarantineAtRootURL:`). When it can swap the bundle atomically on macOS 14.4 or later, it also runs `gktool scan` to pre-warm Gatekeeper. With no quarantine flag, Gatekeeper never assesses the replaced app, so an unnotarized update relaunches without the "unidentified developer" prompt. This was verified locally, see below.
 
@@ -121,7 +139,7 @@ Sparkle refuses an *immediate* install while relaunching is disabled. So the smo
 
 - **First install is still manual.** Users on v0.5.0 or earlier have no updater. They must install the first Sparkle-enabled release by hand, including the usual unnotarized-app steps: right-click → Open, or System Settings → Privacy & Security → Open Anyway. Every later release arrives over the air.
 - **Not notarized.** Updates avoid Gatekeeper because Sparkle strips quarantine. Fresh downloads from GitHub are still quarantined and blocked. Signing with a Developer ID certificate and notarizing would remove that first-install friction. Sparkle's docs also recommend it, because some code-signing policies "may otherwise not take effect … when updating from/to non-notarized builds".
-- **Apple Development certificates expire after a year.** A renewed certificate for the same developer keeps the same `subject.CN`, so the designated requirement and the TCC grants still match. If the identity ever changes, EdDSA still validates the update, but users have to grant Accessibility and Microphone again.
+- **Changing the signing identity resets permissions.** EdDSA still validates the update, but macOS asks for Accessibility, Microphone and Screen Recording again. That happened at v0.8.0 (Apple Development to ad-hoc) and happens once more at the first release signed with OpenScribe Signing.
 - **Write access.** Sparkle replaces the app in place. If the app sits somewhere the user can't write, such as `/Applications` owned by another admin, Sparkle asks for an administrator password. If the app runs from a read-only disk image or a translocated path, Sparkle won't update it.
 - **Apple silicon and macOS 14+ only.** `generate_appcast` records `arm64` and `minimumSystemVersion` 14.0 in each item.
 - **The feed depends on GitHub's "latest release".** A draft, a prerelease, or a later release without `appcast.xml` breaks the feed URL until fixed. Because the repository is public, no other hosting is needed. GitHub Pages or a Worker route could serve the same file if that ever changes.
