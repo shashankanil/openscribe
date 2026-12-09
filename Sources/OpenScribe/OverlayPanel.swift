@@ -726,7 +726,7 @@ struct FlowbarView: View {
             Divider()
             Button("Meeting notes…") { controller.showMeetingNotes() }
             Button(paused ? "Resume meeting" : "Pause meeting") {
-                if paused { controller.meetings.resume() } else { controller.meetings.pause() }
+                if paused { controller.meetings.resume() } else { controller.meetings.userPause() }
             }.disabled(controller.meetings.isBusy)
             Button("Stop meeting and save") { controller.meetings.finish() }.disabled(controller.meetings.isBusy)
         default: EmptyView()

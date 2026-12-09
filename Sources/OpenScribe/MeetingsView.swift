@@ -422,7 +422,7 @@ struct MeetingDetailView: View {
                 if !meetings.isRecording && !meetings.isPaused && meetings.isBusy {
                     Button("Finish later") { meetings.cancelProcessing() }.buttonStyle(.flow(.secondary, size: .small))
                 } else {
-                    Button { if meetings.isPaused { meetings.resume() } else { meetings.pause() } } label: {
+                    Button { if meetings.isPaused { meetings.resume() } else { meetings.userPause() } } label: {
                         Label(meetings.isPaused ? "Resume" : "Pause", systemImage: meetings.isPaused ? "play.fill" : "pause.fill")
                     }.buttonStyle(.flow(.secondary, size: .small)).disabled(meetings.isBusy)
                     Button { meetings.finish() } label: { Label("Stop", systemImage: "stop.fill") }
@@ -465,6 +465,7 @@ struct MeetingDetailView: View {
     }
 
     private var liveDetail: String {
+        if let notice = meetings.captureNotice { return notice }
         if let error = meetings.liveError { return UserNotice.summary(error) }
         if meetings.isBusy && !meetings.progress.isEmpty { return meetings.progress }
         if !meetings.liveProgress.isEmpty { return meetings.liveProgress }

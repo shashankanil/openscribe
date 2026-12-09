@@ -68,6 +68,21 @@ final class AudioChunkStore: @unchecked Sendable {
         lastMeterDelivery = .distantPast
     }
 
+    /// Continues the same recording in a new audio format, e.g. after switching to a microphone with a
+    /// different sample rate. The open section is closed, since one WAV file holds one format; later
+    /// sections keep the same folder, numbering and timeline.
+    func changeFormat(_ format: AVAudioFormat) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isActive else { return }
+        var settings = format.settings
+        settings[AVLinearPCMIsNonInterleaved] = false
+        closeCurrentChunkLocked()
+        formatSettings = settings
+        sampleRate = format.sampleRate
+        chunkFrameLimit = AVAudioFramePosition(max(1, Int64(format.sampleRate * chunkDuration)))
+    }
+
     func append(_ buffer: AVAudioPCMBuffer, at timestamp: TimeInterval? = nil) {
         lock.lock()
         defer { lock.unlock() }

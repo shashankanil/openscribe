@@ -15,6 +15,20 @@ struct MicrophoneDevice: Identifiable {
         return id
     }
 
+    /// The microphone to record from: the chosen one while it is connected, otherwise the system default.
+    /// Meetings move between the two as headsets and docks come and go.
+    static func resolve(requestedUID: String) -> MicrophoneDevice? {
+        resolve(requestedUID: requestedUID, available: available(), defaultID: defaultDeviceID())
+    }
+
+    static func resolve(requestedUID: String, available: [MicrophoneDevice], defaultID: AudioDeviceID?) -> MicrophoneDevice? {
+        if !requestedUID.isEmpty, let chosen = available.first(where: { $0.id == requestedUID }) { return chosen }
+        if let defaultID, let fallback = available.first(where: { $0.deviceID == defaultID }) { return fallback }
+        // The default device can briefly name something that isn't listed yet; record from it anyway.
+        if let defaultID { return MicrophoneDevice(id: "", name: "System default", deviceID: defaultID) }
+        return available.first
+    }
+
     static func available() -> [MicrophoneDevice] {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0

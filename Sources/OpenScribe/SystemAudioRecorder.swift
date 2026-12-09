@@ -1,18 +1,49 @@
+import AppKit
 import AVFoundation
 import CoreMedia
 import ScreenCaptureKit
 
+/// Records everything the Mac plays (the other side of a call) through ScreenCaptureKit.
+///
+/// ScreenCaptureKit stops a stream for many ordinary reasons during a meeting: a display is connected,
+/// mirrored or cast with AirPlay, the screen locks, another app starts sharing the screen. None of these
+/// should end the recording, so the stream is rebuilt on the same files until capture works again. Only
+/// the user stopping it from the macOS menu bar, a missing permission, or a storage failure stop for good.
 @MainActor
 final class SystemAudioRecorder: NSObject, SCStreamDelegate {
     private var stream: SCStream?
     private var receiver: SystemAudioReceiver?
+    private var recoveryTask: Task<Void, Never>?
+    private var isActive = false
     private let queue = DispatchQueue(label: "OpenScribe.meeting.system-audio")
+    /// The recording cannot continue (see the type's notes).
     var onFailure: ((Error) -> Void)?
+    /// A notice while capture is being restored, nil once it works again.
+    var onStatus: ((String?) -> Void)?
 
     func start(directory: URL, timelineOrigin: TimeInterval, liveSink: LiveAudioSink? = nil) async throws {
+        let receiver = SystemAudioReceiver(directory: directory, origin: timelineOrigin, liveSink: liveSink)
+        receiver.onFailure = { [weak self] error in
+            Task { @MainActor in self?.fail(error) }
+        }
+        self.receiver = receiver
+        isActive = true
+        do { try await startStream(receiver) }
+        catch {
+            isActive = false
+            self.receiver = nil
+            throw error
+        }
+    }
+
+    private func startStream(_ receiver: SystemAudioReceiver) async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         try Task.checkCancellation()
-        guard let display = content.displays.first else { throw MeetingError.unavailableDisplay }
+        // Audio is the same whichever display is filtered; the main one is the least likely to vanish.
+        let mainID = CGMainDisplayID()
+        guard let display = content.displays.first(where: { $0.displayID == mainID }) ?? content.displays.first else {
+            throw MeetingError.unavailableDisplay
+        }
         let configuration = SCStreamConfiguration()
         configuration.capturesAudio = true
         configuration.excludesCurrentProcessAudio = true
@@ -23,39 +54,95 @@ final class SystemAudioRecorder: NSObject, SCStreamDelegate {
         configuration.height = 2
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 1)
         let filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
-        let receiver = SystemAudioReceiver(directory: directory, origin: timelineOrigin, liveSink: liveSink)
-        receiver.onFailure = { [weak self] error in
-            Task { @MainActor in self?.onFailure?(error) }
-        }
         let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
         try stream.addStreamOutput(receiver, type: .audio, sampleHandlerQueue: queue)
-        self.receiver = receiver
         self.stream = stream
         do { try await stream.startCapture() }
         catch {
-            self.stream = nil
-            self.receiver = nil
+            if self.stream === stream { self.stream = nil }
             throw error
+        }
+        // Stopped (or replaced) while starting: don't leave this stream running.
+        if !isActive || self.stream !== stream || Task.isCancelled {
+            if self.stream === stream { self.stream = nil }
+            try? await stream.stopCapture()
+            throw CancellationError()
         }
     }
 
     func stop() async throws {
-        guard let stream else { return }
-        self.stream = nil
+        guard isActive || receiver != nil else { return }
+        isActive = false
+        recoveryTask?.cancel()
+        await recoveryTask?.value
+        recoveryTask = nil
         var stopError: Error?
-        do { try await stream.stopCapture() } catch { stopError = error }
+        if let stream {
+            self.stream = nil
+            do { try await stream.stopCapture() } catch { stopError = error }
+        }
         let receiver = self.receiver
         self.receiver = nil
         let writeError = queue.sync { receiver?.finish() }
-        if let stopError { throw stopError }
+        onStatus?(nil)
+        if let stopError, !Self.alreadyStopped(stopError) { throw stopError }
         if writeError == true { throw RecorderError.audioWriteFailed }
     }
 
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
         Task { @MainActor [weak self] in
-            guard self?.stream === stream else { return }
-            self?.onFailure?(error)
+            guard let self, self.stream === stream else { return }
+            self.stream = nil
+            if Self.isFinal(error) { self.fail(error) }
+            else { self.recover(after: error) }
         }
+    }
+
+    private func fail(_ error: Error) {
+        guard isActive else { return }
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        onStatus?(nil)
+        onFailure?(error)
+    }
+
+    private func recover(after error: Error) {
+        guard isActive, recoveryTask == nil, let receiver else { return }
+        NSLog("OpenScribe system audio stopped (%@); restarting", (error as NSError).description)
+        onStatus?("System audio interrupted. Reconnecting…")
+        recoveryTask = Task { [weak self] in
+            var attempt = 0
+            while !Task.isCancelled {
+                // Give the display change or screen share that caused this a moment to settle.
+                let delay = attempt == 0 ? 0.5 : min(5, Double(attempt))
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard let self, self.isActive, !Task.isCancelled else { return }
+                do {
+                    try await self.startStream(receiver)
+                    self.recoveryTask = nil
+                    self.onStatus?(nil)
+                    return
+                } catch {
+                    if Task.isCancelled || !self.isActive { return }
+                    if Self.isFinal(error) { self.recoveryTask = nil; self.fail(error); return }
+                    NSLog("OpenScribe system audio restart failed: %@", (error as NSError).description)
+                }
+                attempt += 1
+            }
+        }
+    }
+
+    /// Errors that restarting can't fix, or that the user chose.
+    nonisolated static func isFinal(_ error: Error) -> Bool {
+        if error is RecorderError { return true }
+        let error = error as NSError
+        guard error.domain == SCStreamErrorDomain else { return false }
+        return [SCStreamError.Code.userStopped.rawValue, SCStreamError.Code.userDeclined.rawValue].contains(error.code)
+    }
+
+    nonisolated private static func alreadyStopped(_ error: Error) -> Bool {
+        let error = error as NSError
+        return error.domain == SCStreamErrorDomain && error.code == SCStreamError.Code.attemptToStopStreamState.rawValue
     }
 }
 
@@ -98,11 +185,17 @@ final class SystemAudioReceiver: NSObject, SCStreamOutput {
             return
         }
         do {
-            if !started { try store.begin(format: format, directoryURL: directory); started = true }
+            if !started { try store.begin(format: format, directoryURL: directory); started = true; currentFormat = format }
+            else if let currentFormat, !currentFormat.isEqual(format) {
+                // A restarted stream may deliver another layout; keep each WAV section in one format.
+                store.changeFormat(format)
+                self.currentFormat = format
+            }
             store.append(buffer, at: sampleBuffer.presentationTimeStamp.seconds - origin)
         } catch { failed = true; onFailure?(error) }
         withExtendedLifetime(block) {}
     }
+    private var currentFormat: AVAudioFormat?
 
     func finish() -> Bool {
         guard started else { return failed }

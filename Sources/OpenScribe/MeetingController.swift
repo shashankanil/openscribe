@@ -41,6 +41,16 @@ final class MeetingController: ObservableObject {
     private var origin: TimeInterval = 0
     private var beganAt: Date?
     private var sleepObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
+    /// Paused by the Mac going to sleep rather than by the user, so it resumes on wake.
+    private var pausedForSleep = false
+    /// What's happening to a source while the meeting keeps recording: a microphone switch,
+    /// a lost device being waited for, or system audio reconnecting.
+    @Published private(set) var captureNotice: String?
+    private var microphoneNotice: String? { didSet { updateCaptureNotice() } }
+    private var systemNotice: String? { didSet { updateCaptureNotice() } }
+    private var switchNotice: String? { didSet { updateCaptureNotice() } }
+    private var switchNoticeTask: Task<Void, Never>?
     private var storeSubscription: AnyCancellable?
 
     init(store: MeetingStore? = nil, speechKey: (() -> String)? = nil,
@@ -51,19 +61,70 @@ final class MeetingController: ObservableObject {
         let store = store ?? MeetingStore()
         self.store = store
         storeSubscription = store.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+        // A meeting outlives its devices: headphones, Bluetooth and docks come and go, and the
+        // recorder follows them. Only a storage failure reaches this handler.
+        microphone.waitsForDevice = true
         microphone.onInterruption = { [weak self] error in
             guard let self, self.isRecording else { return }
             self.error = "Microphone recording interrupted: \(error.localizedDescription)"
             self.pause()
         }
-        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.pause() }
+        microphone.onDeviceChange = { [weak self] name in
+            guard let self else { return }
+            self.microphoneNotice = self.microphone.deviceNotice
+            if let name { self.flashSwitch("Microphone switched to \(name)") }
         }
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isRecording else { return }
+                self.pausedForSleep = true
+                self.pause()
+            }
+        }
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                // Audio devices take a moment to come back after wake.
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self, self.pausedForSleep else { return }
+                self.pausedForSleep = false
+                await self.task?.value
+                self.resume()
+            }
+        }
+        system.onStatus = { [weak self] notice in self?.systemNotice = notice }
         system.onFailure = { [weak self] error in
             guard let self, self.isRecording else { return }
+            // The microphone keeps recording when system audio was stopped from the menu bar or lost
+            // its permission; a storage failure stops everything.
+            if !(error is RecorderError), self.microphone.isRecording {
+                self.systemNotice = "System audio stopped: \(error.localizedDescription) The microphone is still recording; pause and resume to restart it."
+                return
+            }
             self.error = "System audio stopped: \(error.localizedDescription)"
             self.pause()
         }
+    }
+
+    private func updateCaptureNotice() {
+        let notice = microphoneNotice ?? systemNotice ?? switchNotice
+        if captureNotice != notice { captureNotice = notice }
+    }
+
+    private func flashSwitch(_ message: String) {
+        switchNotice = message
+        switchNoticeTask?.cancel()
+        switchNoticeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.switchNotice = nil
+        }
+    }
+
+    private func clearCaptureNotices() {
+        switchNoticeTask?.cancel()
+        microphoneNotice = nil
+        systemNotice = nil
+        switchNotice = nil
     }
 
     var meetings: [MeetingRecord] { store.meetings }
@@ -153,12 +214,20 @@ final class MeetingController: ObservableObject {
     }
 
     func resume() {
+        pausedForSleep = false
         guard isPaused, !isBusy, let id = activeID, let record = store.record(id) else { return }
         startSources(record)
     }
 
+    /// Pause requested by the user (not by sleep), so waking the Mac doesn't resume it.
+    func userPause() {
+        pausedForSleep = false
+        pause()
+    }
+
     func finish(summarize: Bool? = nil) {
         guard !isBusy, let id = activeID else { return }
+        pausedForSleep = false
         isBusy = true
         task = Task { [weak self] in
             guard let self else { return }
@@ -188,6 +257,7 @@ final class MeetingController: ObservableObject {
             do { _ = try microphone.stop() } catch { failure = error }
         }
         do { try await system.stop() } catch { failure = error }
+        clearCaptureNotices()
         isRecording = false
         isPaused = !final
         if var record = store.record(id) {

@@ -74,6 +74,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        if CommandLine.arguments.contains("--capture-smoke") {
+            maintenanceMode = true
+            Task { @MainActor in exit(await CaptureSmoke.run()) }
+            return
+        }
+
         if CommandLine.arguments.contains("--update-smoke") {
             // Checks the feed, installs any verified update without relaunching, prints a result line, and exits.
             maintenanceMode = true
