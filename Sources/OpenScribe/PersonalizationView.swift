@@ -79,8 +79,8 @@ struct PersonalizationView: View {
                 }
             }(), symbol: "waveform.badge.magnifyingglass") {
                 Toggle("Send words to the speech model", isOn: binding(\.speechHints)).labelsHidden().toggleStyle(.switch)
-                    .disabled(support == .cleanupOnly)
             }
+            .disabled(support == .cleanupOnly)
             FlowRowDivider()
             FlowSettingsRow(title: "Understand spoken corrections",
                             detail: "Say “Shashank, S-H-A-S-H-A-N-K” or “Friday, no wait, Thursday”. A quick AI check runs only when a dictation sounds like a correction, and changes only what it’s sure of.",
@@ -90,14 +90,14 @@ struct PersonalizationView: View {
             FlowRowDivider()
             FlowSettingsRow(title: "Learn words you spell out", detail: "Adds them to your vocabulary so they’re right next time.", symbol: "plus.bubble") {
                 Toggle("Learn words you spell out", isOn: binding(\.learnSpelledWords)).labelsHidden().toggleStyle(.switch)
-                    .disabled(!settings.spokenCorrections)
             }
+            .disabled(!settings.spokenCorrections)
             FlowRowDivider()
             FlowSettingsRow(title: "Correction model", detail: "A small, fast model keeps this quick. Uses \(settings.languageModelProvider.title), like cleanup.", symbol: "cpu") {
                 TextField(SpokenCorrection.model(for: { var s = settings; s.correctionModel = ""; return s }()), text: binding(\.correctionModel))
                     .flowField().frame(width: 220)
-                    .disabled(!settings.spokenCorrections)
             }
+            .disabled(!settings.spokenCorrections)
         }
     }
 

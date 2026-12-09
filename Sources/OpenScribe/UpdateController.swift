@@ -203,13 +203,13 @@ struct UpdateSettingsSection: View {
             FlowRowDivider()
             FlowSettingsRow(title: "Check automatically", detail: "Looks for a new version every few hours.", symbol: "clock.arrow.circlepath") {
                 Toggle("Check automatically", isOn: $updates.automaticallyChecks).labelsHidden().toggleStyle(.switch)
-                    .disabled(!updates.isAvailable)
             }
+            .disabled(!updates.isAvailable)
             FlowRowDivider()
             FlowSettingsRow(title: "Download in the background", detail: "Have updates ready to install when you are.", symbol: "arrow.down.circle") {
                 Toggle("Download in the background", isOn: $updates.automaticallyDownloads).labelsHidden().toggleStyle(.switch)
-                    .disabled(!updates.isAvailable || !updates.automaticallyChecks)
             }
+            .disabled(!updates.isAvailable || !updates.automaticallyChecks)
         }
     }
 

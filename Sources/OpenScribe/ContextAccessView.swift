@@ -122,12 +122,14 @@ struct ContextAccessView: View {
                                     symbol: "photo") {
                         mediaToggle("Include screenshots", \.cloudSyncScreenshots)
                     }
+                    .disabled(!controller.settings.cloudSyncEnabled)
                     FlowRowDivider()
                     FlowSettingsRow(title: "Include meeting recordings",
                                     detail: "Each meeting’s audio, compressed to about 20 MB an hour. Transcripts and summaries sync either way.",
                                     symbol: "waveform") {
                         mediaToggle("Include meeting recordings", \.cloudSyncRecordings)
                     }
+                    .disabled(!controller.settings.cloudSyncEnabled)
                     FlowRowDivider()
                     FlowSettingsRow(title: "Connector URL", detail: "In claude.ai or ChatGPT, add a custom connector with this URL and sign in with the same Google account.",
                                     symbol: "link") {
@@ -168,7 +170,7 @@ struct ContextAccessView: View {
             controller.updateSettings { $0[keyPath: key] = value }
             if value { cloud.scheduleSync(after: 0) }
         }))
-        .labelsHidden().toggleStyle(.switch).disabled(!controller.settings.cloudSyncEnabled)
+        .labelsHidden().toggleStyle(.switch)
     }
 
     private var syncDetail: String {

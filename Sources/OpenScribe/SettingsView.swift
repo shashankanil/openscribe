@@ -64,8 +64,9 @@ struct SettingsView: View {
                     : "Install OpenScribe in Applications to enable launch at login.") {
                     FlowSettingsRow(title: "Launch at login", detail: "Ready whenever inspiration strikes", symbol: "power") {
                         Toggle("Launch at login", isOn: Binding(get: { controller.launchAtLogin }, set: { controller.setLaunchAtLogin($0) }))
-                            .labelsHidden().toggleStyle(.switch).disabled(!LoginItem.isAvailable)
+                            .labelsHidden().toggleStyle(.switch)
                     }
+                    .disabled(!LoginItem.isAvailable)
                     if controller.loginItemNeedsApproval {
                         FlowRowDivider()
                         FlowSettingsRow(title: "Approval needed", detail: "Allow OpenScribe in Login Items.", symbol: "exclamationmark.triangle") {
@@ -171,6 +172,8 @@ struct SettingsView: View {
                     Picker("Cleanup strength", selection: settingBinding(\.cleanupStrength)) {
                         ForEach(CleanupStrength.allCases) { Text($0.title).tag($0) }
                     }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                        // Segmented controls don't dim themselves when disabled.
+                        .opacity(controller.settings.cleanupEnabled ? 1 : 0.5)
                 }.disabled(!controller.settings.cleanupEnabled)
                 FlowRowDivider()
                 FlowSettingsRow(title: "Default tone", detail: "Override this for individual apps in Personalization.", symbol: "textformat") {
@@ -335,7 +338,7 @@ struct SettingsView: View {
     private var privacyTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: FlowLayout.sectionSpacing) {
-                FlowSettingsGroup(title: "On this Mac", footer: "Notes and meeting history are kept locally. OpenScribe does not sync your library to a cloud account.") {
+                FlowSettingsGroup(title: "On this Mac", footer: "Notes and meeting history are kept on this Mac. Syncing to OpenScribe Cloud is optional and set up in Connect AI apps.") {
                     FlowSettingsRow(title: "Notes", detail: "Saved dictations and written notes", symbol: "doc.text") {
                         Text("\(controller.notes.count)").font(.system(size: 13)).monospacedDigit().foregroundStyle(FlowTheme.inkMuted)
                     }
