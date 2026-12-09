@@ -13,14 +13,12 @@ struct ContextAccessView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: FlowLayout.sectionSpacing) {
                 localSection
                 cloudSection
-                Text("Both connections are read-only: AI apps can search and read your notes and meetings, never change or delete them.")
-                    .font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted).fixedSize(horizontal: false, vertical: true)
+                FlowFootnote("Both connections are read-only: AI apps can search and read your notes and meetings, never change or delete them.")
             }
-            .frame(maxWidth: 760).padding(.horizontal, 32).padding(.vertical, 24)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .flowPageBody()
         }
         .alert("Delete everything in OpenScribe Cloud?", isPresented: $confirmDelete) {
             Button("Delete cloud data", role: .destructive) {
@@ -87,7 +85,7 @@ struct ContextAccessView: View {
         VStack(alignment: .leading, spacing: 12) {
             if let error = cloud.error {
                 FlowBanner(symbol: "exclamationmark.triangle.fill", tint: FlowTheme.warning, title: "OpenScribe Cloud", detail: error) {
-                    if !cloud.signedIn { Button("Sign in") { cloud.signIn() }.buttonStyle(.flow(.secondary, size: .small)) }
+                    if !cloud.signedIn { Button("Sign in") { cloud.signIn() }.buttonStyle(.flowSecondary) }
                 }
             }
             FlowSettingsGroup(title: "Anywhere with OpenScribe Cloud", footer: cloudFooter) {
@@ -109,13 +107,15 @@ struct ContextAccessView: View {
                     }
                     FlowRowDivider()
                     FlowSettingsRow(title: "Sync notes and meetings", detail: syncDetail, symbol: "arrow.triangle.2.circlepath") {
-                        if cloud.syncing { ProgressView().controlSize(.small) }
-                        Button("Sync now") { Task { await cloud.syncNow() } }
-                            .buttonStyle(.flow(.secondary, size: .small)).disabled(cloud.syncing || !controller.settings.cloudSyncEnabled)
-                        Toggle("Sync notes and meetings", isOn: Binding(get: { controller.settings.cloudSyncEnabled }, set: { value in
-                            controller.updateSettings { $0.cloudSyncEnabled = value }
-                            if value { cloud.scheduleSync(after: 0) }
-                        })).labelsHidden().toggleStyle(.switch)
+                        HStack(spacing: 10) {
+                            if cloud.syncing { ProgressView().controlSize(.small) }
+                            Button("Sync now") { Task { await cloud.syncNow() } }
+                                .buttonStyle(.flowSecondary).disabled(cloud.syncing || !controller.settings.cloudSyncEnabled)
+                            Toggle("Sync notes and meetings", isOn: Binding(get: { controller.settings.cloudSyncEnabled }, set: { value in
+                                controller.updateSettings { $0.cloudSyncEnabled = value }
+                                if value { cloud.scheduleSync(after: 0) }
+                            })).labelsHidden().toggleStyle(.switch)
+                        }
                     }
                     FlowRowDivider()
                     FlowSettingsRow(title: "Include screenshots", detail: "Screenshots from your day notes, so AI apps can look at them.",
@@ -136,14 +136,14 @@ struct ContextAccessView: View {
                     commandPreview(cloud.mcpURL)
                     FlowRowDivider()
                     FlowSettingsRow(title: "Delete cloud data", detail: "Remove everything stored for this account and sign out.", symbol: "trash") {
-                        Button("Delete…", role: .destructive) { confirmDelete = true }.buttonStyle(.flowSecondary)
+                        Button("Delete…", role: .destructive) { confirmDelete = true }.buttonStyle(.flowDestructive)
                     }
                 }
             }
             DisclosureGroup(isExpanded: $showAdvanced) {
                 HStack(spacing: 8) {
                     TextField(CloudSyncController.defaultServer, text: $serverDraft)
-                        .textFieldStyle(.roundedBorder).font(.system(size: 12, design: .monospaced))
+                        .flowField().font(.system(size: 12, design: .monospaced))
                     Button("Save") {
                         let value = serverDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard value.isEmpty || URL(string: value)?.scheme?.hasPrefix("http") == true else {
@@ -206,6 +206,6 @@ struct ContextAccessView: View {
             .padding(.horizontal, 10).padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(FlowTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .padding(.leading, 54).padding(.trailing, 14).padding(.bottom, 11)
+            .padding(.leading, FlowLayout.rowTextInset).padding(.trailing, 14).padding(.bottom, 11)
     }
 }

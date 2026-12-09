@@ -35,8 +35,8 @@ struct ProviderConnectionCard: View {
                 Menu {
                     Button("Change provider or key…") { showEditor = true }
                     if hasKey { Button("Remove API key…", role: .destructive) { showRemove = true } }
-                } label: { Image(systemName: "ellipsis").frame(width: 26, height: 26) }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Connection actions")
+                } label: { Image(systemName: "ellipsis") }
+                    .flowMenuButton().help("Connection actions")
             }.padding(.horizontal, 20).padding(.vertical, 16)
             if let failure { Text(failure).font(.system(size: 12)).foregroundStyle(FlowTheme.recording).padding(.horizontal, 20).padding(.bottom, 16) }
         }

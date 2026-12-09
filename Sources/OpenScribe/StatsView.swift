@@ -71,7 +71,7 @@ struct StatsContent: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: FlowLayout.sectionSpacing) {
                 FlowPageHeader(title: "Stats", subtitle: "Your dictation and meetings, day by day.") { streakPill }
                 tiles
                 FlowSettingsGroup(title: "Activity", footer: calendarFooter) {
@@ -80,10 +80,7 @@ struct StatsContent: View {
                 badges
                 if !stats.topApps.isEmpty { topApps }
             }
-            .padding(.horizontal, 32)
-            .padding(.vertical, 28)
-            .frame(maxWidth: 980, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            .flowPageBody(maxWidth: FlowLayout.wideWidth, top: 28)
         }
     }
 
@@ -138,12 +135,8 @@ struct StatsContent: View {
         let all = stats.badges
         let earned = all.filter(\.earned).count
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Badges").font(.system(size: 13, weight: .semibold))
-                Text("\(earned) of \(all.count)").font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted)
-            }
-            .padding(.leading, 4)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
+            FlowSectionHeader("Badges", detail: "\(earned) of \(all.count)")
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
                 ForEach(all.sorted { ($0.earned ? 0 : 1, -$0.progress) < ($1.earned ? 0 : 1, -$1.progress) }) { BadgeCard(badge: $0) }
             }
         }
@@ -210,7 +203,7 @@ private struct BadgeCard: View {
                         .rotationEffect(.degrees(-90)).frame(width: 46, height: 46)
                 }
                 Image(systemName: badge.symbol).font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(badge.earned ? FlowTheme.background : FlowTheme.inkFaint)
+                    .foregroundStyle(badge.earned ? FlowTheme.primaryText : FlowTheme.inkFaint)
             }
             Text(badge.title).font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(badge.earned ? FlowTheme.ink : FlowTheme.inkMuted)
@@ -219,7 +212,7 @@ private struct BadgeCard: View {
                 .multilineTextAlignment(.center).lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 10).padding(.vertical, 14)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, minHeight: 150, alignment: .top)
         .background(FlowTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(badge.earned ? FlowTheme.accent.opacity(0.45) : FlowTheme.line, lineWidth: 1))
         .opacity(badge.earned ? 1 : 0.85)
@@ -230,22 +223,32 @@ private struct BadgeCard: View {
 /// A year of days as a GitHub-style grid: one column per week, newest on the right.
 struct ActivityCalendar: View {
     let stats: ActivityStats
-    private let cell: CGFloat = 11
     private let gap: CGFloat = 3
+    private static let labelWidth: CGFloat = 24
+    /// Width available to the grid, so the squares grow to fill the card.
+    @State private var width: CGFloat = 0
+
+    /// The square size that fits every week across the available width, within readable bounds.
+    private func cell(weeks: Int) -> CGFloat {
+        guard width > 0, weeks > 0 else { return 11 }
+        let available = width - Self.labelWidth - 6 - gap * CGFloat(weeks - 1)
+        return min(16, max(10, available / CGFloat(weeks)))
+    }
 
     var body: some View {
         let weeks = stats.weeks()
+        let cell = cell(weeks: weeks.count)
         VStack(alignment: .leading, spacing: 8) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 6) {
-                        weekdayLabels
+                        weekdayLabels(cell: cell)
                         VStack(alignment: .leading, spacing: 4) {
-                            monthLabels(weeks)
+                            monthLabels(weeks, cell: cell)
                             HStack(alignment: .top, spacing: gap) {
                                 ForEach(Array(weeks.enumerated()), id: \.offset) { index, week in
                                     VStack(spacing: gap) {
-                                        ForEach(0..<7, id: \.self) { row in square(week[row]) }
+                                        ForEach(0..<7, id: \.self) { row in square(week[row], cell: cell) }
                                     }
                                     .id(index)
                                 }
@@ -259,14 +262,16 @@ struct ActivityCalendar: View {
                 Spacer()
                 Text("Less").font(.system(size: 10.5)).foregroundStyle(FlowTheme.inkMuted)
                 ForEach(0..<5, id: \.self) { level in
-                    RoundedRectangle(cornerRadius: 2.5, style: .continuous).fill(Self.color(level)).frame(width: cell, height: cell)
+                    RoundedRectangle(cornerRadius: 2.5, style: .continuous).fill(Self.color(level)).frame(width: 11, height: 11)
                 }
                 Text("More").font(.system(size: 10.5)).foregroundStyle(FlowTheme.inkMuted)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
-    @ViewBuilder private func square(_ date: Date?) -> some View {
+    @ViewBuilder private func square(_ date: Date?, cell: CGFloat) -> some View {
         if let date {
             let level = stats.level(for: date)
             RoundedRectangle(cornerRadius: 2.5, style: .continuous)
@@ -280,7 +285,7 @@ struct ActivityCalendar: View {
         }
     }
 
-    private var weekdayLabels: some View {
+    private func weekdayLabels(cell: CGFloat) -> some View {
         let symbols = stats.calendar.shortWeekdaySymbols
         return VStack(alignment: .trailing, spacing: gap) {
             Color.clear.frame(height: 14)
@@ -290,9 +295,10 @@ struct ActivityCalendar: View {
                     .frame(height: cell)
             }
         }
+        .frame(width: Self.labelWidth, alignment: .trailing)
     }
 
-    private func monthLabels(_ weeks: [[Date?]]) -> some View {
+    private func monthLabels(_ weeks: [[Date?]], cell: CGFloat) -> some View {
         HStack(alignment: .top, spacing: gap) {
             ForEach(Array(weeks.enumerated()), id: \.offset) { index, week in
                 let first = week.compactMap { $0 }.first

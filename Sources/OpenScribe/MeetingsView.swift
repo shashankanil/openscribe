@@ -371,8 +371,8 @@ struct MeetingDetailView: View {
                 Button("Audio & track names…") { showAudio = true }
                 Divider()
                 Button("Delete meeting…", role: .destructive) { showDelete = true }.disabled(isActive || meetings.isBusy)
-            } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Meeting actions")
+            } label: { Image(systemName: "ellipsis") }
+                .flowMenuButton().help("Meeting actions")
         }.padding(.horizontal, 20).frame(height: 52)
     }
 

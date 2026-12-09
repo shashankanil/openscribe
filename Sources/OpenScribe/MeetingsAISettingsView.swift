@@ -25,14 +25,13 @@ struct MeetingsAISettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
+            VStack(alignment: .leading, spacing: FlowLayout.sectionSpacing) {
                 agentGroup
                 privacyGroup
                 connectorsGroup
                 decisionLogGroup
             }
-            .frame(maxWidth: 760).padding(.horizontal, 32).padding(.vertical, 24)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .flowPageBody()
         }
         .onAppear { intelligence.refreshAgent() }
     }
@@ -78,7 +77,7 @@ struct MeetingsAISettingsView: View {
     }
 
     private var statusLine: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 7) {
             switch intelligence.availability {
             case .ready?:
                 Circle().fill(FlowTheme.success).frame(width: 7, height: 7)
@@ -109,8 +108,10 @@ struct MeetingsAISettingsView: View {
             Button("Check again") { intelligence.refreshAgent() }.buttonStyle(.flow(.ghost, size: .small))
                 .disabled(intelligence.agentSetup == .installing)
         }
-        .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(FlowTheme.surfaceMuted)
+        .padding(.leading, 10).padding(.trailing, 4).padding(.vertical, 4)
+        .frame(minHeight: 32)
+        .background(FlowTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.leading, FlowLayout.rowTextInset).padding(.trailing, 14).padding(.bottom, 11)
     }
 
     @ViewBuilder private var setupFailure: some View {
@@ -120,7 +121,7 @@ struct MeetingsAISettingsView: View {
                 Spacer()
                 Button("How to install") { NSWorkspace.shared.open(MeetingIntelligence.installHelpURL) }.buttonStyle(.flow(.ghost, size: .small))
             }
-            .padding(.horizontal, 14).padding(.vertical, 8)
+            .padding(.leading, FlowLayout.rowTextInset).padding(.trailing, 14).padding(.bottom, 11)
         }
     }
 
@@ -142,7 +143,7 @@ struct MeetingsAISettingsView: View {
                     .disabled(config.customAgentCommand.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 10)
+        .padding(.leading, FlowLayout.rowTextInset).padding(.trailing, 14).padding(.bottom, 11)
     }
 
     // MARK: Model and effort
@@ -275,8 +276,8 @@ struct MeetingsAISettingsView: View {
             .padding(.vertical, 7)
         }
         .padding(.horizontal, 12)
-        .background(FlowTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .padding(.horizontal, 14).padding(.bottom, 10)
+        .background(FlowTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.leading, FlowLayout.rowTextInset).padding(.trailing, 14).padding(.bottom, 11)
     }
 
     private var termsEditor: some View {
@@ -292,9 +293,7 @@ struct MeetingsAISettingsView: View {
                 .background(FlowTheme.surfaceMuted, in: Capsule())
                 .overlay(Capsule().stroke(FlowTheme.line, lineWidth: 1))
             }
-            TextField("Add a word…", text: $newTerm).textFieldStyle(.plain).font(.system(size: 11.5)).frame(width: 96)
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .overlay(Capsule().stroke(FlowTheme.line, lineWidth: 1))
+            TextField("Add a word…", text: $newTerm).flowField().frame(width: 150)
                 .onSubmit {
                     let term = newTerm.trimmingCharacters(in: .whitespaces)
                     guard !term.isEmpty else { return }
@@ -309,10 +308,7 @@ struct MeetingsAISettingsView: View {
     private var connectorsGroup: some View {
         let connected = intelligence.connectedPlatforms()
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("Connectors").font(.system(size: 13, weight: .semibold)).padding(.leading, 4)
-                Text("Tickets from action items only").font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkFaint)
-            }
+            FlowSectionHeader("Connectors", detail: "Tickets from action items only")
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
                     Image(systemName: "key").font(.system(size: 11)).foregroundStyle(FlowTheme.inkMuted)
@@ -327,11 +323,9 @@ struct MeetingsAISettingsView: View {
                     ConnectorRow(platform: platform, isConnected: connected.contains(platform), controller: controller, intelligence: intelligence)
                 }
             }
-            .background(FlowTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(FlowTheme.line, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            Text("Keys are stored in your Mac’s secure store and are never shown again after saving. Every ticket still needs your confirmation.")
-                .font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted).padding(.leading, 4).fixedSize(horizontal: false, vertical: true)
+            .clipShape(RoundedRectangle(cornerRadius: FlowLayout.groupRadius, style: .continuous))
+            .flowGroupCard()
+            FlowFootnote("Keys are stored in your Mac’s secure store and are never shown again after saving. Every ticket still needs your confirmation.")
         }
     }
 
@@ -341,7 +335,7 @@ struct MeetingsAISettingsView: View {
         FlowSettingsGroup(title: "Decision log", footer: "Decisions are written as notes, one per meeting, with links back to the moment they were made. They’re never sent to ticket tools.") {
             FlowSettingsRow(title: "Obsidian", detail: obsidianDetail, symbol: "doc.text") {
                 HStack(spacing: 10) {
-                    Button("Choose folder…", action: chooseVault).buttonStyle(.flow(.secondary, size: .small))
+                    Button("Choose folder…", action: chooseVault).buttonStyle(.flowSecondary)
                     Toggle("", isOn: binding(\.obsidianEnabled)).labelsHidden().toggleStyle(.switch)
                         .disabled(config.obsidianVaultPath.isEmpty)
                 }
@@ -356,11 +350,11 @@ struct MeetingsAISettingsView: View {
                     }
                     Spacer()
                 }
-                .padding(.horizontal, 14).padding(.bottom, 10)
+                .padding(.leading, FlowLayout.rowTextInset).padding(.trailing, 14).padding(.bottom, 11)
             }
             if let error = intelligence.lastDecisionLogError {
                 Label(error, systemImage: "exclamationmark.triangle.fill").font(.system(size: 11.5)).foregroundStyle(FlowTheme.warning)
-                    .padding(.horizontal, 14).padding(.bottom, 10).fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, FlowLayout.rowTextInset).padding(.trailing, 14).padding(.bottom, 11).fixedSize(horizontal: false, vertical: true)
             }
             FlowRowDivider()
             FlowSettingsRow(title: "Notion", detail: "Write decisions to a database", symbol: "tablecells") {

@@ -507,8 +507,8 @@ struct NoteEditorView: View {
                 Button("Teach a correction…") { showCorrection = true }
                 Divider()
                 Button("Delete note…", role: .destructive) { showDelete = true }
-            } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Note actions")
+            } label: { Image(systemName: "ellipsis") }
+                .flowMenuButton().help("Note actions")
         }.padding(.horizontal, 20).frame(height: 52)
     }
 

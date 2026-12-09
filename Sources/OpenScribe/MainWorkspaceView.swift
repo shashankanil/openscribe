@@ -249,7 +249,7 @@ struct MainWorkspaceView: View {
                 }
             }
         }
-        .padding(.horizontal, 28)
+        .padding(.horizontal, FlowLayout.pageInset)
         .padding(.top, 14)
         .animation(FlowTheme.spring, value: controller.hasFailedRecording)
         .animation(FlowTheme.spring, value: meetings.occupiesCapture)

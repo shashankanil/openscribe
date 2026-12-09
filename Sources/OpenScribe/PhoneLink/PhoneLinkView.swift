@@ -13,17 +13,15 @@ struct PhoneLinkView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: FlowLayout.sectionSpacing) {
                 connectionSection
                 if enabled { phonesSection }
                 talkingSection
                 cloudSection
                 clipboardSection
-                Text("Phone Link works on your local network only. Each phone has its own key, and audio and clipboard text are encrypted between the phone and this Mac. Transcription uses this Mac’s providers, so the phone needs no API keys.")
-                    .font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted).fixedSize(horizontal: false, vertical: true)
+                FlowFootnote("Phone Link works on your local network only. Each phone has its own key, and audio and clipboard text are encrypted between the phone and this Mac. Transcription uses this Mac’s providers, so the phone needs no API keys.")
             }
-            .frame(maxWidth: 760).padding(.horizontal, 32).padding(.vertical, 24)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .flowPageBody()
         }
         .sheet(isPresented: Binding(get: { link.pairing != nil }, set: { if !$0 { link.cancelPairing() } })) {
             if let pairing = link.pairing { PairingSheet(pairing: pairing) { link.cancelPairing() } }
@@ -90,7 +88,7 @@ struct PhoneLinkView: View {
                 FlowSettingsRow(title: phone.name, detail: session.map { $0.route == .cloud ? "Connected through OpenScribe Cloud" : "Connected on this network" } ?? lastSeen(phone),
                                 symbol: "smartphone") {
                     if session != nil { FlowBadge(text: "Online", color: FlowTheme.success) }
-                    Button("Remove…") { removing = phone }.buttonStyle(.flow(.secondary, size: .small))
+                    Button("Remove…") { removing = phone }.buttonStyle(.flowSecondary)
                 }
             }
         }
@@ -124,7 +122,7 @@ struct PhoneLinkView: View {
                 FlowSettingsRow(title: "Connect from anywhere, and share images",
                                 detail: "Sign in to OpenScribe Cloud with Google to use your phone away from this network and copy images between them.",
                                 symbol: "icloud") {
-                    Button("Sign in…") { controller.open(.ai) }.buttonStyle(.flow(.secondary, size: .small))
+                    Button("Sign in…") { controller.open(.ai) }.buttonStyle(.flowSecondary)
                 }
             }
         }
@@ -148,7 +146,7 @@ struct PhoneLinkView: View {
                     FlowKeycaps(shortcut: shortcut.display)
                 }
                 Button(controller.settings.shortcut(for: .sendToPhone) == nil ? "Set shortcut…" : "Change…") { controller.open(.shortcuts) }
-                    .buttonStyle(.flow(.secondary, size: .small))
+                    .buttonStyle(.flowSecondary)
             }
             FlowRowDivider()
             FlowSettingsRow(title: "Accept text from the phone", detail: "Use Send clipboard, the Quick Settings tile or Share on the phone.",
