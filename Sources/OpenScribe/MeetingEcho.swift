@@ -40,6 +40,9 @@ enum MeetingEcho {
     /// section weighted by how much of it overlaps). Real echo reproduces ~40% even with one word in five
     /// heard differently; repeating a sentence back reproduces a fraction of a fifteen-second turn.
     static let localShare = 0.3
+    /// Runs the other side must have spoken during a section (about nine seconds of talk) before it is
+    /// cleaned: repeating back a short remark reproduces nearly all of it, so a short turn proves nothing.
+    static let localSpeechMinimum = 24.0
     /// Unmatched words between two echoed runs that are still echo, heard differently by the two tracks.
     static let bridgedGap = 3
 
@@ -67,13 +70,21 @@ enum MeetingEcho {
             let local = nearby.reduce(into: Set<[String]>()) { $0.formUnion(runs[$1.id] ?? []) }
             let own = runs[segment.id] ?? []
             let matched = local.intersection(own).count
-            let expected = system.reduce(0.0) { total, other in
+            var expected = 0.0
+            var covered: TimeInterval = 0
+            for other in system where other.duration > 0 {
                 let overlap = min(segment.start + segment.duration, other.start + other.duration) - max(segment.start, other.start)
-                guard overlap > 0, other.duration > 0 else { return total }
-                return total + Double(runs[other.id]?.count ?? 0) * min(1, overlap / other.duration)
+                guard overlap > 0 else { continue }
+                expected += Double(runs[other.id]?.count ?? 0) * min(1, overlap / other.duration)
+                covered += overlap
+            }
+            // When their speech covers only part of this section (it overlaps the tail of their turn), a
+            // reply can repeat words from outside the overlap; judge against the whole turn nearby instead.
+            if covered > 0, covered < segment.duration {
+                expected = min(Double(local.count), expected * segment.duration / covered)
             }
             guard echoes(reference: reference, heard: heard), matched >= localMinimum,
-                  expected > 0, Double(matched) / expected >= localShare else {
+                  expected >= localSpeechMinimum, Double(matched) / expected >= localShare else {
                 cleaned.text = original
                 cleaned.rawText = nil
                 return cleaned
@@ -144,7 +155,22 @@ enum MeetingEcho {
                 let inserted = joined.count >= minimumRun && (0...(joined.count - minimumRun)).contains { start in
                     start < left && start + minimumRun > left && grams.contains(Array(joined[start..<(start + minimumRun)]))
                 }
-                if !inserted { for gap in index..<end { echoed[gap] = true } }
+                // The echo word next to the gap may itself be misheard: try it as a stand-in for the
+                // other side's word on either side of the junction.
+                func junction(_ left: Int, _ right: Int, standIn: Int) -> Bool {
+                    let lead = max(0, left - minimumRun + 1)
+                    let joined = Array(sequence[lead..<left]) + Array(sequence[right..<min(sequence.count, right + minimumRun - 1)])
+                    let split = left - lead
+                    guard joined.count >= minimumRun else { return false }
+                    let position = standIn < left ? standIn - lead : split + (standIn - right)
+                    return (0...(joined.count - minimumRun)).contains { start in
+                        guard start < split, start + minimumRun > split, (start..<(start + minimumRun)).contains(position) else { return false }
+                        return loose.contains(masked(Array(joined[start..<(start + minimumRun)]), at: position - start))
+                    }
+                }
+                let insertedNextToMishearing = end - index >= 2
+                    && (junction(index + 1, end, standIn: index) || junction(index, end - 1, standIn: end - 1))
+                if !inserted && !insertedNextToMishearing { for gap in index..<end { echoed[gap] = true } }
             }
             index = end
         }

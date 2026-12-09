@@ -22,10 +22,10 @@ final class MeetingEchoTests: XCTestCase {
 
     func testEchoHeardDifferentlyStillDropsOut() {
         // One word in five recognized differently through the room, scattered as independent recognitions do.
-        let heard = update.split(separator: " ").enumerated().map { ($0.offset * 7) % 10 < 2 ? "uh" : String($0.element) }.joined(separator: " ")
-        let cleaned = MeetingEcho.clean([segment("system", 10, update), segment("microphone", 12, heard)])
-        // Only the misheard first word is left: a lone unmatched word always stays, as it could be a "No."
-        XCTAssertEqual(cleaned[1].text, "uh")
+        let heard = update.split(separator: " ").enumerated().map { ($0.offset * 37) % 100 < 20 ? "uh" : String($0.element) }.joined(separator: " ")
+        let cleaned = MeetingEcho.clean([segment("system", 10, update), segment("microphone", 10, heard)])
+        // Only misheard fragments at the edges can be left: a lone unmatched word stays, as it could be a "No."
+        XCTAssertTrue(cleaned[1].text.split(separator: " ").allSatisfy { $0 == "uh" }, cleaned[1].text)
         XCTAssertEqual(cleaned[1].rawText, heard)
     }
 
@@ -46,6 +46,23 @@ final class MeetingEchoTests: XCTestCase {
         let heard = update.replacingOccurrences(of: "on Friday if QA", with: "on Friday no, Thursday. if QA")
             .replacingOccurrences(of: "ready and support", with: "ready Wait a second. and support")
         XCTAssertEqual(MeetingEcho.clean([system, segment("microphone", 0, heard)])[1].text, "no, Thursday. Wait a second.")
+    }
+
+    func testInterjectionNextToAMisheardEchoWordIsKept() {
+        let heard = update.replacingOccurrences(of: "on Friday if QA", with: "on Fridya no, Thursday. if QA")
+        XCTAssertEqual(MeetingEcho.clean([segment("system", 0, update), segment("microphone", 0, heard)])[1].text, "Fridya no, Thursday.")
+    }
+
+    func testRepeatsOfAShortOrPartlyOverlappingTurnAreKept() {
+        let echo = [segment("system", 0, update), segment("microphone", 0, update)]
+        // Their whole turn during this section is one short sentence, which the user repeats.
+        let short = segment("system", 30, "Let's make the design lead position the priority this quarter.")
+        let repeated = segment("microphone", 30, "Okay, the design lead position the priority this quarter, got it.")
+        XCTAssertEqual(MeetingEcho.clean(echo + [short, repeated])[3].text, repeated.text)
+        // Their long turn ends early in this section; the user restates part of it afterwards.
+        let turn = segment("system", 30, "Next topic is hiring. We have three open roles and the design lead position has been open the longest, so that one is the priority for this quarter, and the backend roles can wait until the budget review in March.")
+        let reply = segment("microphone", 40, "Right, the design lead position has been open the longest, so let's start there.")
+        XCTAssertEqual(MeetingEcho.clean(echo + [turn, reply])[3].text, reply.text)
     }
 
     func testLongRepeatAfterSwitchingToHeadphonesIsKept() {
