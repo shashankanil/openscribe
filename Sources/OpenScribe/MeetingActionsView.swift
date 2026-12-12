@@ -11,8 +11,11 @@ struct InsightsActionsView: View {
     let insights: MeetingInsights
     @ObservedObject var intelligence: MeetingIntelligence
     @ObservedObject var playback: MeetingPlayback
-    var openSettings: () -> Void
+    var openSettings: (SettingsTopic) -> Void
+    var narrow = false
 
+    @State private var connected: Set<MeetingInsights.TicketPlatform> = []
+    @State private var items: [String: MeetingMemory.Item] = [:]
     @State private var ticketItem: MeetingInsights.ActionItem?
 
     private var meetingID: String { record.id.uuidString }
@@ -21,13 +24,11 @@ struct InsightsActionsView: View {
     private func topicTitle(_ id: String?) -> String? { insights.topics.first { $0.id == id }?.title }
 
     var body: some View {
-        // Reading `insightsRevision` re-renders after a ticket is created or an item is ticked off.
-        let _ = intelligence.insightsRevision
-        let connected = intelligence.connectedPlatforms()
         VStack(alignment: .leading, spacing: 28) {
             actionItems(connected: connected)
-            decisions
-            HStack(alignment: .top, spacing: 16) {
+            decisions.id("decisions")
+            let layout = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16)) : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+            layout {
                 openList(title: "Open questions", items: insights.openQuestions, symbol: "questionmark.circle", verb: "Raised")
                     .frame(maxWidth: .infinity)
                 if !insights.parkingLot.isEmpty {
@@ -40,17 +41,24 @@ struct InsightsActionsView: View {
                     .font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkFaint)
             }
         }
+        // The document also redraws on every keystroke. Read memory and credentials
+        // only when the underlying insights, ticket connections or statuses change.
+        .onChange(of: intelligence.insightsRevision, initial: true) { _, _ in
+            connected = intelligence.connectedPlatforms()
+            items = Dictionary(intelligence.memoryStore.load().items.map { ($0.ref, $0) },
+                               uniquingKeysWith: { first, _ in first })
+        }
         .sheet(item: $ticketItem) { item in
             CreateTicketSheet(record: record, insights: insights, item: item, intelligence: intelligence,
                               suggested: item.suggestedPlatform.flatMap { connected.contains($0) ? $0 : nil } ?? TicketSuggester.suggest(for: item, connected: connected),
-                              openSettings: openSettings)
+                              openSettings: { openSettings(.tickets) })
         }
     }
 
     // MARK: Action items
 
     @ViewBuilder private func actionItems(connected: Set<MeetingInsights.TicketPlatform>) -> some View {
-        let suggestions = insights.actionItems.filter { intelligence.ticket(for: ref($0)) == nil && TicketSuggester.suggest(for: $0, connected: connected) != nil }.count
+        let suggestions = insights.actionItems.filter { items[ref($0)]?.ticket == nil && TicketSuggester.suggest(for: $0, connected: connected) != nil }.count
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Action items").font(.system(size: 15, weight: .semibold))
@@ -66,16 +74,16 @@ struct InsightsActionsView: View {
                 VStack(spacing: 0) {
                     ForEach(Array(insights.actionItems.enumerated()), id: \.element.id) { index, item in
                         if index > 0 { Rectangle().fill(FlowTheme.line).frame(height: 1) }
-                        ActionItemRow(item: item, topic: topicTitle(item.topicId), memory: intelligence.memoryItem(ref(item)),
+                        ActionItemRow(item: item, topic: topicTitle(item.topicId), memory: items[ref(item)],
                                       connected: connected, onToggle: { done in intelligence.setItemStatus(done ? .resolved : .open, ref: ref(item)) },
-                                      onPlay: play, onCreate: { ticketItem = item }, openSettings: openSettings)
+                                      onPlay: play, onCreate: { ticketItem = item }, openSettings: { openSettings(.tickets) }, narrow: narrow)
                     }
                 }
                 .background(FlowTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(FlowTheme.line, lineWidth: 1))
             }
             ForEach(insights.carryOverResolutions.filter { $0.status == .resolved }, id: \.itemRef) { resolution in
-                if let earlier = intelligence.memoryItem(resolution.itemRef) {
+                if let earlier = items[resolution.itemRef] {
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(FlowTheme.success)
                         Text("Closed in this meeting:").font(.system(size: 12, weight: .semibold))
@@ -102,7 +110,7 @@ struct InsightsActionsView: View {
                 } else if let name = intelligence.decisionLogName, !insights.decisions.isEmpty {
                     FlowBadge(text: "Logged to \(name)", color: FlowTheme.success, symbol: "checkmark")
                 } else if intelligence.decisionLogName == nil {
-                    Button("Set up a decision log") { openSettings() }.buttonStyle(.flow(.ghost, size: .small))
+                    Button("Set up a decision log") { openSettings(.decisions) }.buttonStyle(.flow(.ghost, size: .small))
                 }
             }
             if insights.decisions.isEmpty {
@@ -228,6 +236,8 @@ private struct ActionItemRow: View {
     let onCreate: () -> Void
     let openSettings: () -> Void
 
+    var narrow: Bool
+
     private var done: Bool { memory?.status == .resolved }
     private var suggestion: MeetingInsights.TicketPlatform? {
         if let platform = item.suggestedPlatform, connected.contains(platform) { return platform }
@@ -261,9 +271,10 @@ private struct ActionItemRow: View {
                         .padding(.horizontal, 7).padding(.vertical, 3)
                         .background(FlowTheme.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
+                if narrow { ticketColumn }
             }
-            Spacer(minLength: 12)
-            ticketColumn
+            Spacer(minLength: 0)
+            if !narrow { ticketColumn }
         }
         .padding(.horizontal, 16).padding(.vertical, 13)
     }

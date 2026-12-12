@@ -138,9 +138,12 @@ final class OverlayPanel: NSPanel {
         isMovableByWindowBackground = false
         hidesOnDeactivate = false
         model.panel = self
-        let host = NSHostingView(rootView: FlowbarView(controller: controller, model: model))
+        let host = FlowbarHostingView(rootView: FlowbarView(controller: controller, model: model))
         // The panel sizes itself; letting SwiftUI drive window constraints causes layout loops.
         host.sizingOptions = []
+        // SwiftUI's own hover tracking can stay silent while another app is frontmost on some Macs,
+        // so the window edge also reports enter/exit regardless of which app is active.
+        host.onHoverChange = { [weak self] inside in self?.model.setHovering(inside) }
         contentView = host
         // Follow every state change, coalesced to one layout per run loop turn.
         Publishers.Merge(controller.objectWillChange.map { _ in () }, model.objectWillChange.map { _ in () })
@@ -149,6 +152,27 @@ final class OverlayPanel: NSPanel {
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
             .sink { [weak self] _ in self?.resetPlacement(); self?.scheduleLayout() }
             .store(in: &subscriptions)
+        // After sleep, a display reconnect or a Space switch the window server can leave the pill
+        // behind other windows, on a display that is gone, or stuck open with a missed hover exit.
+        let workspace = NSWorkspace.shared.notificationCenter
+        Publishers.Merge(workspace.publisher(for: NSWorkspace.didWakeNotification),
+                         workspace.publisher(for: NSWorkspace.screensDidWakeNotification))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.recover(reposition: true) } }
+            .store(in: &subscriptions)
+        workspace.publisher(for: NSWorkspace.activeSpaceDidChangeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.recover(reposition: false) } }
+            .store(in: &subscriptions)
+    }
+
+    /// Brings the pill back after the system may have hidden or misplaced it.
+    @MainActor
+    private func recover(reposition: Bool) {
+        if model.hovering { model.setHovering(false) }
+        // AppController decides whether the pill belongs on screen; this re-runs that and re-places it.
+        controller?.refreshOverlay(reposition: reposition)
+        if isVisible { orderFrontRegardless() }
     }
 
     override var canBecomeKey: Bool { false }
@@ -416,6 +440,38 @@ final class OverlayPanel: NSPanel {
                                                           edge: model.dock == .none ? nil : model.dock.rawValue))
         layout()
     }
+}
+
+// MARK: - Hosting
+
+/// Hosts the pill. Accepts the first click even though OpenScribe is in the background, and reports
+/// the pointer entering and leaving the window with an always-active tracking area.
+final class FlowbarHostingView<Content: View>: NSHostingView<Content> {
+    var onHoverChange: ((Bool) -> Void)? {
+        didSet { tracker.onChange = onHoverChange }
+    }
+    private let tracker = HoverTracker()
+    private var hoverArea: NSTrackingArea?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if hoverArea.map({ !trackingAreas.contains($0) }) ?? true {
+            // `.inVisibleRect` follows the view as the panel grows and shrinks, so it is kept, not rebuilt.
+            let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                      owner: tracker, userInfo: nil)
+            addTrackingArea(area)
+            hoverArea = area
+        }
+    }
+}
+
+/// Separate owner for the tracking area, so its events never reach SwiftUI's own mouse handling.
+final class HoverTracker: NSResponder {
+    var onChange: ((Bool) -> Void)?
+    override func mouseEntered(with event: NSEvent) { onChange?(true) }
+    override func mouseExited(with event: NSEvent) { onChange?(false) }
 }
 
 // MARK: - Notice bubble

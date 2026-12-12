@@ -58,6 +58,7 @@ final class AppController: ObservableObject {
     @Published private(set) var loginItemNeedsApproval = LoginItem.needsApproval
     private let setupCompletedKey = "setup-completed-v3"
     @Published var workspaceSection: WorkspaceSection = .notes
+    @Published var settingsDestination: SettingsTopic?
     /// Requests from outside a page (Flowbar, menu bar) to show a particular item.
     @Published var noteFocus: NoteFocus?
     @Published var focusedMeetingID: UUID?
@@ -127,6 +128,7 @@ final class AppController: ObservableObject {
             self.showTransientError("Recording stopped because the microphone was interrupted. Captured audio is kept for transcription or recovery.\n\n\(error.localizedDescription)")
         }
         meetings.currentSettings = { [weak self] in self?.store.settings }
+        meetings.onTranscriptEdited = { [weak self] id in self?.intelligence.transcriptEdited(id) }
         meetings.onTranscriptReady = { [weak self] id in self?.intelligence.enqueue(id) }
         intelligence.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &noticeSubscriptions)
         cloud.onOtherURL = { [weak self] url in self?.openLink(url) }
@@ -723,7 +725,7 @@ final class AppController: ObservableObject {
     }
 
     // A quick tap of the dictate key keeps recording; holding it records until release.
-    private static let holdThreshold: TimeInterval = 0.35
+    private static let holdThreshold = HotkeyCenter.combinationWindow
     /// Time allowed between the two taps of a double-tap.
     private static let doubleTapWindow: TimeInterval = 0.32
     /// Anything shorter is a stray tap, never sent for transcription.
@@ -842,6 +844,11 @@ final class AppController: ObservableObject {
     func open(_ section: WorkspaceSection) {
         workspaceSection = section
         openMainWindow()
+    }
+
+    func openSettings(_ destination: SettingsTopic) {
+        settingsDestination = destination
+        open(destination.section)
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
@@ -1363,6 +1370,10 @@ final class AppController: ObservableObject {
             panel.makeKeyAndOrderFront(nil)
             return
         }
+        if let existing = meetingNotesPanel, existing.attachedSheet != nil {
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
         meetingNotesPanel?.close()
         let panel = MeetingNotesPanel(controller: self, meetingID: id)
         panel.onClose = { [weak self, weak panel] in
@@ -1374,7 +1385,7 @@ final class AppController: ObservableObject {
     }
 
     func closeMeetingNotes() {
-        meetingNotesPanel?.close()
+        meetingNotesPanel?.closeAfterEditing()
     }
 
     func openMeeting(_ id: UUID?) {

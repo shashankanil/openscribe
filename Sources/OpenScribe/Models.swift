@@ -351,7 +351,8 @@ struct AppSettings: Codable, Equatable {
     var cleanupEnabled = true
     var pasteIntoFocusedApp = true
     var saveRawAudio = false
-    var showOverlayWhenIdle = false
+    /// New profiles keep the Flowbar on screen so it's discoverable; a saved choice (on or off) is kept.
+    var showOverlayWhenIdle = true
     var shortcutDisplay = "⌥ Space"
     var shortcutKeyCode: UInt16 = 49
     var shortcutModifiers: UInt = NSEvent.ModifierFlags.option.rawValue
@@ -433,7 +434,7 @@ struct AppSettings: Codable, Equatable {
         cleanupEnabled = try container.decodeIfPresent(Bool.self, forKey: .cleanupEnabled) ?? true
         pasteIntoFocusedApp = try container.decodeIfPresent(Bool.self, forKey: .pasteIntoFocusedApp) ?? true
         saveRawAudio = try container.decodeIfPresent(Bool.self, forKey: .saveRawAudio) ?? false
-        showOverlayWhenIdle = try container.decodeIfPresent(Bool.self, forKey: .showOverlayWhenIdle) ?? false
+        showOverlayWhenIdle = try container.decodeIfPresent(Bool.self, forKey: .showOverlayWhenIdle) ?? true
         shortcutDisplay = try container.decodeIfPresent(String.self, forKey: .shortcutDisplay) ?? "⌥ Space"
         shortcutKeyCode = try container.decodeIfPresent(UInt16.self, forKey: .shortcutKeyCode) ?? 49
         shortcutModifiers = try container.decodeIfPresent(UInt.self, forKey: .shortcutModifiers) ?? NSEvent.ModifierFlags.option.rawValue

@@ -3,6 +3,9 @@ import SwiftUI
 
 struct SettingsView: View {
     @ObservedObject var controller: AppController
+    @State private var search = ""
+    @State private var target: SettingsTopic?
+    @FocusState private var searching: Bool
     @State private var microphones: [MicrophoneDevice] = []
     @State private var showClearConfirmation = false
     var section: WorkspaceSection = .general
@@ -14,26 +17,45 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            FlowPageHeader(title: section.isSettings ? section.title : "General", subtitle: sectionSubtitle)
-                .padding(.horizontal, FlowLayout.pageInset).padding(.top, 28).padding(.bottom, 6)
-            Group {
-                switch section {
-                case .connections: connectionsTab
-                case .ai: ContextAccessView(controller: controller, cloud: controller.cloud)
-                case .meetingsAI: MeetingsAISettingsView(controller: controller, intelligence: controller.intelligence)
-                case .phone: PhoneLinkView(controller: controller, link: controller.phoneLink)
-                case .personalize: personalizationTab
-                case .shortcuts: shortcutsTab
-                case .privacy: privacyTab
-                case .permissions: PermissionsView(controller: controller)
-                default: generalTab
-                }
+            FlowPageHeader(title: section.isSettings ? section.title : "General", subtitle: sectionSubtitle) {
+                FlowSearchField(text: $search, prompt: "Find a setting", focus: $searching)
+                    .frame(width: 202)
+                    .onSubmit { if let first = SettingsTopic.matches(search).first { select(first) } }
+                    .onExitCommand { search = ""; searching = false }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .frame(maxWidth: FlowLayout.readableWidth)
+            .padding(.horizontal, FlowLayout.pageInset).padding(.top, 28).padding(.bottom, 6)
+            ScrollViewReader { proxy in
+                page
+                    .environment(\.settingsTarget, target)
+                    .opacity(search.isEmpty ? 1 : 0)
+                    .disabled(!search.isEmpty)
+                    .accessibilityHidden(!search.isEmpty)
+                    .overlay {
+                        if !search.isEmpty { SettingsResults(query: search, select: select) }
+                    }
+                    .task(id: target) {
+                        guard let target else { return }
+                        await Task.yield()
+                        if !Task.isCancelled { proxy.scrollTo(target, anchor: .top) }
+                    }
+            }
         }
         .background(FlowTheme.background)
         .task { microphones = MicrophoneDevice.available() }
-        .onChange(of: section) { _, _ in recordingAction = nil }
+        .onChange(of: controller.settingsDestination, initial: true) { _, destination in
+            guard let destination else { return }
+            controller.settingsDestination = nil
+            select(destination)
+        }
+        .onChange(of: section) { _, next in
+            recordingAction = nil
+            search = ""
+            if target?.section != next { target = nil }
+        }
+        .onChange(of: search) { _, text in
+            if !text.isEmpty { target = nil; recordingAction = nil }
+        }
         .onChange(of: recordingAction) { _, action in controller.setShortcutCaptureActive(action != nil) }
         .onDisappear { controller.setShortcutCaptureActive(false) }
         .onChange(of: controller.workspaceSection) { _, next in
@@ -47,45 +69,44 @@ struct SettingsView: View {
         }
     }
 
+    private func select(_ topic: SettingsTopic) {
+        search = ""
+        searching = false
+        target = topic
+        controller.workspaceSection = topic.section
+    }
+
+    private var page: some View {
+        Group {
+            switch section {
+            case .connections: connectionsTab
+            case .ai: ContextAccessView(controller: controller, cloud: controller.cloud)
+            case .meetingsAI: MeetingsAISettingsView(controller: controller, intelligence: controller.intelligence)
+            case .phone: PhoneLinkView(controller: controller, link: controller.phoneLink)
+            case .personalize: personalizationTab
+            case .shortcuts: shortcutsTab
+            case .privacy: privacyTab
+            case .permissions: PermissionsView(controller: controller)
+            default: generalTab
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
     private var generalTab: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FlowLayout.sectionSpacing) {
-                FlowSettingsGroup(title: "Appearance") {
-                    HStack(spacing: 12) {
-                        ForEach(FlowThemeVariant.allCases) { theme in
-                            ThemeChoice(theme: theme, selected: controller.settings.theme == theme) {
-                                controller.updateSettings { $0.theme = theme }
-                            }
-                        }
-                    }.padding(14)
-                }
-                FlowSettingsGroup(title: "Startup", footer: LoginItem.isAvailable
-                    ? "OpenScribe stays in your menu bar when you log in."
-                    : "Install OpenScribe in Applications to enable launch at login.") {
-                    FlowSettingsRow(title: "Launch at login", detail: "Ready whenever inspiration strikes", symbol: "power") {
-                        Toggle("Launch at login", isOn: Binding(get: { controller.launchAtLogin }, set: { controller.setLaunchAtLogin($0) }))
-                            .labelsHidden().toggleStyle(.switch)
-                    }
-                    .disabled(!LoginItem.isAvailable)
-                    if controller.loginItemNeedsApproval {
-                        FlowRowDivider()
-                        FlowSettingsRow(title: "Approval needed", detail: "Allow OpenScribe in Login Items.", symbol: "exclamationmark.triangle") {
-                            Button("Open System Settings") { LoginItem.openSystemSettings() }.buttonStyle(.flowSecondary)
-                        }
-                    }
-                }
-                UpdateSettingsSection()
+            VStack(alignment: .leading, spacing: 14) {
                 FlowSettingsGroup(title: "Recording") {
                     FlowSettingsRow(title: "Microphone", symbol: "mic") {
                         HStack(spacing: 4) {
-                        Picker("Microphone", selection: settingBinding(\.microphoneDeviceUID)) {
-                            Text("System default").tag("")
-                            ForEach(microphones) { Text($0.name).tag($0.id) }
-                            if !controller.settings.microphoneDeviceUID.isEmpty && !microphones.contains(where: { $0.id == controller.settings.microphoneDeviceUID }) {
-                                Text("Selected microphone unavailable").tag(controller.settings.microphoneDeviceUID)
-                            }
-                        }.labelsHidden().frame(maxWidth: 230, alignment: .trailing)
-                        FlowIconButton(symbol: "arrow.clockwise", help: "Refresh microphones") { microphones = MicrophoneDevice.available() }
+                            Picker("Microphone", selection: settingBinding(\.microphoneDeviceUID)) {
+                                Text("System default").tag("")
+                                ForEach(microphones) { Text($0.name).tag($0.id) }
+                                if !controller.settings.microphoneDeviceUID.isEmpty && !microphones.contains(where: { $0.id == controller.settings.microphoneDeviceUID }) {
+                                    Text("Selected microphone unavailable").tag(controller.settings.microphoneDeviceUID)
+                                }
+                            }.labelsHidden().frame(maxWidth: 230, alignment: .trailing)
+                            FlowIconButton(symbol: "arrow.clockwise", help: "Refresh microphones") { microphones = MicrophoneDevice.available() }
                         }
                     }
                     FlowRowDivider()
@@ -97,31 +118,60 @@ struct SettingsView: View {
                     }
                     FlowRowDivider()
                     toggleRow("Paste into the focused app", detail: "Recordings started here are saved to Notes.", symbol: "text.cursor", key: \.pasteIntoFocusedApp)
-                }
-                FlowSettingsGroup(title: "Flowbar", footer: "Drag the Flowbar anywhere on screen. It snaps to the center and edges and remembers where you leave it.") {
-                    toggleRow("Keep on screen when idle", detail: "Hover it for dictation, meetings, and screenshots.", symbol: "waveform", key: \.showOverlayWhenIdle)
-                    FlowRowDivider()
-                    FlowSettingsRow(title: "Can’t find it?", symbol: "scope") {
-                        Button("Show me") { controller.revealFlowbar() }.buttonStyle(.flowSecondary)
-                    }
-                    FlowRowDivider()
-                    FlowSettingsRow(title: "Position", symbol: "rectangle.bottomthird.inset.filled") {
-                        Picker("Position", selection: Binding(
-                            get: { controller.settings.flowbarPlacement == nil ? controller.settings.overlayPosition : "custom" },
-                            set: { value in
-                                guard value != "custom" else { return }
-                                controller.updateSettings { $0.overlayPosition = value; $0.flowbarPlacement = nil }
-                            })) {
-                            Text("Bottom center").tag("bottom-center")
-                            Text("Bottom left").tag("bottom-left")
-                            Text("Bottom right").tag("bottom-right")
-                            Text("Top center").tag("top-center")
-                            Text("Top right").tag("top-right")
-                            if controller.settings.flowbarPlacement != nil { Text("Where I placed it").tag("custom") }
-                        }.labelsHidden().fixedSize()
-                    }
                     FlowRowDivider()
                     toggleRow("Recording sounds", symbol: "speaker.wave.1", key: \.interactionSounds)
+                }.id(SettingsTopic.recording)
+                SettingsDetails(topic: .flowbar, symbol: "waveform", summary: controller.settings.showOverlayWhenIdle ? "Visible when idle · Position and placement" : "Hidden when idle · Position and placement") {
+                    FlowSettingsGroup(footer: "Drag the Flowbar anywhere on screen. It snaps to the center and edges and remembers where you leave it.") {
+                        toggleRow("Keep on screen when idle", detail: "Hover it for dictation, meetings, and screenshots.", symbol: "waveform", key: \.showOverlayWhenIdle)
+                        FlowRowDivider()
+                        FlowSettingsRow(title: "Can’t find it?", symbol: "scope") {
+                            Button("Show me") { controller.revealFlowbar() }.buttonStyle(.flowSecondary)
+                        }
+                        FlowRowDivider()
+                        FlowSettingsRow(title: "Position", symbol: "rectangle.bottomthird.inset.filled") {
+                            Picker("Position", selection: Binding(
+                                get: { controller.settings.flowbarPlacement == nil ? controller.settings.overlayPosition : "custom" },
+                                set: { value in
+                                    guard value != "custom" else { return }
+                                    controller.updateSettings { $0.overlayPosition = value; $0.flowbarPlacement = nil }
+                                })) {
+                                Text("Bottom center").tag("bottom-center")
+                                Text("Bottom left").tag("bottom-left")
+                                Text("Bottom right").tag("bottom-right")
+                                Text("Top center").tag("top-center")
+                                Text("Top right").tag("top-right")
+                                if controller.settings.flowbarPlacement != nil { Text("Where I placed it").tag("custom") }
+                            }.labelsHidden().fixedSize()
+                        }
+                    }
+                }
+                SettingsDetails(topic: .appearance, symbol: "circle.lefthalf.filled", summary: controller.settings.theme.title) {
+                    FlowSettingsGroup {
+                        HStack(spacing: 12) {
+                            ForEach(FlowThemeVariant.allCases) { theme in
+                                ThemeChoice(theme: theme, selected: controller.settings.theme == theme) {
+                                    controller.updateSettings { $0.theme = theme }
+                                }
+                            }
+                        }.padding(14)
+                    }
+                }
+                FlowSettingsGroup(footer: LoginItem.isAvailable ? nil : "Install OpenScribe in Applications to enable launch at login.") {
+                    FlowSettingsRow(title: "Launch at login", symbol: "power") {
+                        Toggle("Launch at login", isOn: Binding(get: { controller.launchAtLogin }, set: { controller.setLaunchAtLogin($0) }))
+                            .labelsHidden().toggleStyle(.switch)
+                    }
+                    .disabled(!LoginItem.isAvailable)
+                    if controller.loginItemNeedsApproval {
+                        FlowRowDivider()
+                        FlowSettingsRow(title: "Approval needed", detail: "Allow OpenScribe in Login Items.", symbol: "exclamationmark.triangle") {
+                            Button("Open System Settings") { LoginItem.openSystemSettings() }.buttonStyle(.flowSecondary)
+                        }
+                    }
+                }.id(SettingsTopic.startup)
+                SettingsDetails(topic: .updates, symbol: "arrow.triangle.2.circlepath", summary: "Version \(UpdateController.shared.currentVersion) · Automatic updates") {
+                    UpdateSettingsSection()
                 }
             }
             .flowPageBody()
@@ -138,11 +188,11 @@ struct SettingsView: View {
 
     private var connectionsTab: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FlowLayout.sectionSpacing) {
+            VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 8) {
                     FlowSectionHeader("Transcription")
                     ProviderConnectionCard(controller: controller, purpose: .speech)
-                }
+                }.id(SettingsTopic.providers)
                 VStack(alignment: .leading, spacing: 8) {
                     FlowSectionHeader("Writing & summaries")
                     ProviderConnectionCard(controller: controller, purpose: .languageModel)
@@ -155,7 +205,11 @@ struct SettingsView: View {
                         Toggle("Live transcription", isOn: settingBinding(\.dictationLiveTranscription)).labelsHidden().toggleStyle(.switch)
                     }
                 }
-                writingBehavior
+                .id(SettingsTopic.live)
+                SettingsDetails(topic: .cleanup, symbol: "text.badge.checkmark",
+                                summary: controller.settings.cleanupEnabled ? "\(controller.settings.cleanupStrength.title) · \(controller.settings.writingTone.title)" : "Off") {
+                    writingBehavior
+                }
             }
             .flowPageBody()
         }
@@ -163,7 +217,7 @@ struct SettingsView: View {
 
     private var writingBehavior: some View {
         VStack(alignment: .leading, spacing: 10) {
-            FlowSettingsGroup(title: "Writing cleanup") {
+            FlowSettingsGroup {
                 FlowSettingsRow(title: "Polish my transcripts", detail: "Clean up speech before it becomes a note.", symbol: "text.badge.checkmark") {
                     Toggle("Polish my transcripts", isOn: settingBinding(\.cleanupEnabled)).labelsHidden().toggleStyle(.switch)
                 }
@@ -191,14 +245,14 @@ struct SettingsView: View {
 
     private var sectionSubtitle: String {
         switch section {
-        case .connections: return "Manage your providers, API keys, and models in one place."
-        case .ai: return "Give Claude, ChatGPT and other AI tools your notes and meetings as context."
-        case .meetingsAI: return "How OpenScribe summarizes your meetings, what leaves this Mac, and where the results go."
+        case .connections: return "Manage speech, writing and summaries."
+        case .ai: return "Share your library with AI apps."
+        case .meetingsAI: return "Summaries, privacy and follow-ups."
         case .personalize: return "Your vocabulary, snippets, and app preferences."
         case .shortcuts: return "Keys for dictation, meetings, and screenshots."
         case .privacy: return "Choose what stays on this Mac."
-        case .phone: return "Use your Android phone as a press-to-talk microphone, and share the clipboard."
-        case .permissions: return "The access OpenScribe needs. You control each permission in macOS."
+        case .phone: return "Pair Android devices and manage sharing."
+        case .permissions: return "Manage access in macOS."
         default: return "Appearance, recording, and everyday preferences."
         }
     }
@@ -211,7 +265,7 @@ struct SettingsView: View {
 
     private var shortcutsTab: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FlowLayout.sectionSpacing) {
+            VStack(alignment: .leading, spacing: 14) {
                 shortcutBanner
                 FlowSettingsGroup(title: "Dictation", footer: "Taps shorter than half a second are ignored, so a stray press never creates a note.") {
                     ForEach(Array(ShortcutAction.dictation.enumerated()), id: \.element) { index, action in
@@ -219,12 +273,15 @@ struct SettingsView: View {
                         shortcutRow(action)
                     }
                 }
+                .id(SettingsTopic.dictation)
                 FlowSettingsGroup(title: "Meetings & screenshots", footer: "Screenshots are added to today’s note, and text in them becomes searchable. Screen Recording access is required.") {
                     ForEach(Array(ShortcutAction.capture.enumerated()), id: \.element) { index, action in
                         if index > 0 { FlowRowDivider() }
                         shortcutRow(action)
                     }
                 }
+                .id(SettingsTopic.capture)
+                FlowSettingsGroup(title: "Clipboard") { shortcutRow(.sendToPhone) }.id(SettingsTopic.send)
                 HStack(spacing: 12) {
                     Text("Each action can have several shortcuts. Click one to change it, or + to add another.")
                         .font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted).fixedSize(horizontal: false, vertical: true)
@@ -270,7 +327,7 @@ struct SettingsView: View {
             ? "Press a key combination, tap a single modifier such as Right ⌘, or press a mouse side button. Escape cancels."
             : "Press the new key combination or a mouse side button. Escape cancels.")) : action.detail
         return FlowSettingsRow(title: action.title, detail: detail, symbol: action.symbol) {
-            HStack(spacing: 6) {
+            SettingsFlow(spacing: 6, trailing: true) {
                 ForEach(shortcuts, id: \.self) { shortcut in
                     ShortcutChip(shortcut: shortcut, problem: controller.shortcutProblem(shortcut),
                                  listening: recording && replacingShortcut == shortcut,
@@ -337,7 +394,7 @@ struct SettingsView: View {
 
     private var privacyTab: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FlowLayout.sectionSpacing) {
+            VStack(alignment: .leading, spacing: 14) {
                 FlowSettingsGroup(title: "On this Mac", footer: "Notes and meeting history are kept on this Mac. Syncing to OpenScribe Cloud is optional and set up in Connect AI apps.") {
                     FlowSettingsRow(title: "Notes", detail: "Saved dictations and written notes", symbol: "doc.text") {
                         Text("\(controller.notes.count)").font(.system(size: 13)).monospacedDigit().foregroundStyle(FlowTheme.inkMuted)
@@ -351,6 +408,7 @@ struct SettingsView: View {
                         Toggle("Keep dictation audio", isOn: settingBinding(\.saveRawAudio)).labelsHidden().toggleStyle(.switch)
                     }
                 }
+                .id(SettingsTopic.storage)
                 FlowSettingsGroup(title: "Your providers", footer: "Failed or interrupted dictations keep their audio until you retry or discard them. Meeting audio stays with each meeting until you delete it.") {
                     FlowSettingsRow(title: "Transcription", detail: "Recordings are sent to \(controller.settings.speechProvider.title).", symbol: "mic") {
                         Button("Manage") { controller.workspaceSection = .connections }.buttonStyle(.flowSecondary)
@@ -361,12 +419,13 @@ struct SettingsView: View {
                         Button("Manage") { controller.workspaceSection = .connections }.buttonStyle(.flowSecondary)
                     }
                 }
+                .id(SettingsTopic.sharing)
                 FlowSettingsGroup(title: "Delete history") {
                     FlowSettingsRow(title: "Clear all notes", detail: "Permanently remove every note from this Mac.", symbol: "trash") {
                         Button("Delete notes…", role: .destructive) { showClearConfirmation = true }
                             .buttonStyle(.flowDestructive).disabled(controller.notes.isEmpty)
                     }
-                }
+                }.id(SettingsTopic.delete)
             }
             .flowPageBody()
         }

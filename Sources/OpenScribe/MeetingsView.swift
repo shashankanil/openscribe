@@ -34,6 +34,8 @@ struct MeetingsView: View {
     @ObservedObject private var meetings: MeetingController
     @State private var selectedID: UUID?
     @State private var search = ""
+    @State private var browsing = false
+    @State private var focused = false
 
     init(controller: AppController) {
         self.controller = controller
@@ -45,6 +47,7 @@ struct MeetingsView: View {
         guard !query.isEmpty else { return meetings.meetings }
         return meetings.meetings.filter {
             $0.title.localizedCaseInsensitiveContains(query) || $0.transcript.localizedCaseInsensitiveContains(query)
+                || ($0.editedSummary ?? $0.generatedSummary ?? "").localizedCaseInsensitiveContains(query)
                 || ($0.userNotes ?? "").localizedCaseInsensitiveContains(query)
         }
     }
@@ -64,41 +67,56 @@ struct MeetingsView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            library.frame(minWidth: 250, idealWidth: 280, maxWidth: 300)
-            Rectangle().fill(FlowTheme.line).frame(width: 1)
-            Group {
-                if let record = selected {
-                    MeetingDetailView(record: record, controller: controller, isVisible: controller.workspaceSection == .meetings) {
-                        selectedID = nil
-                    }.id(record.id)
-                } else if meetings.meetings.isEmpty {
-                    FlowEmptyState(symbol: "person.2.wave.2", title: "No meetings yet",
-                                   message: "Record your microphone and the other side of the call, then get a transcript, a summary, and a place for your own notes.") {
-                        VStack(spacing: 10) {
-                            startButton(size: .large)
-                            if let shortcut = controller.settings.shortcut(for: .meeting) {
-                                HStack(spacing: 6) { FlowKeycaps(shortcut: shortcut.display); Text("from any app") }
-                                    .font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted)
-                            }
-                        }
-                    }
-                } else {
-                    FlowEmptyState(symbol: "person.2.wave.2", title: "Select a meeting", message: "Choose a meeting from the list.")
+        GeometryReader { geometry in
+            let compact = geometry.size.width < 820
+            let showLibrary = compact ? browsing || selected == nil : !focused || selected == nil
+            HStack(spacing: 0) {
+                if showLibrary {
+                    library.frame(width: compact ? geometry.size.width : min(300, geometry.size.width * 0.32))
+                    if !compact { Rectangle().fill(FlowTheme.line).frame(width: 1) }
+                }
+                if !compact || !showLibrary {
+                    detail(compact: compact)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(FlowTheme.surface)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(FlowTheme.surface)
         }
         .onChange(of: controller.focusedMeetingID) { _, id in focus(id) }
         .onAppear { focus(controller.focusedMeetingID) }
-        .onChange(of: meetings.activeID) { _, id in if let id { selectedID = id } }
+        .onChange(of: meetings.activeID) { _, id in if let id { focus(id) } }
+    }
+
+    @ViewBuilder private func detail(compact: Bool) -> some View {
+        if let record = selected {
+            MeetingDetailView(record: record, controller: controller, isVisible: controller.workspaceSection == .meetings,
+                              compact: compact, toggleLibrary: {
+                if compact { browsing = true } else { focused.toggle() }
+            }) {
+                selectedID = nil
+                browsing = true
+            }.id(record.id)
+        } else if meetings.meetings.isEmpty {
+            FlowEmptyState(symbol: "person.2.wave.2", title: "No meetings yet",
+                           message: "Record your microphone and the other side of the call, then get a transcript, a summary, and a place for your own notes.") {
+                VStack(spacing: 10) {
+                    startButton(size: .large)
+                    if let shortcut = controller.settings.shortcut(for: .meeting) {
+                        HStack(spacing: 6) { FlowKeycaps(shortcut: shortcut.display); Text("from any app") }
+                            .font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted)
+                    }
+                }
+            }
+        } else {
+            FlowEmptyState(symbol: "person.2.wave.2", title: "Select a meeting", message: "Choose a meeting from the list.")
+        }
     }
 
     private func focus(_ id: UUID?) {
         guard let id else { return }
         search = ""
         selectedID = id
+        browsing = false
         controller.focusedMeetingID = nil
     }
 
@@ -125,7 +143,7 @@ struct MeetingsView: View {
                             .foregroundStyle(FlowTheme.inkFaint).padding(.leading, 10).padding(.top, 16).padding(.bottom, 4)
                         ForEach(group.records) { record in
                             MeetingRow(record: record, isActive: meetings.activeID == record.id,
-                                       selected: selected?.id == record.id, aiState: controller.intelligence.state(for: record.id)) { selectedID = record.id }
+                                       selected: selected?.id == record.id, aiState: controller.intelligence.state(for: record.id)) { selectedID = record.id; browsing = false }
                         }
                     }
                     if !meetings.meetings.isEmpty && filtered.isEmpty {
@@ -151,7 +169,7 @@ struct MeetingsView: View {
             Toggle("Transcribe & summarize when I stop", isOn: setting(\.meetingSummarize))
             if controller.settings.meetingSystemAudio && !CGPreflightScreenCaptureAccess() {
                 Divider()
-                Button("Allow system audio…") { controller.open(.permissions) }
+                Button("Allow system audio…") { controller.openSettings(.calendar) }
             }
         } label: {
             Label("Start", systemImage: "record.circle")
@@ -195,7 +213,7 @@ private struct MeetingRow: View {
     }
 
     private var preview: String? {
-        if let point = record.summary?.overview.first?.text { return point }
+        if let text = record.editedSummary ?? record.agentSummary ?? record.summary?.overview.first?.text, !text.isEmpty { return text }
         if let notes = record.userNotes, !notes.isEmpty { return notes }
         return record.segments.first { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }?.text
     }
@@ -253,7 +271,8 @@ private struct MeetingMeter: View {
 // MARK: - Meeting note
 
 struct MeetingDetailView: View {
-    private enum Tab: Hashable { case notes, summary, actions, transcript }
+    let compact: Bool
+    let toggleLibrary: (() -> Void)?
 
     let record: MeetingRecord
     @ObservedObject var controller: AppController
@@ -266,16 +285,18 @@ struct MeetingDetailView: View {
     @State private var showDelete = false
     @State private var showAudio = false
     @State private var editTitle = ""
-    @State private var tab: Tab
-    @State private var notes: String
-    @State private var notesSaveTask: Task<Void, Never>?
-    @State private var transcriptSearch = ""
-    @State private var transcriptSource = "all"
+    @FocusState private var titleFocused: Bool
+    @State private var showingTranscript = false
+    @State private var notesJump = 0
+    @State private var showInsights = false
+    @State private var showSources = false
+    @State private var restoreSummary = false
     @State private var showErrorDetails = false
 
     var isVisible: Bool
 
-    init(record: MeetingRecord, controller: AppController, isVisible: Bool = true, onDeleted: @escaping () -> Void) {
+    init(record: MeetingRecord, controller: AppController, isVisible: Bool = true, compact: Bool = false,
+         toggleLibrary: (() -> Void)? = nil, onDeleted: @escaping () -> Void) {
         self.record = record
         self.controller = controller
         meetings = controller.meetings
@@ -283,10 +304,8 @@ struct MeetingDetailView: View {
         playback = controller.playback
         self.onDeleted = onDeleted
         self.isVisible = isVisible
-        let active = controller.meetings.activeID == record.id
-        let hasNotes = !(record.userNotes ?? "").isEmpty
-        _tab = State(initialValue: active ? .notes : record.summary != nil ? .summary : hasNotes || record.segments.isEmpty ? .notes : .transcript)
-        _notes = State(initialValue: record.userNotes ?? "")
+        self.compact = compact
+        self.toggleLibrary = toggleLibrary
     }
 
     private var isActive: Bool { meetings.activeID == record.id }
@@ -299,55 +318,39 @@ struct MeetingDetailView: View {
         return intelligence.insights(for: record.id)
     }
 
-    private var tabItems: [(value: Tab, title: String)] {
-        var items: [(value: Tab, title: String)] = [(.notes, "My notes"), (.summary, "Summary")]
-        if let insights { items.append((.actions, insights.actionItems.isEmpty ? "Actions" : "Actions \(insights.actionItems.count)")) }
-        items.append((.transcript, "Transcript"))
-        return items
-    }
     private var errorMessage: String? { meetings.error ?? record.lastError ?? meetings.store.storageError }
 
     var body: some View {
         VStack(spacing: 0) {
             toolbar
             Rectangle().fill(FlowTheme.line).frame(height: 1)
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 14) {
                 header
-                stateStrip
-                FlowTabs(items: tabItems, selection: $tab)
-                switch tab {
-                case .notes: notesTab
-                case .summary: ScrollView { summaryTab.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 24) }
-                case .actions:
-                    ScrollView {
-                        if let insights {
-                            InsightsActionsView(record: record, insights: insights, intelligence: intelligence, playback: playback,
-                                                openSettings: { controller.open(.meetingsAI) })
-                                .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 24)
-                        }
-                    }
-                case .transcript: transcriptTab
+                if isActive { stateStrip }
+                if showingTranscript {
+                    TranscriptReader(meetings: meetings, record: record, playingID: playingID, play: play)
+                } else {
+                    document
                 }
             }
-            .padding(.horizontal, FlowLayout.pageInset).padding(.top, 28)
-            .frame(maxWidth: 780, maxHeight: .infinity, alignment: .topLeading)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 28).padding(.top, 20)
+            .frame(maxWidth: 880, maxHeight: .infinity, alignment: .topLeading)
+            .frame(maxWidth: .infinity)
             if playback.meetingID == record.id {
                 MeetingPlayerBar(playback: playback, insights: insights)
             }
         }
         .foregroundStyle(FlowTheme.ink)
         .onAppear { editTitle = record.title }
+        .onChange(of: titleFocused) { _, focused in if !focused { updateTitle() } }
         .onDisappear { player?.stop(); stopMeetingPlayback(); updateTitle(); saveNotes() }
         .onChange(of: isVisible) { _, visible in
             if !visible { player?.stop(); playingID = nil; stopMeetingPlayback(); updateTitle(); saveNotes() }
         }
-        .onChange(of: notes) { _, _ in scheduleNotesSave() }
-        // Notes typed in the floating meeting notes window show up here too, unless an edit here is still pending.
-        .onChange(of: meetings.store.record(record.id)?.userNotes) { _, stored in
-            if notesSaveTask == nil, let stored, stored != notes { notes = stored }
-        }
-        .onChange(of: record.summary) { old, new in if old == nil && new != nil && !isActive { tab = .summary } }
+        .alert("Replace your edited summary?", isPresented: $restoreSummary) {
+            Button("Use generated version", role: .destructive) { meetings.store.edit(record.id, \.editedSummary, text: nil) }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Your own notes will stay unchanged.") }
         .alert("Delete this meeting and its recording?", isPresented: $showDelete) {
             Button("Delete", role: .destructive) {
                 do { player?.stop(); try controller.deleteMeeting(record.id); onDeleted() } catch { meetings.error = error.localizedDescription }
@@ -359,14 +362,38 @@ struct MeetingDetailView: View {
 
     private var toolbar: some View {
         HStack(spacing: 8) {
+            if let toggleLibrary {
+                FlowIconButton(symbol: compact ? "chevron.left" : "sidebar.left",
+                               help: compact ? "All meetings" : "Toggle meeting list", action: toggleLibrary)
+            }
             Button { controller.openDayNote(record.createdAt) } label: {
                 Label(Calendar.current.isDateInToday(record.createdAt) ? "Today" : record.createdAt.formatted(.dateTime.month(.abbreviated).day()),
                       systemImage: "calendar")
             }
             .buttonStyle(.flow(.ghost, size: .small)).help("Open this day’s note")
             Spacer()
+            if !showingTranscript && (record.editedSummary != nil || generated != nil) {
+                FlowIconButton(symbol: "square.and.pencil", help: "Jump to my notes") { notesJump += 1 }
+            }
+            if isActive {
+                FlowIconButton(symbol: "macwindow.on.rectangle", help: "Open floating notes") { controller.showMeetingNotes() }
+            }
+            Button { showingTranscript.toggle() } label: {
+                Label(showingTranscript ? "Notes" : "Transcript", systemImage: showingTranscript ? "note.text" : "text.quote")
+            }.buttonStyle(.flow(.secondary, size: .small))
             FlowIconButton(symbol: "doc.on.doc", help: "Copy as Markdown") { FlowFormat.copy(currentRecord.markdown); controller.flash("Copied to clipboard") }
             Menu {
+                if !isActive && record.hasSpeech {
+                    Button("Generate full summary again") { regenerate() }
+                        .disabled(meetings.isBusy || meetings.activeID != nil)
+                    if insights == nil {
+                        Button("Get AI insights") { intelligence.summarize(record.id) }
+                    }
+                    if record.editedSummary != nil && generated != nil {
+                        Button("Restore generated summary…") { restoreSummary = true }
+                    }
+                    Divider()
+                }
                 Button("Export as Markdown…") { export() }
                 Button("Audio & track names…") { showAudio = true }
                 Divider()
@@ -380,7 +407,8 @@ struct MeetingDetailView: View {
         VStack(alignment: .leading, spacing: 6) {
             TextField("Meeting title", text: $editTitle)
                 .textFieldStyle(.plain).font(.system(size: 28, weight: .semibold)).tracking(-0.7)
-                .onSubmit { updateTitle() }
+                .focused($titleFocused)
+                .onSubmit { updateTitle(); titleFocused = false }
             HStack(spacing: 7) {
                 Text(record.createdAt.formatted(date: .abbreviated, time: .shortened))
                 Text("·")
@@ -417,7 +445,7 @@ struct MeetingDetailView: View {
                 }
                 Spacer()
                 if meetings.liveError != nil {
-                    Button("Retry live transcript") { meetings.retryLiveTranscription() }.buttonStyle(.flow(.ghost, size: .small))
+                    FlowIconButton(symbol: "arrow.clockwise", help: "Retry live transcript") { meetings.retryLiveTranscription() }
                 }
                 if !meetings.isRecording && !meetings.isPaused && meetings.isBusy {
                     Button("Finish later") { meetings.cancelProcessing() }.buttonStyle(.flow(.secondary, size: .small))
@@ -453,10 +481,19 @@ struct MeetingDetailView: View {
                     Text(errorMessage).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(FlowTheme.inkMuted).textSelection(.enabled)
                 }
             }
+        } else if record.status == .ready && record.clearedTranscript {
+            Text("Transcript removed. Your original audio is still available.").font(.callout).foregroundStyle(FlowTheme.inkMuted)
         } else if record.status != .ready || record.segments.isEmpty {
             nextStep(record.segments.isEmpty ? "This meeting hasn’t been transcribed yet." : "Transcription stopped partway.",
                      action: record.segments.isEmpty ? "Transcribe & summarize" : "Resume") { meetings.process(record.id) }
-        } else if record.summary == nil {
+        } else if record.summaryNeedsConfirmation == true {
+            HStack {
+                Text("Short meeting · \(record.wordCount) words").font(.callout)
+                Spacer()
+                Button("Skip") { meetings.skipSummary(record.id) }.buttonStyle(.flowGhost)
+                Button("Summarize anyway") { meetings.summarizeShortMeeting(record.id) }.buttonStyle(.flowSecondary)
+            }
+        } else if generated == nil && record.editedSummary == nil {
             nextStep("The transcript is ready.", action: "Create summary") { meetings.process(record.id, summarizeOnly: true) }
         }
         if let notice = record.recoveryNotice {
@@ -484,129 +521,102 @@ struct MeetingDetailView: View {
         .background(FlowTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    // MARK: - Tabs
+    // MARK: - Meeting document
 
-    private var notesTab: some View {
-        ZStack(alignment: .topLeading) {
-            TextEditor(text: $notes).font(.system(size: 15)).lineSpacing(6)
-                .scrollContentBackground(.hidden).padding(.horizontal, -5)
-                .accessibilityLabel("Meeting notes")
-            if notes.isEmpty {
-                Text(isActive ? "Jot down what matters as you talk. Your notes guide the summary."
-                              : "Write your own notes about this meeting.")
-                    .font(.system(size: 15)).foregroundStyle(FlowTheme.inkFaint).padding(.top, 1).allowsHitTesting(false)
-            }
-        }
-        .frame(maxHeight: .infinity, alignment: .topLeading)
-        .padding(.bottom, 16)
+    private var generated: String? { record.agentSummary ?? insights?.document ?? record.generatedSummary }
+
+    private func regenerate() {
+        saveNotes()
+        if insights != nil { intelligence.summarize(record.id) }
+        else { meetings.process(record.id, summarizeOnly: true) }
     }
 
-    @ViewBuilder private var summaryTab: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            if !isActive {
-                AISummaryStatusBanner(meetingID: record.id, intelligence: intelligence,
-                                      offerSummary: insights == nil && !meetings.isBusy && record.segments.contains { !$0.text.isEmpty })
-            }
-            if let insights {
-                InsightsSummaryView(record: record, insights: insights, intelligence: intelligence, playback: playback,
-                                    openActions: { withAnimation(FlowTheme.spring) { tab = .actions } })
-            } else {
-                basicSummary
-            }
-        }
-    }
-
-    @ViewBuilder private var basicSummary: some View {
-        if let summary = record.summary {
-            VStack(alignment: .leading, spacing: 26) {
-                points("Key points", summary.overview)
-                points("Decisions", summary.decisions)
-                points("Action items", summary.actions, checklist: true)
-                HStack {
-                    Text("AI-generated. Check the linked audio before relying on a decision or action.")
-                        .font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkFaint)
-                    Spacer()
-                    Button("Summarize again") { meetings.process(record.id, summarizeOnly: true) }
-                        .buttonStyle(.flow(.ghost, size: .small)).disabled(meetings.isBusy || isActive)
-                }
-            }
-        } else if record.summaryNeedsConfirmation == true {
-            VStack(spacing: 14) {
-                FlowEmptyState(symbol: "questionmark.bubble", title: "Very short meeting",
-                               message: "Only \(record.wordCount) words were transcribed, so it wasn’t summarized automatically. Was it started by mistake?")
-                HStack(spacing: 10) {
-                    Button("Summarize anyway") { meetings.summarizeShortMeeting(record.id) }.buttonStyle(.flowPrimary)
-                        .disabled(meetings.isBusy)
-                    Button("No summary needed") { meetings.skipSummary(record.id) }.buttonStyle(.flowSecondary)
-                }
-            }.frame(minHeight: 260)
-        } else {
-            FlowEmptyState(symbol: "sparkles", title: "No summary yet",
-                           message: isActive ? "Stop the recording to get key points, decisions, and action items."
-                                             : "Transcribe this meeting to get key points, decisions, and action items.")
-                .frame(minHeight: 260)
-        }
-    }
-
-    @ViewBuilder private var transcriptTab: some View {
-        let passages = MeetingTranscript.passages(record.segments, track: transcriptSource == "all" ? nil : transcriptSource)
-            .filter { transcriptSearch.isEmpty || $0.text.localizedCaseInsensitiveContains(transcriptSearch) }
-        VStack(alignment: .leading, spacing: 12) {
-            if !record.segments.isEmpty {
-                HStack(spacing: 10) {
-                    FlowSearchField(text: $transcriptSearch, prompt: "Search this transcript")
-                    if record.includesMicrophone && record.includesSystemAudio {
-                        Picker("Source", selection: $transcriptSource) {
-                            Text("All audio").tag("all")
-                            Text(record.microphoneLabel).tag("microphone")
-                            Text(record.systemLabel).tag("system")
-                        }.labelsHidden().frame(width: 150)
-                    }
-                }
-            }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
-                    if passages.isEmpty && (!isActive || meetings.streamingPartials.isEmpty) {
-                        FlowEmptyState(symbol: isActive ? "waveform" : "text.quote",
-                                       title: !transcriptSearch.isEmpty ? "No matching passages" : isActive ? "Listening…" : "No transcript yet",
-                                       message: !transcriptSearch.isEmpty ? "Try a different word or source."
-                                           : isActive ? (record.liveTranscription == true ? "Text appears here as each section of audio is ready." : "The transcript is created when you stop.")
-                                           : "Transcribe this meeting to read it here.")
-                            .frame(minHeight: 220)
-                    }
-                    ForEach(passages) { passage in passageRow(passage) }
-                    if isActive && !meetings.streamingPartials.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            FlowBadge(text: "Live", color: FlowTheme.recording, pulsing: true)
-                            ForEach(meetings.streamingPartials.keys.sorted(by: { $0.path < $1.path }), id: \.self) { url in
-                                Text(meetings.streamingPartials[url] ?? "").font(.system(size: 14)).foregroundStyle(FlowTheme.inkMuted).textSelection(.enabled)
+    private var document: some View {
+        ScrollViewReader { proxy in
+            GeometryReader { area in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if !isActive { stateStrip }
+                        if let insights, !insights.topics.isEmpty {
+                            MeetingTimeline(record: record, insights: insights, playback: playback) {
+                                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("actions", anchor: .top) }
+                            } openDecisions: {
+                                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("decisions", anchor: .top) }
                             }
                         }
+                        if let summary = record.editedSummary ?? generated {
+                            MeetingEditor(title: "Summary", prompt: "Write a summary…",
+                                          text: Binding(get: { summary }, set: { meetings.store.edit(record.id, \.editedSummary, text: $0) }),
+                                          minimumHeight: 36)
+                            summaryTools
+                            Divider()
+                        }
+                        MeetingEditor(title: "My notes", prompt: isActive
+                                      ? "Write down what matters. Your notes guide the summary."
+                                      : "Add your thoughts, questions or next steps…",
+                                      text: Binding(get: { meetings.store.record(record.id)?.userNotes ?? record.userNotes ?? "" },
+                                                    set: { meetings.store.edit(record.id, \.userNotes, text: $0) }),
+                                      minimumHeight: isActive ? max(100, area.size.height - 68) : 96)
+                        .id("myNotes")
+                        if !isActive {
+                            AISummaryStatusBanner(meetingID: record.id, intelligence: intelligence)
+                            supplement(proxy: proxy, narrow: area.size.width < 690)
+                        }
                     }
-                    if !passages.isEmpty {
-                        Text("Labels identify audio inputs, not individual speakers. Timing is approximate.")
-                            .font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkFaint)
-                    }
-                }.padding(.bottom, 24)
+                    .padding(.bottom, 28)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .onChange(of: notesJump) { _, _ in
+                    withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("myNotes", anchor: .top) }
+                }
             }
         }
     }
 
-    private func passageRow(_ passage: MeetingTranscriptPassage) -> some View {
-        let fromMicrophone = passage.track == "microphone"
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Text(fromMicrophone ? record.microphoneLabel : record.systemLabel).font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(fromMicrophone ? FlowTheme.accent : FlowTheme.success)
-                if let first = passage.segmentIDs.first.flatMap({ id in record.segments.first { $0.id == id } }) {
-                    Button { play(first) } label: {
-                        Label(MeetingSegment.timestamp(passage.start), systemImage: playingID == first.id ? "stop.fill" : "play.fill")
-                            .font(.system(size: 11)).monospacedDigit().foregroundStyle(FlowTheme.inkFaint)
-                    }.buttonStyle(.plain).help("Listen from here")
+    private var summaryTools: some View {
+        HStack(spacing: 6) {
+            if record.editedSummary != nil {
+                Text("Edited").foregroundStyle(FlowTheme.inkMuted)
+                if generated != nil {
+                    Button("Use generated version…") { restoreSummary = true }.buttonStyle(.plain).foregroundStyle(FlowTheme.accent)
+                }
+            } else {
+                Text("AI-generated").foregroundStyle(FlowTheme.inkMuted)
+            }
+            Spacer()
+            if record.hasSpeech {
+                Button { regenerate() } label: { Label("Summarize again", systemImage: "arrow.clockwise") }
+                    .buttonStyle(.flow(.ghost, size: .small)).disabled(meetings.isBusy || meetings.activeID != nil)
+                    .help("Use the latest notes and transcript. Manual edits are kept until you choose the generated version.")
+            }
+        }.font(.system(size: 11.5))
+    }
+
+    @ViewBuilder private func supplement(proxy: ScrollViewProxy, narrow: Bool) -> some View {
+        if let insights {
+            Divider()
+            InsightsActionsView(record: record, insights: insights, intelligence: intelligence, playback: playback,
+                                openSettings: controller.openSettings, narrow: narrow)
+                .id("actions")
+            Divider()
+            DisclosureGroup("Highlights, speakers & follow-ups", isExpanded: $showInsights) {
+                if showInsights {
+                    InsightsSummaryView(record: record, insights: insights, intelligence: intelligence, playback: playback,
+                                        openActions: { withAnimation { proxy.scrollTo("actions", anchor: .top) } },
+                                        narrow: narrow).padding(.top, 14)
                 }
             }
-            Text(passage.text).font(.system(size: 14)).lineSpacing(5).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if let summary = record.summary {
+            DisclosureGroup("Transcript references", isExpanded: $showSources) {
+                if showSources {
+                    VStack(alignment: .leading, spacing: 18) {
+                        points("Discussion", summary.overview)
+                        points("Decisions", summary.decisions)
+                        points("Action items", summary.actions, checklist: true)
+                    }.padding(.top, 14)
+                }
+            }
         }
     }
 
@@ -623,15 +633,17 @@ struct MeetingDetailView: View {
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(point.text).font(.system(size: 14)).lineSpacing(4).textSelection(.enabled)
-                        HStack(spacing: 4) {
-                            ForEach(point.sources, id: \.self) { source in
-                                if let segment = record.segments.first(where: { $0.id == source }) {
-                                    Button { play(segment) } label: {
-                                        Label(segment.timestamp, systemImage: playingID == segment.id ? "stop.fill" : "play.fill")
-                                            .font(.system(size: 10.5, weight: .medium)).foregroundStyle(FlowTheme.inkMuted)
-                                            .padding(.horizontal, 6).padding(.vertical, 2)
-                                            .background(FlowTheme.surfaceMuted, in: Capsule())
-                                    }.buttonStyle(.plain).help("Listen to this part")
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 4) {
+                                ForEach(point.sources, id: \.self) { source in
+                                    if let segment = record.segments.first(where: { $0.id == source }) {
+                                        Button { play(segment) } label: {
+                                            Label(segment.timestamp, systemImage: playingID == segment.id ? "stop.fill" : "play.fill")
+                                                .font(.system(size: 10.5, weight: .medium)).foregroundStyle(FlowTheme.inkMuted)
+                                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                                .background(FlowTheme.surfaceMuted, in: Capsule())
+                                        }.buttonStyle(.plain).help("Listen to this part")
+                                    }
                                 }
                             }
                         }
@@ -686,25 +698,13 @@ struct MeetingDetailView: View {
 
     private var currentRecord: MeetingRecord {
         var current = meetings.store.record(record.id) ?? record
-        current.userNotes = notes
+        if current.agentSummary == nil { current.agentSummary = insights?.document }
+        let title = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty { current.title = title }
         return current
     }
 
-    private func scheduleNotesSave() {
-        notesSaveTask?.cancel()
-        notesSaveTask = Task { @MainActor in
-            do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
-            saveNotes()
-        }
-    }
-
-    private func saveNotes() {
-        notesSaveTask?.cancel()
-        notesSaveTask = nil
-        guard var current = meetings.store.record(record.id), (current.userNotes ?? "") != notes else { return }
-        current.userNotes = notes
-        do { try meetings.store.save(current) } catch { meetings.error = error.localizedDescription }
-    }
+    private func saveNotes() { meetings.store.flush(record.id) }
 
     private func trackLabel(_ keyPath: WritableKeyPath<MeetingRecord, String>) -> Binding<String> {
         Binding(get: { meetings.store.record(record.id)?[keyPath: keyPath] ?? record[keyPath: keyPath] }, set: { value in
@@ -716,7 +716,9 @@ struct MeetingDetailView: View {
 
     private func updateTitle() {
         let title = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard var current = meetings.store.record(record.id), !title.isEmpty, current.title != title else { return }
+        guard var current = meetings.store.record(record.id) else { return }
+        guard !title.isEmpty else { editTitle = current.title; return }
+        guard current.title != title else { return }
         current.title = title
         do { try meetings.store.save(current) } catch { meetings.error = error.localizedDescription }
     }
@@ -748,8 +750,9 @@ struct MeetingDetailView: View {
     }
 
     private func export() {
+        updateTitle()
         saveNotes()
-        let name = record.title.isEmpty ? "Meeting" : record.title
+        let name = currentRecord.title.isEmpty ? "Meeting" : currentRecord.title
         NoteExporter.save(currentRecord.markdown, suggestedName: name, type: UTType(filenameExtension: "md") ?? .plainText, controller: controller)
     }
 }

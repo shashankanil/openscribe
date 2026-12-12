@@ -21,6 +21,8 @@ struct MeetingSegment: Codable, Identifiable, Equatable {
     /// The microphone's text before the other side's echo was removed (see `MeetingEcho`); nil when
     /// nothing was removed.
     var rawText: String? = nil
+    /// An empty edited segment is a tombstone. Its audio must never be transcribed again.
+    var edited: Bool? = nil
     var timestamp: String { Self.timestamp(start) }
     static func timestamp(_ seconds: TimeInterval) -> String {
         let seconds = max(0, Int(seconds))
@@ -132,6 +134,21 @@ struct MeetingRecord: Codable, Identifiable {
     var systemLabel = "System audio"
     /// What the user wrote during or after the meeting.
     var userNotes: String?
+    /// A manual version always wins, including an intentionally blank document.
+    var editedSummary: String?
+    var agentSummary: String?
+    var hasSpeech: Bool { segments.contains { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
+    var clearedTranscript: Bool { !hasSpeech && segments.contains { $0.edited == true } }
+
+    var generatedSummary: String? {
+        if let agentSummary { return agentSummary }
+        guard let summary else { return nil }
+        var blocks = summary.overview.map(\.text)
+        for (heading, points) in [("Decisions", summary.decisions), ("Action items", summary.actions)] where !points.isEmpty {
+            blocks.append("### \(heading)\n" + points.map { "- \($0.text)" }.joined(separator: "\n"))
+        }
+        return blocks.isEmpty ? nil : blocks.joined(separator: "\n\n")
+    }
     /// The transcript was too short to summarize automatically; waiting for the user to decide.
     var summaryNeedsConfirmation: Bool?
     /// The calendar event this recording belongs to, and who was invited (for attendance and briefs).
@@ -150,7 +167,9 @@ struct MeetingRecord: Codable, Identifiable {
         if let notes = userNotes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
             result += "## My notes\n\n\(notes)\n\n"
         }
-        if let summary {
+        if let document = editedSummary ?? agentSummary {
+            if !document.isEmpty { result += "## Summary\n\n\(document)\n\n" }
+        } else if let summary {
             for (heading, points) in [("Summary", summary.overview), ("Decisions", summary.decisions), ("Action items", summary.actions)] {
                 result += "## \(heading)\n\n"
                 result += points.isEmpty ? "None identified.\n\n" : points.map { point in
@@ -169,7 +188,7 @@ extension MeetingRecord {
         case id, title, createdAt, duration, status, summarizeOnStop, liveTranscription
         case includesMicrophone, includesSystemAudio, settings, segments, summary
         case recoveryNotice, lastError, microphoneLabel, systemLabel, userNotes, summaryNeedsConfirmation
-        case calendarEventID, invitees
+        case calendarEventID, invitees, editedSummary, agentSummary
     }
 
     init(from decoder: Decoder) throws {
@@ -190,6 +209,8 @@ extension MeetingRecord {
         lastError = try values.decodeIfPresent(String.self, forKey: .lastError)
         microphoneLabel = try values.decodeIfPresent(String.self, forKey: .microphoneLabel) ?? "Microphone"
         systemLabel = try values.decodeIfPresent(String.self, forKey: .systemLabel) ?? "System audio"
+        editedSummary = try values.decodeIfPresent(String.self, forKey: .editedSummary)
+        agentSummary = try values.decodeIfPresent(String.self, forKey: .agentSummary)
         userNotes = try values.decodeIfPresent(String.self, forKey: .userNotes)
         summaryNeedsConfirmation = try values.decodeIfPresent(Bool.self, forKey: .summaryNeedsConfirmation)
         calendarEventID = try values.decodeIfPresent(String.self, forKey: .calendarEventID)
@@ -206,5 +227,24 @@ enum MeetingError: LocalizedError {
         case .invalidSummary: return "The language model didn’t return a summary OpenScribe could read. Your transcript is safe; try again, or pick a different model in Settings → AI → API & Models."
         case .unavailableDisplay: return "System audio capture needs an available display and Screen & System Audio Recording access."
         }
+    }
+}
+
+
+extension MeetingInsights {
+    /// Keep the narrative readable without opening the timeline or a single topic card.
+    var document: String {
+        var blocks = [overview].compactMap { $0 }.filter { !$0.isEmpty }
+        for topic in topics where !topic.summary.isEmpty {
+            blocks.append("### \(topic.title)\n\(topic.summary)")
+        }
+        let actions = actionItems.map { item in
+            [item.text, item.owner, item.due ?? item.dueText].compactMap { $0 }.joined(separator: " · ")
+        }
+        for (heading, lines) in [("Decisions", decisions.map(\.text)), ("Action items", actions),
+                                 ("Open questions", openQuestions.map(\.text)), ("Deferred", parkingLot.map(\.text))] where !lines.isEmpty {
+            blocks.append("### \(heading)\n" + lines.map { "- \($0)" }.joined(separator: "\n"))
+        }
+        return blocks.joined(separator: "\n\n")
     }
 }

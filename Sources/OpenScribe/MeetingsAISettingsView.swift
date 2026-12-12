@@ -25,11 +25,11 @@ struct MeetingsAISettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FlowLayout.sectionSpacing) {
-                agentGroup
-                privacyGroup
-                connectorsGroup
-                decisionLogGroup
+            VStack(alignment: .leading, spacing: 14) {
+                agentGroup.id(SettingsTopic.agent)
+                SettingsDetails(topic: .privacy, symbol: "eye.slash", summary: privacySummary) { privacyGroup }
+                SettingsDetails(topic: .tickets, symbol: "checklist", summary: "Linear, Jira and Plain") { connectorsGroup }
+                SettingsDetails(topic: .decisions, symbol: "doc.text", summary: intelligence.decisionLogName ?? "Choose an Obsidian vault") { decisionLogGroup }
             }
             .flowPageBody()
         }
@@ -39,7 +39,7 @@ struct MeetingsAISettingsView: View {
     // MARK: - AI agent
 
     private var agentGroup: some View {
-        FlowSettingsGroup(title: "AI agent", footer: "Models come from the agent; Haiku is fastest and uses the least of your plan.") {
+        FlowSettingsGroup(title: "AI agent") {
             FlowSettingsRow(title: "Summarize meetings with an AI agent", detail: "Runs through your own login. Nothing is shared with OpenScribe’s servers.", symbol: "sparkles") {
                 Toggle("", isOn: binding(\.claudeSummaries)).labelsHidden().toggleStyle(.switch)
             }
@@ -193,17 +193,12 @@ struct MeetingsAISettingsView: View {
 
     @ViewBuilder private var effortPicker: some View {
         if let option = effortOption {
-            // Default plus up to the agent's first four levels keeps the segmented control readable.
             let levels = option.choices.filter { $0.value != "default" }
-            let shown = Array(levels.prefix(4))
             Picker("", selection: Binding(get: { config.agentEffort }, set: { value in update { $0.agentEffort = value } })) {
                 Text("Default").tag("default")
-                ForEach(shown, id: \.value) { choice in Text(choice.name).tag(choice.value) }
-                if !shown.contains(where: { $0.value == config.agentEffort }), let extra = levels.first(where: { $0.value == config.agentEffort }) {
-                    Text(extra.name).tag(extra.value)
-                }
+                ForEach(levels, id: \.value) { choice in Text(choice.name).tag(choice.value) }
             }
-            .labelsHidden().pickerStyle(.segmented).frame(width: 300)
+            .labelsHidden().frame(maxWidth: 195, alignment: .trailing)
         } else {
             Text("Default").font(.system(size: 13)).foregroundStyle(FlowTheme.inkMuted)
         }
@@ -216,8 +211,14 @@ struct MeetingsAISettingsView: View {
         ("bn", "Bengali"), ("es", "Spanish"), ("fr", "French"), ("de", "German"), ("pt", "Portuguese"), ("ja", "Japanese"),
     ]
 
+    private var privacySummary: String {
+        let language = Self.languages.first { $0.code == config.summaryLanguage }?.name ?? config.summaryLanguage
+        return [language, config.redactBeforeAI ? "Redaction on" : "Redaction off",
+                config.rememberVoices ? "Remember voices" : "Voices off"].joined(separator: " · ")
+    }
+
     private var privacyGroup: some View {
-        FlowSettingsGroup(title: "Summaries & privacy", footer: "Audio never leaves this Mac for AI summaries. The agent only sees the redacted transcript and timing details.") {
+        FlowSettingsGroup(footer: "The agent receives text and timing details. Speaker detection runs on this Mac.") {
             FlowSettingsRow(title: "Summary language", detail: "Mixed-language meetings are summarized in this language; original phrases stay in quotes.", symbol: "globe") {
                 Picker("", selection: binding(\.summaryLanguage)) {
                     ForEach(Self.languages, id: \.code) { language in Text(language.name).tag(language.code) }
@@ -229,11 +230,13 @@ struct MeetingsAISettingsView: View {
                 Toggle("", isOn: binding(\.redactBeforeAI)).labelsHidden().toggleStyle(.switch)
             }
             if config.redactBeforeAI { redactionPreview }
-            FlowRowDivider()
-            FlowSettingsRow(title: "Always redact these words", detail: "Client names, project codenames.", symbol: "text.badge.minus") {
-                termsEditor
+            if config.redactBeforeAI {
+                FlowRowDivider()
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Always redact these words").font(.system(size: 13, weight: .medium))
+                    termsEditor
+                }.padding(.leading, FlowLayout.rowTextInset).padding(.trailing, 14).padding(.vertical, 12)
             }
-            .disabled(!config.redactBeforeAI)
             FlowRowDivider()
             FlowSettingsRow(title: "Remember voices", detail: voicesDetail, symbol: "person.wave.2") {
                 HStack(spacing: 10) {
@@ -281,10 +284,10 @@ struct MeetingsAISettingsView: View {
     }
 
     private var termsEditor: some View {
-        HStack(spacing: 6) {
+        SettingsFlow(spacing: 6) {
             ForEach(config.redactionTerms, id: \.self) { term in
                 HStack(spacing: 4) {
-                    Text(term).font(.system(size: 11.5))
+                    Text(term).font(.system(size: 11.5)).lineLimit(1).frame(maxWidth: 230).fixedSize().help(term)
                     Button { update { $0.redactionTerms.removeAll { $0 == term } } } label: { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)) }
                         .buttonStyle(.plain).help("Remove \(term)")
                 }
@@ -332,7 +335,7 @@ struct MeetingsAISettingsView: View {
     // MARK: - Decision log
 
     private var decisionLogGroup: some View {
-        FlowSettingsGroup(title: "Decision log", footer: "Decisions are written as notes, one per meeting, with links back to the moment they were made. They’re never sent to ticket tools.") {
+        FlowSettingsGroup(footer: "Decisions are written as notes, one per meeting, with links back to the moment they were made. They’re never sent to ticket tools.") {
             FlowSettingsRow(title: "Obsidian", detail: obsidianDetail, symbol: "doc.text") {
                 HStack(spacing: 10) {
                     Button("Choose folder…", action: chooseVault).buttonStyle(.flowSecondary)

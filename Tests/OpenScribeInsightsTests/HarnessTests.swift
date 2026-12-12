@@ -348,6 +348,154 @@ final class SummaryCoordinatorTests: XCTestCase {
         XCTAssertEqual(queue.state("m2")?.phase, .done, "the second meeting runs in the same pass instead of waiting for the next app activation")
     }
 
+    // MARK: - Transcript edited or removed while a run is under way
+
+    /// A coordinator whose input step can be intercepted, plus the meeting's workspace with a speaker-names
+    /// file that invalidation must keep.
+    func makeEditableCoordinator(harness: any Harness, root: URL, saved: Box<[String: MeetingInsights]>,
+                                 beforeInput: @escaping @Sendable (String) async -> Void = { _ in },
+                                 onComplete: @escaping @Sendable (String) async -> Void = { _ in }) throws -> (SummaryCoordinator, SummaryQueueStore, InsightsWorkspace) {
+        let queue = SummaryQueueStore(root: root)
+        let workspace = InsightsWorkspace(meetingDirectory: root.appendingPathComponent("m1"))
+        try FileManager.default.createDirectory(at: workspace.directory, withIntermediateDirectories: true)
+        try Data(#"{"S1":"Priya"}"#.utf8).write(to: workspace.directory.appendingPathComponent(".speaker-names.json"))
+        let coordinator = SummaryCoordinator(harness: harness, queue: queue, input: { id in
+            await beforeInput(id)
+            return SummaryJobInput(meetingID: id, workspace: InsightsWorkspace(meetingDirectory: root.appendingPathComponent(id)), transcript: sampleTranscript(),
+                                   context: InsightsContext(meetingTitle: "Sync", meetingDate: Date(timeIntervalSince1970: 0), userName: "Shashank",
+                                                            speakers: [SpeakerProfile(id: "M1", track: "microphone", isUser: true)]))
+        }, completion: { id, insights in
+            await onComplete(id)
+            saved.value[id] = insights
+        })
+        return (coordinator, queue, workspace)
+    }
+
+    func assertCleared(_ workspace: InsightsWorkspace, file: StaticString = #filePath, line: UInt = #line) {
+        for url in SummaryCoordinator.generatedFiles(in: workspace) {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "\(url.lastPathComponent) came back", file: file, line: line)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: workspace.directory.appendingPathComponent(".speaker-names.json").path),
+                      "speaker names are kept", file: file, line: line)
+    }
+
+    func testEditWhileAgentAnswersDiscardsTheRunAndResummarizes() async throws {
+        let root = temporaryDirectory()
+        let saved = Box<[String: MeetingInsights]>([:])
+        let coordinatorBox = Box<SummaryCoordinator?>(nil)
+        let workspaceBox = Box<InsightsWorkspace?>(nil)
+        let prompts = Box(0)
+        let harness = scriptedHarness {
+            .healthy(onPrompt: { message, agent in
+                prompts.value += 1
+                let first = prompts.value == 1
+                Task {
+                    if first, let coordinator = coordinatorBox.value { try? await coordinator.remove("m1", clearing: workspaceBox.value) }
+                    agent.update(["sessionUpdate": "agent_message_chunk", "content": ["type": "text", "text": .string(sampleReply)]])
+                    agent.reply(to: message, ["stopReason": "end_turn"])
+                }
+            })
+        }
+        let (coordinator, queue, workspace) = try makeEditableCoordinator(harness: harness, root: root, saved: saved)
+        coordinatorBox.value = coordinator
+        workspaceBox.value = workspace
+        await coordinator.enqueue("m1")
+        await coordinator.processDue()
+        XCTAssertNil(queue.state("m1"), "the stale run must not mark the meeting done or failed")
+        XCTAssertNil(saved.value["m1"], "the stale reply must not be ingested")
+        assertCleared(workspace)
+
+        // Summarize again works from the edited transcript.
+        await coordinator.enqueue("m1")
+        await coordinator.processDue()
+        XCTAssertEqual(queue.state("m1")?.phase, .done)
+        XCTAssertNotNil(saved.value["m1"])
+        XCTAssertNotNil(workspace.loadInsights())
+    }
+
+    func testEditWhileInputIsPreparedWritesNoFiles() async throws {
+        let root = temporaryDirectory()
+        let saved = Box<[String: MeetingInsights]>([:])
+        let coordinatorBox = Box<SummaryCoordinator?>(nil)
+        let workspaceBox = Box<InsightsWorkspace?>(nil)
+        let (coordinator, queue, workspace) = try makeEditableCoordinator(harness: scriptedHarness { .healthy(reply: sampleReply) }, root: root, saved: saved,
+                                                                          beforeInput: { _ in
+            if let coordinator = coordinatorBox.value { try? await coordinator.remove("m1", clearing: workspaceBox.value) }
+        })
+        coordinatorBox.value = coordinator
+        workspaceBox.value = workspace
+        await coordinator.enqueue("m1")
+        await coordinator.processDue()
+        XCTAssertNil(queue.state("m1"))
+        XCTAssertNil(saved.value["m1"])
+        assertCleared(workspace)
+    }
+
+    func testEditDuringCompletionClearsTheSavedInsights() async throws {
+        let root = temporaryDirectory()
+        let saved = Box<[String: MeetingInsights]>([:])
+        let coordinatorBox = Box<SummaryCoordinator?>(nil)
+        let workspaceBox = Box<InsightsWorkspace?>(nil)
+        let (coordinator, queue, workspace) = try makeEditableCoordinator(harness: scriptedHarness { .healthy(reply: sampleReply) }, root: root, saved: saved,
+                                                                          onComplete: { _ in
+            if let coordinator = coordinatorBox.value { try? await coordinator.remove("m1", clearing: workspaceBox.value) }
+        })
+        coordinatorBox.value = coordinator
+        workspaceBox.value = workspace
+        await coordinator.enqueue("m1")
+        await coordinator.processDue()
+        XCTAssertNil(queue.state("m1"), "removed mid-completion: not marked done")
+        assertCleared(workspace)
+    }
+
+    func testRequeuedDuringRunOnlyTheFreshRunCompletes() async throws {
+        // Edited and immediately summarized again while the first run is still waiting on the agent.
+        let root = temporaryDirectory()
+        let saved = Box<[String: MeetingInsights]>([:])
+        let completions = Box(0)
+        let coordinatorBox = Box<SummaryCoordinator?>(nil)
+        let workspaceBox = Box<InsightsWorkspace?>(nil)
+        let prompts = Box(0)
+        let harness = scriptedHarness {
+            .healthy(onPrompt: { message, agent in
+                prompts.value += 1
+                let first = prompts.value == 1
+                Task {
+                    if first, let coordinator = coordinatorBox.value {
+                        try? await coordinator.remove("m1", clearing: workspaceBox.value)
+                        await coordinator.enqueue("m1")
+                        await coordinator.processDue()
+                    }
+                    agent.update(["sessionUpdate": "agent_message_chunk", "content": ["type": "text", "text": .string(sampleReply)]])
+                    agent.reply(to: message, ["stopReason": "end_turn"])
+                }
+            })
+        }
+        let (coordinator, queue, workspace) = try makeEditableCoordinator(harness: harness, root: root, saved: saved, onComplete: { _ in completions.value += 1 })
+        coordinatorBox.value = coordinator
+        workspaceBox.value = workspace
+        await coordinator.enqueue("m1")
+        await coordinator.processDue()
+        XCTAssertEqual(prompts.value, 2, "the requeued meeting runs again in the same pass")
+        XCTAssertEqual(completions.value, 1, "only the fresh run completes")
+        XCTAssertEqual(queue.state("m1")?.phase, .done)
+        XCTAssertNotNil(workspace.loadInsights())
+    }
+
+    func testRemovingOneMeetingLeavesOthersAlone() async throws {
+        let root = temporaryDirectory()
+        let saved = Box<[String: MeetingInsights]>([:])
+        let (coordinator, queue, workspace) = try makeEditableCoordinator(harness: scriptedHarness { .healthy(reply: sampleReply) }, root: root, saved: saved)
+        await coordinator.enqueue("m1")
+        await coordinator.enqueue("m2")
+        await coordinator.processDue()
+        try await coordinator.remove("m1", clearing: workspace)
+        XCTAssertNil(queue.state("m1"))
+        assertCleared(workspace)
+        XCTAssertEqual(queue.state("m2")?.phase, .done)
+        XCTAssertNotNil(InsightsWorkspace(meetingDirectory: root.appendingPathComponent("m2")).loadInsights())
+    }
+
     func testQueueSurvivesRestart() async throws {
         let root = temporaryDirectory()
         try SummaryQueueStore(root: root).set("m1", AISummaryState(phase: .running, updatedAt: Date()))

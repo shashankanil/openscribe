@@ -69,6 +69,81 @@ final class MeetingMemoryTests: XCTestCase {
         XCTAssertTrue(MeetingSearch.search("pricing", person: "Zed", memory: memory).isEmpty)
     }
 
+    func testTicketsAndStatusesSurviveTranscriptEdits() throws {
+        var memory = MeetingMemory()
+        let date = Date(timeIntervalSince1970: 0)
+        var insights = firstMeeting()
+        insights.actionItems.append(.init(id: "a2", text: "Draft the Pro tier launch email", owner: "Priya", at: 400))
+        insights.actionItems.append(.init(id: "a3", text: "Ask legal about GST invoices", owner: nil, at: 500))
+        memory.ingest(meetingID: "m1", title: "Pricing sync", date: date, invitees: invitees, insights: insights)
+        let ticket = MeetingMemory.TicketRef(platform: .linear, key: "ENG-1", url: "https://linear.app/x/ENG-1")
+        let legal = MeetingMemory.TicketRef(platform: .linear, key: "ENG-2", url: "https://linear.app/x/ENG-2")
+        memory.attachTicket(ticket, to: "m1/a1")
+        memory.setStatus(.resolved, for: "m1/a2")
+        memory.attachTicket(legal, to: "m1/a3")
+
+        // Re-summarizing alone keeps both.
+        memory.ingest(meetingID: "m1", title: "Pricing sync", date: date, invitees: invitees, insights: insights)
+        XCTAssertEqual(memory.items.first { $0.ref == "m1/a1" }?.ticket, ticket)
+        XCTAssertEqual(memory.items.first { $0.ref == "m1/a2" }?.status, .resolved)
+
+        // An edit removes the GST passage. Nothing the meeting said stays in memory, only fingerprints.
+        memory.invalidate(meetingID: "m1")
+        XCTAssertTrue(memory.items.isEmpty)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let saved = String(decoding: try encoder.encode(memory), as: UTF8.self)
+        for word in ["Razorpay", "launch email", "GST", "legal"] { XCTAssertFalse(saved.contains(word), word) }
+
+        // The regenerated items get new IDs and wording; a1's ID is reused for something unrelated.
+        var regenerated = firstMeeting()
+        regenerated.actionItems = [
+            .init(id: "a1", text: "Book the offsite venue", owner: nil, at: 10),
+            .init(id: "a7", text: "Check UPI autopay support with Razorpay", owner: "Shashank", at: 320),
+            .init(id: "a8", text: "Draft the launch email for Pro tier", owner: "Priya", at: 400),
+        ]
+        memory.ingest(meetingID: "m1", title: "Pricing sync", date: date, invitees: invitees, insights: regenerated)
+        XCTAssertNil(memory.items.first { $0.ref == "m1/a1" }?.ticket, "a reused ID doesn't inherit another item's ticket")
+        XCTAssertEqual(memory.items.first { $0.ref == "m1/a1" }?.status, .open)
+        XCTAssertEqual(memory.items.first { $0.ref == "m1/a7" }?.ticket, ticket)
+        XCTAssertEqual(memory.items.first { $0.ref == "m1/a8" }?.status, .resolved)
+        XCTAssertFalse(memory.items.contains { $0.ticket == legal }, "the removed action's ticket isn't attached elsewhere")
+        XCTAssertTrue(memory.retained.isEmpty, "unmatched fingerprints are dropped once the meeting is regenerated")
+    }
+
+    func testSimilarButDifferentActionsStayOpen() {
+        var memory = MeetingMemory()
+        var insights = firstMeeting()
+        let originals = ["Publish release 12", "Ask legal about GST invoices", "Approve the launch"]
+        let replacements = ["Publish release 13", "Ask legal about VAT invoices", "Do not approve the launch"]
+        for actions in [originals, replacements] {
+            insights.actionItems = actions.enumerated().map { .init(id: String($0.offset), text: $0.element) }
+            memory.ingest(meetingID: "m1", title: "Planning", date: Date(), invitees: [], insights: insights)
+            if actions == originals {
+                for index in originals.indices { memory.setStatus(.resolved, for: "m1/\(index)") }
+                memory.invalidate(meetingID: "m1")
+            }
+        }
+        XCTAssertEqual(memory.items.filter { $0.kind == .action }.map(\.status), [.open, .open, .open])
+    }
+
+    func testDeletingAMeetingForgetsRetainedItems() {
+        var memory = MeetingMemory()
+        memory.ingest(meetingID: "m1", title: "Pricing sync", date: Date(timeIntervalSince1970: 0), invitees: invitees, insights: firstMeeting())
+        memory.setStatus(.resolved, for: "m1/a1")
+        memory.invalidate(meetingID: "m1")
+        XCTAssertEqual(memory.retained.count, 1)
+        memory.remove(meetingID: "m1")
+        XCTAssertTrue(memory.retained.isEmpty)
+        memory.ingest(meetingID: "m1", title: "Pricing sync", date: Date(timeIntervalSince1970: 0), invitees: invitees, insights: firstMeeting())
+        XCTAssertEqual(memory.items.first { $0.ref == "m1/a1" }?.status, .open)
+    }
+
+    func testMemoryFromBeforeRetainedItemsStillLoads() throws {
+        let memory = try JSONDecoder().decode(MeetingMemory.self, from: Data(#"{"items":[],"threads":[],"decisions":[]}"#.utf8))
+        XCTAssertTrue(memory.retained.isEmpty)
+    }
+
     func testStorePersists() throws {
         let store = MeetingMemoryStore(root: temporaryDirectory())
         try store.update { $0.ingest(meetingID: "m1", title: "T", date: Date(timeIntervalSince1970: 0), invitees: [], insights: firstMeeting()) }

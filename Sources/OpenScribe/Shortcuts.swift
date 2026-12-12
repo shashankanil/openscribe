@@ -292,7 +292,14 @@ final class HotkeyCenter {
     private var combos: [(shortcut: KeyShortcut, action: ShortcutAction)] = []
     private var lone: [UInt16: ShortcutAction] = [:]
     private var heldKeys: [UInt16: ShortcutAction] = [:]
-    private var heldModifier: (keyCode: UInt16, action: ShortcutAction, interrupted: Bool)?
+    private var heldModifier: (keyCode: UInt16, action: ShortcutAction, interrupted: Bool, pressedAt: TimeInterval)?
+
+    /// How long a lone modifier may be down before another key stops counting as a combination
+    /// (Right ⌘ + C). After this the press is an established hold: other keys pass through, the
+    /// recording keeps going, and releasing the modifier finishes it. Matches the dictation hold threshold.
+    static let combinationWindow: TimeInterval = 0.35
+    /// Monotonic seconds. Replaceable so tests can step time.
+    var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     func start(bindings: [ShortcutAction: [KeyShortcut]], accessibility: Bool,
                onPress: @escaping (ShortcutAction) -> Void, onRelease: @escaping (ShortcutAction) -> Void,
@@ -410,7 +417,8 @@ final class HotkeyCenter {
         let generic = NSEvent.ModifierFlags(rawValue: UInt(flags)).intersection([.command, .control, .option, .shift, .function])
         switch type {
         case .keyDown:
-            interruptHeldModifier()
+            // Escape always cancels a held dictation key; any other key only within the combination window.
+            interruptHeldModifier(force: keyCode == UInt16(kVK_Escape))
             if heldKeys[keyCode] != nil { return true } // Auto-repeat of a held shortcut.
             guard let match = combos.first(where: { matches($0.shortcut, keyCode: keyCode, flags: generic) }) else { return false }
             if isRepeat { return true }
@@ -432,7 +440,7 @@ final class HotkeyCenter {
                 guard heldModifier == nil, let action = lone[keyCode] else { return false }
                 // Only on its own: no other modifier may already be down.
                 guard generic.subtracting(key.generic).subtracting(.function).isEmpty else { return false }
-                heldModifier = (keyCode, action, false)
+                heldModifier = (keyCode, action, false, clock())
                 dispatch { $0.onPress?(action) }
             } else if let held = heldModifier, held.keyCode == keyCode {
                 heldModifier = nil
@@ -459,8 +467,11 @@ final class HotkeyCenter {
         return flags.subtracting(.function) == shortcut.modifierFlags.subtracting(.function)
     }
 
-    private func interruptHeldModifier() {
+    /// Marks a just-pressed lone modifier as part of a combination. An established hold is left alone
+    /// unless `force` (Escape), so typing while holding the key never throws the recording away.
+    private func interruptHeldModifier(force: Bool = false) {
         guard let held = heldModifier, !held.interrupted else { return }
+        guard force || clock() - held.pressedAt < Self.combinationWindow else { return }
         heldModifier?.interrupted = true
         dispatch { $0.onInterrupt?(held.action) }
     }

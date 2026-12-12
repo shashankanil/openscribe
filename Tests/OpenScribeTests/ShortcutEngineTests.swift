@@ -144,6 +144,81 @@ final class ShortcutEngineTests: XCTestCase {
         XCTAssertEqual(events, ["press holdToTalk", "interrupt holdToTalk"], "No release after an interruption")
     }
 
+    func testEstablishedLoneModifierHoldKeepsGoingThroughOtherKeys() {
+        var now: TimeInterval = 100
+        center.clock = { now }
+        for action in [ShortcutAction.holdToTalk, .dictate] {
+            events = []
+            install([action: [.rightCommand]])
+            center.handleKey(type: .flagsChanged, keyCode: 54, flags: command | 0x10)
+            now += HotkeyCenter.combinationWindow + 0.5
+            XCTAssertFalse(center.handleKey(type: .keyDown, keyCode: 8, flags: command | 0x10), "The key still reaches the app")
+            center.handleKey(type: .keyUp, keyCode: 8, flags: command | 0x10)
+            // Another modifier joining an established hold doesn't end it either.
+            center.handleKey(type: .flagsChanged, keyCode: 56, flags: command | 0x10 | UInt64(NSEvent.ModifierFlags.shift.rawValue) | 0x02)
+            center.handleKey(type: .flagsChanged, keyCode: 56, flags: command | 0x10)
+            center.handleKey(type: .flagsChanged, keyCode: 54, flags: 0)
+            drain()
+            XCTAssertEqual(events, ["press \(action.rawValue)", "release \(action.rawValue)"], "\(action) finishes on release")
+        }
+    }
+
+    func testEstablishedGlobeHoldKeepsGoingThroughTyping() {
+        var now: TimeInterval = 0
+        center.clock = { now }
+        install([.holdToTalk: [.globe]])
+        let fn = UInt64(NSEvent.ModifierFlags.function.rawValue)
+        center.handleKey(type: .flagsChanged, keyCode: 63, flags: fn)
+        now = 1
+        XCTAssertFalse(center.handleKey(type: .keyDown, keyCode: 0, flags: fn))
+        center.handleKey(type: .keyUp, keyCode: 0, flags: fn)
+        center.handleKey(type: .flagsChanged, keyCode: 63, flags: 0)
+        drain()
+        XCTAssertEqual(events, ["press holdToTalk", "release holdToTalk"])
+    }
+
+    func testQuickComboIsStillAFalseStart() {
+        var now: TimeInterval = 0
+        center.clock = { now }
+        install([.dictate: [.rightOption]])
+        center.handleKey(type: .flagsChanged, keyCode: 61, flags: option | 0x40)
+        now = HotkeyCenter.combinationWindow - 0.05
+        center.handleKey(type: .keyDown, keyCode: 2, flags: option | 0x40)
+        now = 2 // Holding on afterwards doesn't revive it.
+        center.handleKey(type: .keyDown, keyCode: 3, flags: option | 0x40)
+        center.handleKey(type: .flagsChanged, keyCode: 61, flags: 0)
+        drain()
+        XCTAssertEqual(events, ["press dictate", "interrupt dictate"])
+    }
+
+    func testEscapeCancelsAnEstablishedHold() {
+        var now: TimeInterval = 0
+        center.clock = { now }
+        install([.holdToTalk: [.rightCommand]])
+        center.handleKey(type: .flagsChanged, keyCode: 54, flags: command | 0x10)
+        now = 3
+        center.handleKey(type: .keyDown, keyCode: UInt16(kVK_Escape), flags: command | 0x10)
+        center.handleKey(type: .flagsChanged, keyCode: 54, flags: 0)
+        drain()
+        XCTAssertEqual(events, ["press holdToTalk", "interrupt holdToTalk"], "Escape discards, so release finishes nothing")
+    }
+
+    func testOtherShortcutsStillFireDuringAnEstablishedHold() {
+        var now: TimeInterval = 0
+        center.clock = { now }
+        install([.holdToTalk: [.rightOption], .screenshotArea: [KeyShortcut(keyCode: 21, modifiers: [.option, .shift])]])
+        center.handleKey(type: .flagsChanged, keyCode: 61, flags: option | 0x40)
+        now = 1
+        let shift = UInt64(NSEvent.ModifierFlags.shift.rawValue)
+        center.handleKey(type: .flagsChanged, keyCode: 56, flags: option | 0x40 | shift | 0x02)
+        XCTAssertTrue(center.handleKey(type: .keyDown, keyCode: 21, flags: option | 0x40 | shift | 0x02))
+        center.handleKey(type: .keyUp, keyCode: 21, flags: option | 0x40 | shift | 0x02)
+        center.handleKey(type: .flagsChanged, keyCode: 56, flags: option | 0x40)
+        center.handleKey(type: .flagsChanged, keyCode: 61, flags: 0)
+        drain()
+        XCTAssertEqual(events, ["press holdToTalk", "press screenshotArea", "release screenshotArea", "release holdToTalk"])
+    }
+
     func testLoneModifierIgnoredWhileAnotherModifierIsHeld() {
         install([.holdToTalk: [.rightCommand]])
         center.handleKey(type: .flagsChanged, keyCode: 56, flags: UInt64(NSEvent.ModifierFlags.shift.rawValue) | 0x02)
@@ -196,6 +271,7 @@ final class ShortcutEngineTests: XCTestCase {
         view.onCapture = { captured = $0 }
         // NSEvent.mouseEvent can't set buttonNumber, so build the event from a CGEvent.
         let cg = try XCTUnwrap(CGEvent(mouseEventSource: nil, mouseType: .otherMouseDown, mouseCursorPosition: .zero, mouseButton: .init(rawValue: 3)!))
+        cg.flags = [] // A synthetic mouse event inherits any modifiers held on the Mac running the test.
         let side = try XCTUnwrap(NSEvent(cgEvent: cg))
         XCTAssertTrue(view.handle(side))
         XCTAssertEqual(captured, .mouse4)

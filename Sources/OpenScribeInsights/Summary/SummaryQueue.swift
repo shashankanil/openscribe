@@ -145,6 +145,7 @@ public actor SummaryCoordinator {
     private var rerun = false
     private var rerunIncludesWaiting = false
     private var current: (any HarnessSession)?
+    private var currentID: String?
     public private(set) var availability: HarnessAvailability?
     /// Models, effort and other choices the agent reported at the last probe, for the Settings pickers.
     public private(set) var agentOptions: [AgentConfigOption] = []
@@ -183,7 +184,26 @@ public actor SummaryCoordinator {
         set(meetingID, AISummaryState(phase: .queued, updatedAt: now()))
     }
 
-    public func remove(_ meetingID: String) { set(meetingID, nil) }
+    /// Drops the meeting from the queue and stops its run. `clearing` also deletes the files a run writes
+    /// (transcript, context, redactions, insights). That happens here on the actor, before any await, so a
+    /// run already under way can't write them back: every write it makes first checks it is still running.
+    /// Other files in the workspace (voices, speaker names) are kept.
+    public func remove(_ meetingID: String, clearing workspace: InsightsWorkspace? = nil) async throws {
+        set(meetingID, nil)
+        var failure: Error?
+        if let workspace {
+            for url in Self.generatedFiles(in: workspace) where FileManager.default.fileExists(atPath: url.path) {
+                do { try FileManager.default.removeItem(at: url) } catch { failure = failure ?? error }
+            }
+        }
+        if currentID == meetingID, let current { await current.cancel() }
+        if let failure { throw failure }
+    }
+
+    /// The files a run writes from the transcript. Voices and speaker names are not among them.
+    public nonisolated static func generatedFiles(in workspace: InsightsWorkspace) -> [URL] {
+        [workspace.transcriptJSON, workspace.transcriptMarkdown, workspace.contextJSON, workspace.redactionMap, workspace.insightsJSON]
+    }
 
     /// The Retry button and "Check again": try waiting meetings now, whatever their backoff says.
     public func retryNow() async {
@@ -250,24 +270,31 @@ public actor SummaryCoordinator {
     /// The availability problem that stopped this meeting, or nil when it finished (done, or failed for
     /// a reason unrelated to availability).
     private func run(_ id: String) async -> HarnessAvailability? {
-        let previous = queue.state(id)
-        set(id, AISummaryState(phase: .running, attempts: previous?.attempts ?? 0, updatedAt: now()))
+        guard let previous = queue.state(id) else { return nil }
+        currentID = id
+        defer { currentID = nil }
+        set(id, AISummaryState(phase: .running, attempts: previous.attempts, updatedAt: now()))
         let job: SummaryJobInput
         do {
-            guard let prepared = try await input(id) else { set(id, nil); return nil }
+            let input = try await input(id)
+            guard queue.state(id)?.phase == .running else { return nil }
+            guard let prepared = input else { set(id, nil); return nil }
             job = prepared
             try job.workspace.prepare(transcript: job.transcript, context: job.context, redactions: job.redactions)
         } catch {
-            set(id, AISummaryState(phase: .failed, attempts: previous?.attempts ?? 0, lastError: error.localizedDescription, updatedAt: now()))
+            guard queue.state(id)?.phase == .running else { return nil }
+            set(id, AISummaryState(phase: .failed, attempts: previous.attempts, lastError: error.localizedDescription, updatedAt: now()))
             return nil
         }
         do {
             let session = try await harness.startSession(HarnessSessionConfig(workspace: job.workspace.directory, mcpServers: job.mcpServers,
                                                                               policy: job.workspace.policy, preferences: job.preferences))
+            guard queue.state(id)?.phase == .running else { await session.close(); return nil }
             current = session
             defer { current = nil }
             let blocks = InsightsPrompt.blocks(workspace: job.workspace, context: job.context, evidenceToolsAvailable: !job.mcpServers.isEmpty)
             var reply = try await session.complete(blocks)
+            guard queue.state(id)?.phase == .running else { await session.close(); return nil }
             var insights: MeetingInsights
             do {
                 insights = try MeetingInsights.parse(reply.text, transcript: job.transcript)
@@ -276,6 +303,7 @@ public actor SummaryCoordinator {
                 insights = try MeetingInsights.parse(reply.text, transcript: job.transcript)
             }
             await session.close()
+            guard queue.state(id)?.phase == .running else { return nil }
             // Record which model wrote it, e.g. "Claude Code · Haiku 5.5".
             let model = AgentConfigOption.model(in: session.configOptions).flatMap { option in
                 option.choices.first { $0.value == option.currentValue }.map { $0.value == "default" ? ($0.description ?? $0.name) : $0.name }
@@ -283,13 +311,16 @@ public actor SummaryCoordinator {
             insights = Self.finalize(insights, job: job, harness: [harness.displayName, model].compactMap { $0 }.joined(separator: " · "), now: now())
             try job.workspace.save(insights)
             try await completion(id, insights)
+            guard queue.state(id)?.phase == .running else { return nil }
             set(id, AISummaryState(phase: .done, updatedAt: now()))
             availability = .ready
             return nil
         } catch let error as InsightsParseError {
-            set(id, AISummaryState(phase: .failed, attempts: (previous?.attempts ?? 0) + 1, lastError: error.localizedDescription, updatedAt: now()))
+            guard queue.state(id)?.phase == .running else { return nil }
+            set(id, AISummaryState(phase: .failed, attempts: previous.attempts + 1, lastError: error.localizedDescription, updatedAt: now()))
             return nil
         } catch {
+            guard queue.state(id)?.phase == .running else { return nil }
             // Detect the case again after a failure partway through: a dropped connection can really be
             // an expired sign-in or an uninstalled agent.
             var found = await harness.classify(error)
@@ -304,7 +335,8 @@ public actor SummaryCoordinator {
     }
 
     private func markUnavailable(_ id: String, _ found: HarnessAvailability, lastError: String? = nil) {
-        let attempts = (queue.state(id)?.attempts ?? 0) + (found.retriesAutomatically ? 1 : 0)
+        guard let state = queue.state(id) else { return }
+        let attempts = state.attempts + (found.retriesAutomatically ? 1 : 0)
         let delay = found.retriesAutomatically ? retry.delay(afterFailures: attempts) : nil
         set(id, AISummaryState(phase: .waiting, availability: found, attempts: attempts, nextAttempt: delay.map { now().addingTimeInterval($0) },
                                lastError: lastError, updatedAt: now()))

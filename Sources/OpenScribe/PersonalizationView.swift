@@ -22,6 +22,7 @@ private enum PersonalizationSection: String, CaseIterable {
 
 struct PersonalizationView: View {
     @ObservedObject var controller: AppController
+    @Environment(\.settingsTarget) private var target
     @State private var section: PersonalizationSection = .dictionary
     @State private var editor: PersonalizationDraft?
     @State private var deleteAction: (() -> Void)?
@@ -37,13 +38,15 @@ struct PersonalizationView: View {
                     FlowSettingsGroup(title: "Vocabulary") {
                         FlowSettingsRow(title: "Names & terminology", detail: controller.settings.customVocabulary.isEmpty
                             ? "Add words you want OpenScribe to recognize."
-                            : controller.settings.customVocabulary.joined(separator: ", "), symbol: "textformat.abc") {
+                            : controller.settings.customVocabulary.prefix(6).joined(separator: ", ") + (controller.settings.customVocabulary.count > 6 ? "…" : ""), symbol: "textformat.abc") {
                             Button(controller.settings.customVocabulary.isEmpty ? "Add words…" : "Edit…") {
                                 editor = .init(kind: .vocabulary, replacement: controller.settings.customVocabulary.joined(separator: ", "))
                             }.buttonStyle(.flowSecondary)
                         }
                     }
-                    smartCorrections
+                    .id(SettingsTopic.dictionary)
+                    SettingsDetails(topic: .corrections, symbol: "text.magnifyingglass",
+                                    summary: "Word hints, spoken corrections and learning") { smartCorrections }
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     FlowSectionHeader(title: section == .dictionary ? "Corrections" : section.rawValue) {
@@ -51,13 +54,22 @@ struct PersonalizationView: View {
                             Label(section.addTitle, systemImage: "plus")
                         }.buttonStyle(.flow(.secondary, size: .small))
                     }
-                    entries
+                    if section == .dictionary { entries }
+                    else { entries.id(section == .snippets ? SettingsTopic.snippets : SettingsTopic.styles) }
                     FlowFootnote(section == .dictionary ? "Corrections work even when writing cleanup is off. Vocabulary also guides the speech model and AI cleanup."
                                  : section == .snippets ? "A trigger must be the entire dictation. Snippets insert their exact text and skip cleanup."
                                  : "App styles apply when writing cleanup is on, using the app where recording starts.")
                 }
             }
             .flowPageBody()
+        }
+        .onChange(of: target, initial: true) { _, new in
+            switch new {
+            case .dictionary, .corrections: section = .dictionary
+            case .snippets: section = .snippets
+            case .styles: section = .apps
+            default: break
+            }
         }
         .sheet(item: $editor) { draft in
             PersonalizationEditor(controller: controller, initial: draft) { editor = nil }
@@ -71,7 +83,7 @@ struct PersonalizationView: View {
     private var smartCorrections: some View {
         let settings = controller.settings
         let support = SpeechHints.support(for: settings)
-        return FlowSettingsGroup(title: "Smart corrections") {
+        return FlowSettingsGroup {
             FlowSettingsRow(title: "Send words to the speech model", detail: {
                 switch support {
                 case let .native(detail): return detail

@@ -52,18 +52,25 @@ enum MeetingEcho {
         let runs = Dictionary(segments.map { ($0.id, wordRuns(keys(for: $0.rawText ?? $0.text))) }, uniquingKeysWith: { first, _ in first })
         let system = segments.filter { $0.track == "system" && !$0.text.isEmpty }
         let microphone = segments.filter { $0.track == "microphone" }
+        // The person rewrote or removed these sections of the other side. Their words no longer serve
+        // as a reference, so recomputing nearby microphone sections could bring back echo of text the
+        // person deliberately removed. Near them, cleaning may only remove more, never restore.
+        let editedSystem = segments.filter { $0.track == "system" && $0.edited == true }
         func near(_ segment: MeetingSegment, _ list: [MeetingSegment], within margin: TimeInterval) -> [MeetingSegment] {
             list.filter { $0.start < segment.start + segment.duration + margin && $0.start + $0.duration > segment.start - margin }
         }
         let reach = evidenceWindow + slack + (changed?.duration ?? 0)
         return segments.map { segment in
-            guard segment.track == "microphone" else { return segment }
+            guard segment.track == "microphone", segment.edited != true else { return segment }
             if let changed, segment.id != changed.id,
                segment.start > changed.start + changed.duration + reach || segment.start + segment.duration < changed.start - reach {
                 return segment
             }
+            let frozen = !near(segment, editedSystem, within: evidenceWindow).isEmpty
             var cleaned = segment
-            let original = segment.rawText ?? segment.text
+            // Use only the visible text near a manual edit. Even a shorter result computed from
+            // rawText could reintroduce words from a removed turn.
+            let original = frozen ? segment.text : segment.rawText ?? segment.text
             let reference = near(segment, system, within: evidenceWindow).reduce(into: Set<[String]>()) { $0.formUnion(runs[$1.id] ?? []) }
             let heard = near(segment, microphone, within: evidenceWindow).reduce(into: Set<[String]>()) { $0.formUnion(runs[$1.id] ?? []) }
             let nearby = near(segment, system, within: slack).sorted { $0.start < $1.start }
@@ -91,7 +98,7 @@ enum MeetingEcho {
             }
             let result = removeEcho(from: original, reference: nearby.map(\.text).joined(separator: " "))
             cleaned.text = result
-            cleaned.rawText = result == original ? nil : original
+            cleaned.rawText = frozen || result == original ? nil : original
             return cleaned
         }
     }

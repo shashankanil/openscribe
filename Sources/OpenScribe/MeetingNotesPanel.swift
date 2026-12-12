@@ -6,6 +6,27 @@ import SwiftUI
 final class MeetingNotesPanel: NSPanel {
     let meetingID: UUID
     var onClose: (() -> Void)?
+    private var compactFrame: NSRect?
+
+    static func expandedFrame(in visible: NSRect) -> NSRect {
+        let width = min(visible.width, max(400, (visible.width / 2).rounded()))
+        return NSRect(x: visible.maxX - width, y: visible.minY, width: width, height: visible.height)
+    }
+
+    private func toggleSize() {
+        guard let visible = (screen ?? NSScreen.main)?.visibleFrame else { return }
+        if var frame = compactFrame {
+            compactFrame = nil
+            frame.size.width = min(frame.width, visible.width)
+            frame.size.height = min(frame.height, visible.height)
+            frame.origin.x = min(max(frame.minX, visible.minX), visible.maxX - frame.width)
+            frame.origin.y = min(max(frame.minY, visible.minY), visible.maxY - frame.height)
+            setFrame(frame, display: true, animate: true)
+        } else {
+            compactFrame = frame
+            setFrame(Self.expandedFrame(in: visible), display: true, animate: true)
+        }
+    }
 
     @MainActor
     init(controller: AppController, meetingID: UUID) {
@@ -22,20 +43,36 @@ final class MeetingNotesPanel: NSPanel {
         isReleasedWhenClosed = false
         isMovableByWindowBackground = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        minSize = NSSize(width: 300, height: 260)
+        minSize = NSSize(width: 320, height: 340)
         standardWindowButton(.miniaturizeButton)?.isHidden = true
         standardWindowButton(.zoomButton)?.isHidden = true
         backgroundColor = NSColor(FlowTheme.background)
-        contentView = NSHostingView(rootView: MeetingNotesView(controller: controller, meetings: controller.meetings, meetingID: meetingID) { [weak self] in
-            self?.close()
-        })
+        let host = NSHostingView(rootView: MeetingNotesView(
+            controller: controller, meetings: controller.meetings, meetingID: meetingID,
+            resize: { [weak self] in self?.toggleSize() }, dismiss: { [weak self] in self?.close() }
+        ))
+        host.sizingOptions = []
+        contentView = host
     }
 
     override var canBecomeKey: Bool { true }
 
     override func cancelOperation(_ sender: Any?) { close() }
 
+    // A global shortcut can stop recording while the transcript sheet has unsaved text.
+    func closeAfterEditing() {
+        guard attachedSheet != nil else { close(); return }
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSWindow.didEndSheetNotification, object: self)
+        center.addObserver(self, selector: #selector(finishClosing), name: NSWindow.didEndSheetNotification, object: self)
+    }
+
+    @objc private func finishClosing(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in self?.closeAfterEditing() }
+    }
+
     override func close() {
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didEndSheetNotification, object: self)
         super.close()
         onClose?()
         onClose = nil
@@ -46,21 +83,10 @@ struct MeetingNotesView: View {
     @ObservedObject var controller: AppController
     @ObservedObject var meetings: MeetingController
     let meetingID: UUID
+    let resize: () -> Void
     let dismiss: () -> Void
-    @State private var notes: String
-    @State private var saveTask: Task<Void, Never>?
-    @State private var tab: Tab = .notes
-
-    enum Tab: Hashable { case notes, transcript }
-    @FocusState private var editorFocused: Bool
-
-    init(controller: AppController, meetings: MeetingController, meetingID: UUID, dismiss: @escaping () -> Void) {
-        self.controller = controller
-        self.meetings = meetings
-        self.meetingID = meetingID
-        self.dismiss = dismiss
-        _notes = State(initialValue: meetings.store.record(meetingID)?.userNotes ?? "")
-    }
+    @State private var expanded = false
+    @State private var showingTranscript = false
 
     private var record: MeetingRecord? { meetings.store.record(meetingID) }
     private var screenshots: [NoteCapture] { controller.store.meetingScreenshots(meetingID) }
@@ -68,23 +94,21 @@ struct MeetingNotesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
-            FlowTabs(items: [(Tab.notes, "My notes"), (.transcript, "Transcript")], selection: $tab)
-            switch tab {
-            case .notes:
-                ZStack(alignment: .topLeading) {
-                    TextEditor(text: $notes).font(.system(size: 14)).lineSpacing(5)
-                        .scrollContentBackground(.hidden).padding(.horizontal, -5)
-                        .focused($editorFocused)
-                        .accessibilityLabel("Meeting notes")
-                    if notes.isEmpty {
-                        Text("Jot down what matters. Your notes guide the summary.")
-                            .font(.system(size: 14)).foregroundStyle(FlowTheme.inkFaint).padding(.top, 1).allowsHitTesting(false)
+            Divider()
+            if let record {
+                if showingTranscript {
+                    TranscriptReader(meetings: meetings, record: record)
+                } else {
+                    GeometryReader { area in
+                        ScrollView {
+                            MeetingEditor(title: "My notes", prompt: "Write down what matters. Your notes guide the summary.",
+                                          text: Binding(get: { self.record?.userNotes ?? "" },
+                                                        set: { meetings.store.edit(meetingID, \.userNotes, text: $0) }),
+                                          minimumHeight: max(90, area.size.height - 40), autofocus: true)
+                        }
                     }
+                    if !screenshots.isEmpty { screenshotStrip }
                 }
-                .frame(maxHeight: .infinity, alignment: .topLeading)
-                if !screenshots.isEmpty { screenshotStrip }
-            case .transcript:
-                transcript
             }
             footer
         }
@@ -92,13 +116,7 @@ struct MeetingNotesView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(FlowTheme.background)
         .foregroundStyle(FlowTheme.ink)
-        .onAppear { editorFocused = true }
         .onDisappear { save() }
-        .onChange(of: notes) { _, _ in scheduleSave() }
-        // Edits made in the main window flow in here, unless an edit here is still pending.
-        .onChange(of: record?.userNotes) { _, stored in
-            if saveTask == nil, let stored, stored != notes { notes = stored }
-        }
     }
 
     private var header: some View {
@@ -111,6 +129,11 @@ struct MeetingNotesView: View {
                     .font(.system(size: 12)).monospacedDigit().foregroundStyle(FlowTheme.inkFaint)
             }
             Spacer(minLength: 0)
+            FlowIconButton(symbol: expanded ? "arrow.down.right.and.arrow.up.left" : "rectangle.righthalf.inset.filled",
+                           help: expanded ? "Restore floating size" : "Fill the right half of this display") {
+                resize()
+                expanded.toggle()
+            }
             Button {
                 save()
                 controller.openMeeting(meetingID)
@@ -120,51 +143,6 @@ struct MeetingNotesView: View {
             }
             .buttonStyle(.plain).foregroundStyle(FlowTheme.inkMuted)
             .help("Open the full meeting")
-        }
-    }
-
-    /// Finished passages plus whatever is streaming right now, following along at the bottom.
-    private var transcript: some View {
-        let passages = record.map { MeetingTranscript.passages($0.segments) } ?? []
-        let live = meetings.streamingPartials.keys.sorted { $0.path < $1.path }
-            .compactMap { meetings.streamingPartials[$0] }.filter { !$0.isEmpty }
-        return ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    if passages.isEmpty && live.isEmpty {
-                        Text(record?.liveTranscription == true ? "Listening… text appears here as you talk."
-                                                               : "Live transcription is off. The transcript is created when you stop.")
-                            .font(.system(size: 13)).foregroundStyle(FlowTheme.inkFaint)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
-                    }
-                    ForEach(passages) { passage in
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text(passage.track == "microphone" ? record?.microphoneLabel ?? "Microphone" : record?.systemLabel ?? "System audio")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(passage.track == "microphone" ? FlowTheme.accent : FlowTheme.success)
-                                Text(MeetingSegment.timestamp(passage.start)).font(.system(size: 11)).monospacedDigit()
-                                    .foregroundStyle(FlowTheme.inkFaint)
-                            }
-                            Text(passage.text).font(.system(size: 13.5)).lineSpacing(3).textSelection(.enabled)
-                        }
-                    }
-                    if !live.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            FlowBadge(text: "Live", color: FlowTheme.recording, pulsing: true)
-                            ForEach(Array(live.enumerated()), id: \.offset) { _, text in
-                                Text(text).font(.system(size: 13.5)).lineSpacing(3).foregroundStyle(FlowTheme.inkMuted)
-                            }
-                        }
-                    }
-                    Color.clear.frame(height: 1).id("end")
-                }
-            }
-            .frame(maxHeight: .infinity)
-            .onAppear { proxy.scrollTo("end", anchor: .bottom) }
-            .onChange(of: passages.count + live.joined().count) { _, _ in
-                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) }
-            }
         }
     }
 
@@ -191,7 +169,9 @@ struct MeetingNotesView: View {
             .buttonStyle(.flow(.ghost, size: .small))
             .disabled(controller.screenshotInProgress)
             .help(screenshotHint)
-            Spacer()
+            Spacer(minLength: 0)
+            Button(showingTranscript ? "My notes" : "Transcript") { showingTranscript.toggle() }
+                .buttonStyle(.flow(.secondary, size: .small))
             Button("Done") { save(); dismiss() }
                 .buttonStyle(.flowPrimary)
                 .keyboardShortcut(.cancelAction)
@@ -204,19 +184,5 @@ struct MeetingNotesView: View {
         return "Add a screenshot to this meeting\(shortcut)"
     }
 
-    private func scheduleSave() {
-        saveTask?.cancel()
-        saveTask = Task { @MainActor in
-            do { try await Task.sleep(nanoseconds: 400_000_000) } catch { return }
-            save()
-        }
-    }
-
-    private func save() {
-        saveTask?.cancel()
-        saveTask = nil
-        guard var current = meetings.store.record(meetingID), (current.userNotes ?? "") != notes else { return }
-        current.userNotes = notes
-        do { try meetings.store.save(current) } catch { meetings.error = error.localizedDescription }
-    }
+    private func save() { meetings.store.flush(meetingID) }
 }

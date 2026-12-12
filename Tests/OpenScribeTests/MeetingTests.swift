@@ -232,24 +232,190 @@ final class MeetingTests: XCTestCase {
         XCTAssertTrue(result.markdown.contains("Ship Friday [00:00]"))
         XCTAssertEqual(MeetingStore(root: root).record(record.id)?.status, .ready)
     }
+
+    // MARK: Edits during and after capture
+
+    private func mockedSettings() -> AppSettings {
+        var settings = AppSettings()
+        settings.speechProvider = .openAI
+        settings.speechBaseURL = "https://meeting.test/v1"
+        settings.languageModelProvider = .openAI
+        settings.languageModelBaseURL = "https://meeting.test/v1"
+        return settings
+    }
+
+    private func useMockNetwork() {
+        MeetingURLProtocol.reset()
+        URLProtocol.registerClass(MeetingURLProtocol.self)
+        addTeardownBlock { URLProtocol.unregisterClass(MeetingURLProtocol.self); MeetingURLProtocol.reset() }
+    }
+
+    func testEditsDuringProcessingSurviveAndRemovedTextNeverReturns() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MeetingStore(root: root)
+        let record = MeetingRecord(title: "Planning", settings: mockedSettings())
+        try store.save(record)
+        _ = try addAudio(store: store, record: record)
+        useMockNetwork()
+        let controller = MeetingController(store: store, speechKey: { "test" }, languageKey: { "test" })
+        var edits = 0
+        controller.onTranscriptEdited = { _ in edits += 1 }
+        MeetingURLProtocol.onRequest = { path, _ in
+            // While the second section uploads: the person keeps typing and clears the first section.
+            guard path.contains("transcriptions"), MeetingURLProtocol.uploads == 2,
+                  let first = store.record(record.id)?.segments.first else { return }
+            store.edit(record.id, \.userNotes, text: "Last keystroke")
+            store.edit(record.id, \.editedSummary, text: "My summary")
+            try? controller.reviseTranscript(record.id, originals: [first], replacements: [first.id: ""])
+        }
+        controller.process(record.id, summarizeResult: false)
+        await controller.waitUntilIdle()
+        var saved = try XCTUnwrap(MeetingStore(root: root).record(record.id), "on disk, not just in memory")
+        XCTAssertEqual(saved.status, .ready)
+        XCTAssertEqual(saved.userNotes, "Last keystroke")
+        XCTAssertEqual(saved.editedSummary, "My summary")
+        XCTAssertEqual(saved.segments.map(\.text), ["", "Confirmed."])
+        XCTAssertEqual(saved.segments.first?.edited, true)
+        XCTAssertEqual(edits, 1)
+
+        // Retrying never transcribes a removed section again.
+        MeetingURLProtocol.onRequest = nil
+        controller.process(record.id, summarizeResult: false)
+        await controller.waitUntilIdle()
+        XCTAssertEqual(MeetingURLProtocol.uploads, 2)
+        XCTAssertEqual(store.record(record.id)?.segments.map(\.text), ["", "Confirmed."])
+
+        // With every section removed, processing finishes without inventing a "no audio" failure.
+        let second = try XCTUnwrap(store.record(record.id)?.segments.last)
+        try controller.reviseTranscript(record.id, originals: [second], replacements: [second.id: "  "])
+        controller.process(record.id)
+        await controller.waitUntilIdle()
+        saved = try XCTUnwrap(MeetingStore(root: root).record(record.id))
+        XCTAssertEqual(saved.status, .ready)
+        XCTAssertTrue(saved.clearedTranscript)
+        XCTAssertEqual(MeetingURLProtocol.uploads, 2)
+        XCTAssertEqual(MeetingURLProtocol.chatBodies.count, 0, "Nothing left to summarize")
+        XCTAssertEqual(saved.userNotes, "Last keystroke")
+    }
+
+    func testSummaryRestartsOnEditAndUsesTheLatestNotes() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MeetingStore(root: root)
+        var record = MeetingRecord(title: "Planning", settings: mockedSettings())
+        record.segments = [
+            MeetingSegment(id: "p/microphone/chunk-00000.wav", track: "microphone", start: 0, duration: 15, text: "The secret plan is to rename the product."),
+            MeetingSegment(id: "p/system/chunk-00000.wav", track: "system", start: 15, duration: 15, text: "We agreed the budget review moves to Thursday.")
+        ]
+        try store.save(record)
+        store.edit(record.id, \.userNotes, text: "Early note")
+        useMockNetwork()
+        MeetingURLProtocol.summary = MeetingSummary(overview: [.init(text: "Budget review moved to Thursday.", sources: ["p/system/chunk-00000.wav"])],
+                                                    decisions: [], actions: [])
+        let controller = MeetingController(store: store, speechKey: { "test" }, languageKey: { "test" })
+        MeetingURLProtocol.onRequest = { path, _ in
+            guard !path.contains("transcriptions"), MeetingURLProtocol.chatBodies.count == 1,
+                  let secret = store.record(record.id)?.segments.first else { return }
+            try? controller.reviseTranscript(record.id, originals: [secret], replacements: [secret.id: ""])
+            store.edit(record.id, \.userNotes, text: "Budget timing matters most")
+        }
+        controller.process(record.id, summarizeOnly: true)
+        await controller.waitUntilIdle()
+
+        let bodies = MeetingURLProtocol.chatBodies
+        XCTAssertEqual(bodies.count, 2, "The edit restarts the summary on the edited transcript")
+        XCTAssertTrue(bodies[0].contains("Early note"))
+        XCTAssertFalse(bodies[1].contains("secret plan"), "Removed text never reaches the summary")
+        XCTAssertTrue(bodies[1].contains("ATTENDEE NOTES"))
+        XCTAssertTrue(bodies[1].contains("Budget timing matters most"), "Notes typed during processing steer the summary")
+        let saved = try XCTUnwrap(MeetingStore(root: root).record(record.id))
+        XCTAssertEqual(saved.status, .ready)
+        XCTAssertEqual(saved.summary?.overview.map(\.text), ["Budget review moved to Thursday."])
+        XCTAssertEqual(saved.userNotes, "Budget timing matters most")
+        XCTAssertFalse(saved.markdown.contains("secret plan"))
+    }
+
+    func testEditWinsOverEchoCleanupButNotOverAnotherEdit() throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MeetingStore(root: root)
+        var record = MeetingRecord(title: "Live", settings: AppSettings())
+        let shown = MeetingSegment(id: "m/microphone/chunk-00000.wav", track: "microphone", start: 0, duration: 15, text: "what they said and my reply")
+        record.segments = [shown]
+        record.segments[0].text = "and my reply"
+        record.segments[0].rawText = shown.text
+        try store.save(record)
+        let controller = MeetingController(store: store)
+        // Echo cleanup rewrote the section while the editor was open: the person's text still wins.
+        try controller.reviseTranscript(record.id, originals: [shown], replacements: [shown.id: "My reply"])
+        XCTAssertEqual(store.record(record.id)?.segments.first?.text, "My reply")
+        XCTAssertNil(store.record(record.id)?.segments.first?.rawText)
+        // A second editor opened on the old text must not silently overwrite the first edit.
+        XCTAssertThrowsError(try controller.reviseTranscript(record.id, originals: [shown], replacements: [shown.id: "Other"]))
+        XCTAssertEqual(store.record(record.id)?.segments.first?.text, "My reply")
+    }
+
+    func testEchoCleanupNeverRestoresTextRemovedFromTheOtherSide() {
+        let update = "So the quarterly numbers look good overall, revenue is up eight percent, and we should ship the release on Friday if QA signs off. Marketing has the launch post ready and support has updated the help center articles for the new billing page. The mobile team still needs two days for the offline mode, so that part goes out the following week with its own announcement."
+        let system = MeetingSegment(id: "system/0", track: "system", start: 0, duration: 15, text: update)
+        let mic = MeetingSegment(id: "microphone/1", track: "microphone", start: 1, duration: 15, text: update.lowercased() + " Sounds great, I'll prepare the notes tonight.")
+        var segments = MeetingEcho.clean([system, mic])
+        XCTAssertEqual(segments[1].text, "Sounds great, I'll prepare the notes tonight.")
+        // The person removes the other side's section; then another section arrives nearby.
+        segments[0].text = ""
+        segments[0].edited = true
+        let later = MeetingSegment(id: "microphone/2", track: "microphone", start: 17, duration: 5, text: "Okay.")
+        segments.append(later)
+        let recleaned = MeetingEcho.clean(segments, around: later)
+        XCTAssertEqual(recleaned[1].text, "Sounds great, I'll prepare the notes tonight.")
+        XCTAssertFalse(recleaned.map(\.text).joined().lowercased().contains("quarterly numbers"))
+        XCTAssertEqual(recleaned[2].text, "Okay.")
+    }
 }
 
 private final class MeetingURLProtocol: URLProtocol {
     static var summary = MeetingSummary(overview: [], decisions: [], actions: [])
     static var uploads = 0
     static var failuresRemaining = 0
+    /// Request bodies sent to the language model, in order.
+    static var chatBodies: [String] = []
+    /// Runs on the main actor before the response is sent: simulates the person acting mid-request.
+    static var onRequest: (@MainActor (String, String) -> Void)?
+    static func reset() { summary = MeetingSummary(overview: [], decisions: [], actions: []); uploads = 0; failuresRemaining = 0; chatBodies = []; onRequest = nil }
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "meeting.test" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    private func bodyText() -> String {
+        if let data = request.httpBody { return String(decoding: data, as: UTF8.self) }
+        guard let stream = request.httpBodyStream else { return "" }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 16_384)
+        while stream.hasBytesAvailable {
+            let read = stream.read(&buffer, maxLength: buffer.count)
+            guard read > 0 else { break }
+            data.append(buffer, count: read)
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
     override func startLoading() {
         let body: Data
         var status = 200
-        if request.url?.path.contains("transcriptions") == true {
+        let path = request.url?.path ?? ""
+        if path.contains("transcriptions") {
             Self.uploads += 1
             if Self.failuresRemaining > 0 { Self.failuresRemaining -= 1; status = 503 }
             body = Data("{\"text\":\"Confirmed.\"}".utf8)
         } else {
+            Self.chatBodies.append(bodyText())
             let content = String(data: try! JSONEncoder().encode(Self.summary), encoding: .utf8)!
             body = try! JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": content]]]])
+        }
+        if let hook = Self.onRequest {
+            let text = Self.chatBodies.last ?? ""
+            if Thread.isMainThread { MainActor.assumeIsolated { hook(path, text) } }
+            else { DispatchQueue.main.sync { MainActor.assumeIsolated { hook(path, text) } } }
         }
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)

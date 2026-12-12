@@ -37,6 +37,7 @@ struct PermissionsView: View {
                         }
                     }
                 }
+                .id(SettingsTopic.access)
                 if !permissions.accessibilityTrusted {
                     FlowSettingsGroup(footer: "Enable OpenScribe in System Settings → Privacy & Security → Accessibility. Return here to check the status.") {
                         FlowSettingsRow(title: "Paste into other apps", detail: "Turn off to use Notes with the app’s recording controls.", symbol: "doc.on.clipboard") {
@@ -74,6 +75,7 @@ struct PermissionsView: View {
                         }
                     }
                 }
+                .id(SettingsTopic.calendar)
                 HStack {
                     Button { refresh() } label: { Label("Refresh permissions", systemImage: "arrow.clockwise") }.buttonStyle(.flowSecondary)
                     Spacer()

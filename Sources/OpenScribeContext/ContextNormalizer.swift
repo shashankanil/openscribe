@@ -106,6 +106,9 @@ enum ContextNormalizer {
 
     /// Mirrors `MeetingRecord.markdown`'s summary sections.
     static func summaryMarkdown(_ meeting: StoredMeeting) -> String? {
+        if let text = meeting.editedSummary ?? meeting.agentSummary {
+            return text.isEmpty ? nil : "## Summary\n\n\(text)"
+        }
         guard let summary = meeting.summary else { return nil }
         let stamps = Dictionary(meeting.segments.map { ($0.id, timestamp($0.start)) }, uniquingKeysWith: { first, _ in first })
         var sections: [String] = []

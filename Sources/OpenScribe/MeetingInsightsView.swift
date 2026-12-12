@@ -182,7 +182,7 @@ struct AISummaryStatusBanner: View {
     }
 }
 
-// MARK: - Summary tab
+// MARK: - Meeting insights
 
 struct InsightsSummaryView: View {
     let record: MeetingRecord
@@ -191,34 +191,24 @@ struct InsightsSummaryView: View {
     @ObservedObject var playback: MeetingPlayback
     var openActions: () -> Void
 
-    @State private var selectedTopic: String?
     @State private var expandedEmail: Int? = 0
-
-    private var duration: Double {
-        max(record.duration, insights.topics.map(\.end).max() ?? 0, record.segments.map { $0.start + $0.duration }.max() ?? 0)
-    }
+    var narrow: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             overviewCard
             numbers
-            timelineSection
-            HStack(alignment: .top, spacing: 16) {
+            let layout = narrow ? AnyLayout(VStackLayout(spacing: 16)) : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+            layout {
                 talkTime.frame(maxWidth: .infinity)
                 tone.frame(maxWidth: .infinity)
             }
             if !insights.followUpEmails.isEmpty { drafts }
             footer
         }
-        .onAppear { if selectedTopic == nil { selectedTopic = currentTopic?.id ?? insights.topics.first?.id } }
     }
 
     private func play(_ seconds: Double) { Task { await playback.play(meetingID: record.id, from: seconds) } }
-
-    private var currentTopic: MeetingInsights.Topic? {
-        guard playback.meetingID == record.id else { return nil }
-        return insights.topics.first { playback.position >= $0.start && playback.position < $0.end }
-    }
 
     // MARK: Overview
 
@@ -268,29 +258,6 @@ struct InsightsSummaryView: View {
         }
     }
 
-    // MARK: Timeline
-
-    private var timelineSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionHeading(title: "Timeline", detail: "\(insights.topics.count) \(insights.topics.count == 1 ? "topic" : "topics") · \(Int((duration / 60).rounded())) min") {
-                Text("Scroll sideways · click a topic to read it").font(.system(size: 11)).foregroundStyle(FlowTheme.inkFaint)
-            }
-            VStack(alignment: .leading, spacing: 0) {
-                TopicTimeline(insights: insights, duration: duration, selected: $selectedTopic,
-                              playhead: playback.meetingID == record.id ? playback.position : nil, onPlay: play)
-                    .padding(.vertical, 14)
-                if let topic = insights.topics.first(where: { $0.id == selectedTopic }) {
-                    Rectangle().fill(FlowTheme.line).frame(height: 1)
-                    TopicDetail(topic: topic, insights: insights, onPlay: play).padding(16)
-                        .background(FlowTheme.accentSoft.opacity(0.5))
-                }
-            }
-            .background(FlowTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(FlowTheme.line, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-    }
-
     // MARK: Talk time and tone
 
     private var talkTime: some View {
@@ -325,7 +292,8 @@ struct InsightsSummaryView: View {
     }
 
     private var tone: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let duration = insights.timelineDuration(for: record)
+        return VStack(alignment: .leading, spacing: 10) {
             SectionHeading(title: "Tone") { Text("Mood & moments").font(.system(size: 11)).foregroundStyle(FlowTheme.inkFaint) }
             VStack(alignment: .leading, spacing: 12) {
                 Text(toneSummary).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
@@ -416,7 +384,7 @@ struct InsightsSummaryView: View {
             Text("AI-generated. Check the linked audio before relying on a decision or action.")
                 .font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkFaint)
             Spacer()
-            Button("Summarize again") { intelligence.enqueue(record.id) }.buttonStyle(.flow(.ghost, size: .small))
+            Button("Summarize again") { intelligence.summarize(record.id) }.buttonStyle(.flow(.ghost, size: .small))
         }
     }
 }
@@ -457,6 +425,60 @@ private struct NumberTile: View {
 
 // MARK: - Timeline
 
+private extension MeetingInsights {
+    func timelineDuration(for record: MeetingRecord) -> Double {
+        max(record.duration, topics.map(\.end).max() ?? 0, record.segments.map { $0.start + $0.duration }.max() ?? 0)
+    }
+}
+
+/// The same topic selection and playback controls serve the short strip and the full timeline.
+struct MeetingTimeline: View {
+    let record: MeetingRecord
+    let insights: MeetingInsights
+    @ObservedObject var playback: MeetingPlayback
+    let openActions: () -> Void
+    let openDecisions: () -> Void
+    @State private var selected: String?
+    @State private var detailed = false
+
+    private var duration: Double { insights.timelineDuration(for: record) }
+
+    private func play(_ seconds: Double) { Task { await playback.play(meetingID: record.id, from: seconds) } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Button { detailed.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Text("Timeline").font(.system(size: 15, weight: .semibold))
+                        Image(systemName: detailed ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold))
+                    }
+                }.buttonStyle(.plain).help(detailed ? "Show topics only" : "Show energy, moments and sentiment")
+                Spacer(minLength: 4)
+                Button(action: openActions) {
+                    Label("Actions \(insights.actionItems.count)", systemImage: "checklist")
+                }.buttonStyle(.flow(.ghost, size: .small))
+                Button(action: openDecisions) {
+                    Label("Decisions \(insights.decisions.count)", systemImage: "flag")
+                }.buttonStyle(.flow(.ghost, size: .small))
+            }
+            VStack(spacing: 0) {
+                TopicTimeline(insights: insights, duration: duration, selected: $selected,
+                              playhead: playback.meetingID == record.id ? playback.position : nil,
+                              onPlay: play, detailed: detailed)
+                    .padding(.vertical, detailed ? 12 : 0)
+                if let topic = insights.topics.first(where: { $0.id == selected }) {
+                    Divider()
+                    TopicDetail(topic: topic, insights: insights, onPlay: play)
+                        .padding(14).background(FlowTheme.accentSoft.opacity(0.5))
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(detailed || selected != nil ? FlowTheme.line : .clear))
+        }
+    }
+}
+
 /// The topic band: flat, horizontal, scrolls sideways for long meetings. Lanes: topics (with a sentiment
 /// underline), energy, moments (decisions, actions, questions, cues), then a full-width overview strip.
 struct TopicTimeline: View {
@@ -466,6 +488,7 @@ struct TopicTimeline: View {
     var playhead: Double?
     var onPlay: (Double) -> Void
 
+    var detailed = true
     private let laneLabelWidth: CGFloat = 70
     /// About 60 points per 5 minutes reads well; short meetings stretch to fill the width instead.
     private func scale(for width: CGFloat) -> CGFloat {
@@ -473,9 +496,28 @@ struct TopicTimeline: View {
         return max(width / CGFloat(duration), 0.2)
     }
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        if detailed {
+            fullTimeline
+        } else {
+            GeometryReader { geometry in
+                let count = CGFloat(max(1, insights.topics.count))
+                let width = max(120, (geometry.size.width - 6 * (count - 1)) / count)
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(insights.topics) { topic in
+                            topicButton(topic, width: width)
+                        }
+                    }
+                }
+            }
+            .frame(height: 56)
+        }
+    }
+
+    private var fullTimeline: some View {
         GeometryReader { geometry in
-            let visible = geometry.size.width - laneLabelWidth - 16
+            let visible = max(1, geometry.size.width - laneLabelWidth - 30)
             let perSecond = max(scale(for: visible), duration > 2700 ? 0.22 : 0)
             let content = CGFloat(duration) * perSecond
             VStack(alignment: .leading, spacing: 10) {
@@ -492,9 +534,9 @@ struct TopicTimeline: View {
                             ZStack(alignment: .topLeading) {
                                 VStack(alignment: .leading, spacing: 0) {
                                     ruler(perSecond: perSecond, width: content).frame(height: 18)
-                                    topicLane(perSecond: perSecond).frame(height: 52)
-                                    energyLane(perSecond: perSecond).frame(height: 34)
-                                    momentsLane(perSecond: perSecond).frame(width: content, height: 26)
+                                    topicLane(perSecond: perSecond).frame(width: content, height: 52, alignment: .leading)
+                                    energyLane(perSecond: perSecond).frame(width: content, height: 34, alignment: .leading)
+                                    momentsLane(perSecond: perSecond).frame(width: content, height: 26, alignment: .leading)
                                 }
                                 if let playhead {
                                     Rectangle().fill(FlowTheme.accent).frame(width: 2, height: 130)
@@ -539,29 +581,35 @@ struct TopicTimeline: View {
     private func topicLane(perSecond: CGFloat) -> some View {
         ZStack(alignment: .topLeading) {
             ForEach(insights.topics) { topic in
-                let isSelected = topic.id == selected
-                Button { selected = topic.id } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(topic.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                        Text("\(InsightsStyle.stamp(topic.start)) – \(InsightsStyle.stamp(topic.end))")
-                            .font(.system(size: 10.5)).monospacedDigit().foregroundStyle(FlowTheme.inkMuted)
-                        Spacer(minLength: 0)
-                        Capsule().fill(InsightsStyle.sentimentColor(topic.sentiment)).frame(height: 3)
-                    }
-                    .foregroundStyle(FlowTheme.ink)
-                    .padding(.horizontal, 9).padding(.top, 7).padding(.bottom, 6)
-                    .frame(width: max(CGFloat(topic.end - topic.start) * perSecond - 4, 24), height: 50, alignment: .leading)
-                    .background(isSelected ? FlowTheme.accentSoft : FlowTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(isSelected ? FlowTheme.accent : FlowTheme.line, lineWidth: isSelected ? 1.5 : 1))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("\(topic.title) · Play from \(InsightsStyle.stamp(topic.start))")
-                .contextMenu { Button("Play from \(InsightsStyle.stamp(topic.start))") { onPlay(topic.start) } }
+                topicButton(topic, width: max(CGFloat(topic.end - topic.start) * perSecond - 4, 6))
                 .offset(x: CGFloat(topic.start) * perSecond + 2)
                 .id(topic.id)
             }
         }
+    }
+
+    private func topicButton(_ topic: MeetingInsights.Topic, width: CGFloat) -> some View {
+        let playing = playhead.map { $0 >= topic.start && $0 < topic.end } ?? false
+        let isSelected = topic.id == selected
+        return Button { selected = isSelected ? nil : topic.id } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(topic.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                Text("\(InsightsStyle.stamp(topic.start)) – \(InsightsStyle.stamp(topic.end))").lineLimit(1)
+                    .font(.system(size: 10.5)).monospacedDigit().foregroundStyle(FlowTheme.inkMuted)
+                Spacer(minLength: 0)
+                Capsule().fill(InsightsStyle.sentimentColor(topic.sentiment)).frame(height: 3)
+            }
+            .foregroundStyle(FlowTheme.ink)
+            .padding(.horizontal, 9).padding(.top, 7).padding(.bottom, 6)
+            .frame(width: width, height: 50, alignment: .leading)
+            .background(isSelected || playing ? FlowTheme.accentSoft : FlowTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(isSelected ? FlowTheme.accent : FlowTheme.line, lineWidth: isSelected ? 1.5 : 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .clipped()
+        .help("\(topic.title) · Select topic at \(InsightsStyle.stamp(topic.start))")
+        .contextMenu { Button("Play from \(InsightsStyle.stamp(topic.start))") { onPlay(topic.start) } }
     }
 
     /// One bar per topic; height follows the topic's energy (measured cues inform it).
@@ -652,13 +700,15 @@ private struct TopicDetail: View {
             HStack(spacing: 8) {
                 RoundedRectangle(cornerRadius: 2).fill(InsightsStyle.sentimentColor(topic.sentiment)).frame(width: 8, height: 8)
                 Text(topic.title).font(.system(size: 15, weight: .semibold))
+                Spacer()
+                Button { onPlay(topic.start) } label: { Label("Play from \(InsightsStyle.stamp(topic.start))", systemImage: "play.fill") }
+                    .buttonStyle(.flow(.primary, size: .small))
+            }
+            HStack(spacing: 8) {
                 Text("\(InsightsStyle.stamp(topic.start)) – \(InsightsStyle.stamp(topic.end))")
                     .font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(FlowTheme.inkMuted)
                 FlowBadge(text: InsightsStyle.sentimentLabel(topic.sentiment), color: InsightsStyle.sentimentColor(topic.sentiment), symbol: "circle.fill")
                 FlowBadge(text: "\(topic.energy.rawValue.capitalized) energy", color: FlowTheme.inkMuted, symbol: "waveform")
-                Spacer()
-                Button { onPlay(topic.start) } label: { Label("Play from \(InsightsStyle.stamp(topic.start))", systemImage: "play.fill") }
-                    .buttonStyle(.flow(.primary, size: .small))
             }
             Text(topic.summary).font(.system(size: 13)).foregroundStyle(FlowTheme.ink).lineSpacing(2)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -847,7 +897,7 @@ struct MeetingPlayerBar: View {
             .frame(height: 5)
             Text(InsightsStyle.stamp(playback.duration)).font(.system(size: 12)).monospacedDigit().foregroundStyle(FlowTheme.inkFaint)
             if let topic = insights?.topics.first(where: { playback.position >= $0.start && playback.position < $0.end }) {
-                FlowBadge(text: topic.title, color: InsightsStyle.sentimentColor(topic.sentiment))
+                FlowBadge(text: topic.title, color: InsightsStyle.sentimentColor(topic.sentiment)).lineLimit(1).frame(maxWidth: 140)
             }
             FlowIconButton(symbol: "xmark", help: "Close player") { playback.stop() }
         }

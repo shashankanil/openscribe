@@ -2,19 +2,49 @@ import AppKit
 import Combine
 import SwiftUI
 
+/// Decides which events close the menu bar quick panel. Kept pure so it can be tested without windows.
+enum QuickPanelDismissal {
+    static let escapeKeyCode: UInt16 = 53
+
+    enum Event: Equatable {
+        /// A key press while OpenScribe is frontmost.
+        case key(UInt16)
+        /// A mouse press in another app (from a global monitor).
+        case outsideClick
+        /// A mouse press in one of OpenScribe's windows.
+        case appClick(inPanel: Bool, onStatusItem: Bool)
+        /// OpenScribe stopped being the frontmost app.
+        case resignedActive
+    }
+
+    static func shouldClose(_ event: Event) -> Bool {
+        switch event {
+        case let .key(code): return code == escapeKeyCode
+        case .outsideClick, .resignedActive: return true
+        // The status item's own click toggles the panel itself; closing here too would reopen it.
+        case let .appClick(inPanel, onStatusItem): return !inPanel && !onStatusItem
+        }
+    }
+}
+
 /// Left click opens quick capture controls; right click retains the native menu.
 @MainActor
-final class StatusBarController: NSObject {
+final class StatusBarController: NSObject, NSPopoverDelegate {
     private let controller: AppController
     private let item: NSStatusItem
     private var subscription: AnyCancellable?
     private let popover = NSPopover()
+    /// A transient popover only closes itself while OpenScribe is frontmost, and macOS 14+ may refuse to
+    /// activate a menu bar app, so clicks elsewhere and Escape are also watched for directly.
+    private var dismissMonitors: [Any] = []
+    private var resignObserver: NSObjectProtocol?
 
     init(controller: AppController) {
         self.controller = controller
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         super.init()
         popover.behavior = .transient
+        popover.delegate = self
         popover.contentViewController = NSHostingController(rootView: QuickPanelView(controller: controller, close: { [weak self] in self?.popover.performClose(nil) }))
         subscription = controller.objectWillChange.sink { [weak self] in
             Task { @MainActor in self?.updateIndicator() }
@@ -129,7 +159,59 @@ final class StatusBarController: NSObject {
 
     func showQuickPanel() {
         guard let button = item.button else { return }
+        // Frontmost, the popover can take Escape and closes on its own when you click away.
+        // Dictation from the panel returns to the app used before (see toggleCaptureFromQuickPanel).
+        NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+        startDismissMonitoring()
+    }
+
+    private func startDismissMonitoring() {
+        stopDismissMonitoring()
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: clicks, handler: { [weak self] _ in
+            MainActor.assumeIsolated { self?.dismiss(.outsideClick) }
+        }) { dismissMonitors.append(global) }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: clicks.union(.keyDown), handler: { [weak self] event in
+            let consumed = MainActor.assumeIsolated { self?.handleLocal(event) ?? false }
+            return consumed ? nil : event
+        }) { dismissMonitors.append(local) }
+        resignObserver = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dismiss(.resignedActive) }
+        }
+    }
+
+    private func stopDismissMonitoring() {
+        dismissMonitors.forEach(NSEvent.removeMonitor)
+        dismissMonitors.removeAll()
+        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+        resignObserver = nil
+    }
+
+    private func handleLocal(_ event: NSEvent) -> Bool {
+        guard popover.isShown else { return false }
+        let kind: QuickPanelDismissal.Event
+        if event.type == .keyDown {
+            kind = .key(event.keyCode)
+        } else {
+            let panelWindow = popover.contentViewController?.view.window
+            kind = .appClick(inPanel: event.window != nil && event.window === panelWindow,
+                             onStatusItem: event.window != nil && event.window === item.button?.window)
+        }
+        guard QuickPanelDismissal.shouldClose(kind) else { return false }
+        popover.performClose(nil)
+        // Swallow Escape so it doesn't also reach whatever is behind the panel.
+        return event.type == .keyDown
+    }
+
+    private func dismiss(_ event: QuickPanelDismissal.Event) {
+        guard popover.isShown, QuickPanelDismissal.shouldClose(event) else { return }
+        popover.performClose(nil)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        stopDismissMonitoring()
     }
 
     private func action(_ title: String, _ selector: Selector) -> NSMenuItem {

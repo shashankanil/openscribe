@@ -232,12 +232,14 @@ struct StoredMeeting: Decodable {
     var status: String
     var segments: [StoredSegment]
     var summary: StoredSummary?
+    var editedSummary: String?
+    var agentSummary: String?
     var userNotes: String?
     var microphoneLabel: String
     var systemLabel: String
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, createdAt, duration, status, segments, summary, userNotes, microphoneLabel, systemLabel
+        case id, title, createdAt, duration, status, segments, summary, userNotes, editedSummary, agentSummary, microphoneLabel, systemLabel
     }
 
     init(from decoder: Decoder) throws {
@@ -249,6 +251,8 @@ struct StoredMeeting: Decodable {
         status = c.lenient(String.self, .status) ?? "saved"
         segments = c.lenientArray(StoredSegment.self, .segments) ?? []
         summary = c.lenient(StoredSummary.self, .summary)
+        editedSummary = c.lenient(String.self, .editedSummary)
+        agentSummary = c.lenient(String.self, .agentSummary)
         userNotes = c.lenient(String.self, .userNotes)
         microphoneLabel = c.lenient(String.self, .microphoneLabel) ?? "Microphone"
         systemLabel = c.lenient(String.self, .systemLabel) ?? "System audio"

@@ -1,0 +1,167 @@
+import AppKit
+import OpenScribeContext
+import OpenScribeInsights
+import SwiftUI
+import XCTest
+@testable import OpenScribe
+
+@MainActor
+final class MeetingDocumentTests: XCTestCase {
+    private func sample() -> MeetingRecord {
+        var record = MeetingRecord(title: "Product planning", duration: 1874, status: .ready, settings: AppSettings())
+        record.segments = [
+            .init(id: "one", track: "microphone", start: 0, duration: 15, text: "old private text", rawText: "unfiltered private text"),
+            .init(id: "two", track: "system", start: 16, duration: 15, text: "We should simplify the first run.")
+        ]
+        record.userNotes = "Check whether the new shortcut works on an external keyboard."
+        record.summary = MeetingSummary(overview: [
+            .init(text: "The team reviewed where new users get stuck during setup. Most people finished connecting their microphone, but missed the shortcut for their first recording.", sources: ["one"]),
+            .init(text: "The next build will put a short practice recording directly in setup. The team will check whether that reduces support requests before expanding the rollout.", sources: ["two"])
+        ], decisions: [.init(text: "Keep the practice step optional.", sources: ["two"])],
+        actions: [.init(text: "Mira will test setup on Friday.", sources: ["two"])])
+        return record
+    }
+
+    func testEditedDocumentPersistsAndWinsOverLateSummary() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MeetingStore(root: root.appendingPathComponent("Meetings"))
+        let record = sample()
+        try store.save(record)
+        store.edit(record.id, \.userNotes, text: "Start")
+        store.edit(record.id, \.userNotes, text: "Last keystroke")
+        store.edit(record.id, \.editedSummary, text: "My revised summary")
+        var latest = try XCTUnwrap(store.record(record.id))
+        XCTAssertEqual(latest.userNotes, "Last keystroke")
+        latest.agentSummary = "A delayed AI summary"
+        try store.save(latest)
+        store.flushAll()
+        let restored = try XCTUnwrap(MeetingStore(root: store.root).record(record.id))
+        XCTAssertTrue(restored.markdown.contains("My revised summary"))
+        XCTAssertFalse(restored.markdown.contains("delayed AI"))
+        let context = try XCTUnwrap(ContextLibrary.load(root: root).document(id: record.id.uuidString))
+        XCTAssertEqual(context.summary, "## Summary\n\nMy revised summary")
+        XCTAssertEqual(context.body, "Last keystroke")
+        store.edit(record.id, \.editedSummary, text: nil)
+        store.flushAll()
+        XCTAssertTrue(try XCTUnwrap(MeetingStore(root: store.root).record(record.id)).markdown.contains("delayed AI"))
+    }
+
+    func testTranscriptEditPreservesNewSegmentsAndPreventsRecoveryOfRemovedText() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppController(rootURL: root)
+        var record = sample()
+        let original = record.segments
+        record.segments.append(.init(id: "new", track: "microphone", start: 31, duration: 5, text: "New live section"))
+        try app.meetings.store.save(record)
+        let workspace = app.intelligence.workspace(for: record.id)
+        try workspace.prepare(transcript: .init(entries: [], duration: 31), context: .init(meetingTitle: record.title, meetingDate: .now), redactions: [:])
+        try workspace.save(MeetingInsights())
+        XCTAssertNotNil(app.intelligence.insights(for: record.id))
+        try app.meetings.reviseTranscript(record.id, originals: original, replacements: ["one": "", "two": "Correction"])
+        let restored = try XCTUnwrap(MeetingStore(root: app.meetings.store.root).record(record.id))
+        XCTAssertEqual(restored.segments.map(\.text), ["", "Correction", "New live section"])
+        XCTAssertNil(restored.segments.first?.rawText)
+        XCTAssertEqual(restored.segments.first?.edited, true)
+        XCTAssertEqual(MeetingEcho.clean(restored.segments), restored.segments)
+        XCTAssertNil(restored.summary)
+        XCTAssertFalse(restored.markdown.contains("private"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: workspace.transcriptJSON.path))
+        XCTAssertNil(app.intelligence.insights(for: record.id))
+        XCTAssertThrowsError(try app.meetings.reviseTranscript(record.id, originals: original, replacements: ["two": "Conflict"]))
+    }
+
+    func testNarrativeIncludesEveryTopicAndFollowUp() {
+        var insights = MeetingInsights()
+        insights.overview = "Planning update."
+        insights.topics = [.init(id: "a", title: "Setup", summary: "We tested onboarding.", start: 0, end: 10),
+                           .init(id: "b", title: "Launch", summary: "We reviewed timing.", start: 10, end: 60)]
+        insights.actionItems = [.init(id: "t", text: "Test the release", owner: "Sam", due: "2026-12-20")]
+        XCTAssertEqual(insights.document, "Planning update.\n\n### Setup\nWe tested onboarding.\n\n### Launch\nWe reviewed timing.\n\n### Action items\n- Test the release · Sam · 2026-12-20")
+    }
+
+    func testFormattingAndRightSidePlacement() {
+        XCTAssertEqual(MeetingBlock.task.toggled("### Plan\n- Estimate"), "- [ ] Plan\n- [ ] Estimate")
+        XCTAssertEqual(MeetingBlock.task.toggled("- [ ] Plan\n- [ ] Estimate"), "Plan\nEstimate")
+        XCTAssertEqual(MeetingBlock.heading.toggled(""), "### ")
+        let screen = NSRect(x: -1800, y: -240, width: 1800, height: 1012)
+        XCTAssertEqual(MeetingNotesPanel.expandedFrame(in: screen), NSRect(x: -900, y: -240, width: 900, height: 1012))
+    }
+
+    func testNativeEditorContinuesListsAndHandlesUnicodeSelections() throws {
+        let view = MeetingTextArea(frame: NSRect(x: 0, y: 0, width: 320, height: 280))
+        view.isRichText = false
+        view.string = "🎧 Testing"
+        view.setSelectedRange(NSRange(location: 0, length: view.string.utf16.count))
+        var saved = ""
+        view.onEdit = { saved = $0 }
+        view.format(.task)
+        XCTAssertEqual(saved, "- [ ] 🎧 Testing")
+        view.setSelectedRange(NSRange(location: saved.utf16.count, length: 0))
+        view.insertNewline(nil)
+        XCTAssertEqual(saved, "- [ ] 🎧 Testing\n- [ ] ")
+        view.insertNewline(nil)
+        XCTAssertEqual(saved, "- [ ] 🎧 Testing\n")
+        view.format(.heading)
+        XCTAssertEqual(saved, "- [ ] 🎧 Testing\n### ")
+    }
+
+    func testPanelAndTranscriptAtSmallestSize() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppController(rootURL: root)
+        var record = sample()
+        record.title = "A very long meeting name that should never push the controls away"
+        record.userNotes = ""
+        try app.meetings.store.save(record)
+        let panel = MeetingNotesView(controller: app, meetings: app.meetings, meetingID: record.id, resize: {}, dismiss: {})
+        let transcript = TranscriptReader(meetings: app.meetings, record: record).padding()
+        for (name, content) in [("panel", AnyView(panel)), ("transcript", AnyView(transcript))] {
+            let host = NSHostingController(rootView: content.background(FlowTheme.background))
+            host.sizingOptions = []
+            let view = host.view
+            view.frame = NSRect(x: 0, y: 0, width: 320, height: 340)
+            view.layoutSubtreeIfNeeded()
+            XCTAssertLessThanOrEqual(host.sizeThatFits(in: view.bounds.size).width, 320, name)
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            try png.write(to: URL(fileURLWithPath: "/tmp/openscribe-small-\(name).png"))
+        }
+    }
+
+    func testDocumentLayoutAtCompactAndWideWidths() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppController(rootURL: root)
+        app.workspaceSection = .meetings
+        let record = sample()
+        try app.meetings.store.save(record)
+        var insights = MeetingInsights()
+        insights.overview = record.summary?.overview.first?.text
+        insights.topics = [
+            .init(id: "setup", title: "First recording", summary: "New users connected their microphones but struggled to find their first shortcut.", start: 0, end: 312, sentiment: .mixed),
+            .init(id: "practice", title: "Practice step", summary: "A practice step will let people test the shortcut during setup. The team agreed to keep it optional.", start: 312, end: 760, sentiment: .agreement),
+            .init(id: "support", title: "Support trends", summary: "Support requests will guide the next round of improvements.", start: 760, end: 1420, sentiment: .neutral),
+            .init(id: "launch", title: "Release plan", summary: "The first build will go out on Friday.", start: 1420, end: 1874, sentiment: .positive)
+        ]
+        insights.actionItems = [.init(id: "a", text: "Test setup with the new practice step", owner: "Mira", dueText: "Friday", topicId: "practice", at: 422)]
+        insights.decisions = [.init(id: "d", text: "Keep the practice step optional.", topicId: "practice", at: 495)]
+        let workspace = app.intelligence.workspace(for: record.id)
+        try FileManager.default.createDirectory(at: workspace.directory, withIntermediateDirectories: true)
+        try workspace.save(insights)
+        for width in [900, 1040, 1380] {
+            let view = NSHostingView(rootView: MainWorkspaceView(controller: app))
+            view.appearance = NSAppearance(named: width == 1040 ? .darkAqua : .aqua)
+            view.frame = NSRect(x: 0, y: 0, width: width, height: 700)
+            view.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            try png.write(to: URL(fileURLWithPath: "/tmp/openscribe-document-\(width).png"))
+            XCTAssertEqual(view.bounds.width, CGFloat(width))
+            XCTAssertGreaterThan(png.count, 1000)
+        }
+    }
+}

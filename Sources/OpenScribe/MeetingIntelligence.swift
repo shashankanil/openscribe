@@ -38,7 +38,15 @@ final class MeetingIntelligence: ObservableObject {
     private var coordinator: SummaryCoordinator!
     private var observers: [NSObjectProtocol] = []
     private var timer: Timer?
-    private var insightsCache: [UUID: MeetingInsights] = [:]
+    // Cache missing insights too. Typing in a live meeting should never poll the disk.
+    private var insightsCache: [UUID: MeetingInsights?] = [:]
+    /// Bumped when a meeting's transcript is edited or the meeting is deleted. A run prepared from an
+    /// older version is discarded when it finishes, so it can't bring back insights for text that's gone.
+    private var transcriptVersions: [UUID: Int] = [:]
+    private var preparedJobs: [UUID: (version: Int, segments: [MeetingSegment])] = [:]
+    /// The coordinator clean-up started by the latest transcript edit. A requeue waits for it, so the
+    /// clean-up can't drop the new job or delete the files it writes.
+    private var removals: [UUID: Task<Void, Never>] = [:]
 
     init(root: URL, meetings: MeetingController, settings: @escaping () -> AppSettings) {
         self.root = root
@@ -156,7 +164,9 @@ final class MeetingIntelligence: ObservableObject {
         guard force || settings().intelligence.claudeSummaries else { return }
         insightsCache[id] = nil
         let swap = syncAgent()
+        let removal = removals[id]
         Task {
+            await removal?.value
             if let swap { await coordinator.setHarness(swap) }
             await coordinator.enqueue(id.uuidString)
             await coordinator.processDue()
@@ -189,9 +199,45 @@ final class MeetingIntelligence: ObservableObject {
     /// Where decisions are logged ("Obsidian"), or nil when no decision log is set up.
     var decisionLogName: String? { settings().intelligence.decisionStore?.name }
 
+    func transcriptEdited(_ id: UUID) {
+        let files = workspace(for: id)
+        transcriptVersions[id, default: 0] += 1
+        preparedJobs[id] = nil
+        insightsCache.updateValue(nil, forKey: id)
+        // Its items leave memory, but tickets and ticked-off statuses wait for matching regenerated items.
+        do { try memoryStore.update { $0.invalidate(meetingID: id.uuidString) } }
+        catch { meetings.error = "Couldn’t clear old meeting memory. \(error.localizedDescription)" }
+        // Clear generated material now so it disappears at once, leaving the recording, voices and speaker
+        // names intact. The coordinator clears it again after stopping the run, which may have written
+        // files in the meantime.
+        for url in SummaryCoordinator.generatedFiles(in: files) where FileManager.default.fileExists(atPath: url.path) {
+            do { try FileManager.default.removeItem(at: url) }
+            catch { meetings.error = "Couldn’t clear old AI files. \(error.localizedDescription)" }
+        }
+        insightsRevision += 1
+        let previous = removals[id]
+        removals[id] = Task {
+            await previous?.value
+            do { try await coordinator.remove(id.uuidString, clearing: files) }
+            catch { meetings.error = "Couldn’t clear old AI files. \(error.localizedDescription)" }
+            insightsCache.updateValue(nil, forKey: id)
+            insightsRevision += 1
+        }
+    }
+
     func meetingDeleted(_ id: UUID) {
+        transcriptVersions[id, default: 0] += 1
+        preparedJobs[id] = nil
         insightsCache[id] = nil
-        Task { await coordinator.remove(id.uuidString) }
+        removals[id] = nil
+        let directory = meetings.store.directory(for: id)
+        Task {
+            try? await coordinator.remove(id.uuidString)
+            // A run that was writing as the meeting was deleted can recreate part of its folder.
+            if meetings.store.record(id) == nil, FileManager.default.fileExists(atPath: directory.path) {
+                try? FileManager.default.removeItem(at: directory)
+            }
+        }
         try? memoryStore.update { $0.remove(meetingID: id.uuidString) }
     }
 
@@ -215,7 +261,7 @@ final class MeetingIntelligence: ObservableObject {
     func insights(for id: UUID) -> MeetingInsights? {
         if let cached = insightsCache[id] { return cached }
         let loaded = workspace(for: id).loadInsights()
-        insightsCache[id] = loaded
+        insightsCache.updateValue(loaded, forKey: id)
         return loaded
     }
 
@@ -357,6 +403,7 @@ final class MeetingIntelligence: ObservableObject {
 
     private struct Snapshot: Sendable {
         var record: MeetingRecord
+        var version: Int
         var directory: URL
         var config: MeetingIntelligenceSettings
         var userName: String?
@@ -367,13 +414,23 @@ final class MeetingIntelligence: ObservableObject {
         guard let uuid = UUID(uuidString: id), let record = meetings.store.record(uuid),
               record.segments.contains(where: { !$0.text.isEmpty }) else { return nil }
         let name = record.microphoneLabel == "Microphone" ? NSFullUserName().split(separator: " ").first.map(String.init) : record.microphoneLabel
-        return Snapshot(record: record, directory: meetings.store.directory(for: uuid), config: settings().intelligence,
+        return Snapshot(record: record, version: transcriptVersions[uuid, default: 0], directory: meetings.store.directory(for: uuid), config: settings().intelligence,
                         userName: name, platforms: connectedPlatforms().sorted { $0.rawValue < $1.rawValue })
+    }
+
+    /// The meeting as it is now, if its transcript is still the one the snapshot saw. Remembers which
+    /// version the run is working from so `finish` can tell if it went stale.
+    private func claimJob(_ snap: Snapshot) -> MeetingRecord? {
+        let id = snap.record.id
+        guard let current = meetings.store.record(id), current.segments == snap.record.segments,
+              transcriptVersions[id, default: 0] == snap.version else { return nil }
+        preparedJobs[id] = (snap.version, current.segments)
+        return current
     }
 
     nonisolated private func prepareJob(_ id: String) async throws -> SummaryJobInput? {
         guard let snap = await MainActor.run(body: { self.snapshot(id) }) else { return nil }
-        let record = snap.record
+        var record = snap.record
         let workspace = InsightsWorkspace(meetingDirectory: snap.directory)
         // 1. Who spoke when (on device). A diarization failure only loses speaker detail.
         let chunks = record.segments.map { (relative: $0.id, start: $0.start, duration: $0.duration, track: $0.track) }
@@ -384,6 +441,9 @@ final class MeetingIntelligence: ObservableObject {
         let diarized = await Self.result(within: Self.diarizationTimeout) {
             try await diarizer.diarize(meetingDirectory: directory, chunks: chunks)
         }
+        // The transcript may have been edited while diarization ran.
+        guard let current = await MainActor.run(body: { self.claimJob(snap) }) else { return nil }
+        record = current
         var transcript = InsightsTranscript(entries: record.segments.filter { !$0.text.isEmpty }.map {
             .init(id: $0.id, start: $0.start, end: $0.start + $0.duration, track: $0.track, text: $0.text)
         }, duration: max(record.duration, record.segments.map { $0.start + $0.duration }.max() ?? 0), turns: diarized?.turns ?? [])
@@ -464,7 +524,18 @@ final class MeetingIntelligence: ObservableObject {
     }
 
     private func finish(_ id: String, insights: MeetingInsights) throws {
-        guard let uuid = UUID(uuidString: id), let record = meetings.store.record(uuid) else { return }
+        guard let uuid = UUID(uuidString: id), var record = meetings.store.record(uuid) else { return }
+        guard let prepared = preparedJobs.removeValue(forKey: uuid), prepared.version == transcriptVersions[uuid, default: 0],
+              prepared.segments == record.segments else {
+            // The transcript changed while the agent worked: drop the file this run just wrote, if it's still there.
+            let files = workspace(for: uuid)
+            if let written = files.loadInsights(), abs(written.generatedAt.timeIntervalSince(insights.generatedAt)) < 1 { try? FileManager.default.removeItem(at: files.insightsJSON) }
+            insightsCache.updateValue(nil, forKey: uuid)
+            insightsRevision += 1
+            return
+        }
+        record.agentSummary = insights.document
+        try meetings.store.save(record)
         try memoryStore.update { $0.ingest(meetingID: id, title: record.title, date: record.createdAt, invitees: record.invitees ?? [], insights: insights) }
         if let store = settings().intelligence.decisionStore {
             do {

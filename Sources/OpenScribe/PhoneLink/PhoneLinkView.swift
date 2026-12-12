@@ -13,13 +13,14 @@ struct PhoneLinkView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FlowLayout.sectionSpacing) {
-                connectionSection
+            VStack(alignment: .leading, spacing: 14) {
+                connectionSection.id(SettingsTopic.pairing)
                 if enabled { phonesSection }
-                talkingSection
-                cloudSection
-                clipboardSection
-                FlowFootnote("Phone Link works on your local network only. Each phone has its own key, and audio and clipboard text are encrypted between the phone and this Mac. Transcription uses this Mac’s providers, so the phone needs no API keys.")
+                SettingsDetails(topic: .talking, symbol: "waveform",
+                                summary: controller.settings.phoneTranscribesLocally ? "On the phone" : "On this Mac") { talkingSection }
+                SettingsDetails(topic: .clipboard, symbol: "doc.on.clipboard", summary: "Sharing directions and shortcut") { clipboardSection }
+                SettingsDetails(topic: .remote, symbol: "icloud",
+                                summary: link.cloudAvailable ? "Connected through OpenScribe Cloud" : "Connect away from home and share images") { cloudSection }
             }
             .flowPageBody()
         }
@@ -97,7 +98,7 @@ struct PhoneLinkView: View {
     private var talkingSection: some View {
         let settings = controller.settings
         let streams = settings.automaticStreaming && StreamingCapability.resolve(settings) != nil
-        return FlowSettingsGroup(title: "Talking from the phone", footer: settings.phoneTranscribesLocally
+        return FlowSettingsGroup(footer: settings.phoneTranscribesLocally
             ? "Only your transcription key is shared, over the encrypted link, with paired phones. It’s deleted from a phone when you remove it or turn this off. Cleanup, your dictionary and pasting still happen on this Mac."
             : "The phone sends audio and this Mac transcribes it.") {
             FlowSettingsRow(title: "Transcribe on the phone",
@@ -111,7 +112,7 @@ struct PhoneLinkView: View {
     }
 
     private var cloudSection: some View {
-        FlowSettingsGroup(title: "Away from home", footer: "Uses OpenScribe Cloud. Audio and clipboard text stay end-to-end encrypted, so the server only passes them along. Images are encrypted before upload and deleted after 2 days.") {
+        FlowSettingsGroup(footer: "Uses OpenScribe Cloud. Audio and clipboard text stay end-to-end encrypted, so the server only passes them along. Images are encrypted before upload and deleted after 2 days.") {
             if link.cloudAvailable {
                 FlowSettingsRow(title: "Connect from anywhere, and share images",
                                 detail: "When a phone isn’t on this network, it connects through OpenScribe Cloud. Copied images go both ways.",
@@ -122,7 +123,7 @@ struct PhoneLinkView: View {
                 FlowSettingsRow(title: "Connect from anywhere, and share images",
                                 detail: "Sign in to OpenScribe Cloud with Google to use your phone away from this network and copy images between them.",
                                 symbol: "icloud") {
-                    Button("Sign in…") { controller.open(.ai) }.buttonStyle(.flowSecondary)
+                    Button("Sign in…") { controller.openSettings(.cloud) }.buttonStyle(.flowSecondary)
                 }
             }
         }
@@ -134,7 +135,7 @@ struct PhoneLinkView: View {
     }
 
     private var clipboardSection: some View {
-        FlowSettingsGroup(title: "Clipboard", footer: clipboardFooter) {
+        FlowSettingsGroup(footer: clipboardFooter) {
             FlowSettingsRow(title: "Send Mac copies to the phone", detail: "Text you copy here appears on the phone’s clipboard while it’s connected. Passwords from password managers are never sent.",
                             symbol: "arrow.up.forward.app") {
                 toggle("Send Mac copies to the phone", \.phoneClipboardToPhone)
@@ -145,7 +146,7 @@ struct PhoneLinkView: View {
                 if let shortcut = controller.settings.shortcut(for: .sendToPhone) {
                     FlowKeycaps(shortcut: shortcut.display)
                 }
-                Button(controller.settings.shortcut(for: .sendToPhone) == nil ? "Set shortcut…" : "Change…") { controller.open(.shortcuts) }
+                Button(controller.settings.shortcut(for: .sendToPhone) == nil ? "Set shortcut…" : "Change…") { controller.openSettings(.send) }
                     .buttonStyle(.flowSecondary)
             }
             FlowRowDivider()

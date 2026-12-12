@@ -62,11 +62,72 @@ public struct MeetingMemory: Codable, Equatable, Sendable {
         public var people: [String]
     }
 
+    /// What the person added to an item of a meeting whose insights were cleared (a ticket link, or
+    /// ticking it off), waiting for the regenerated insights. Identified by a fingerprint of the item's
+    /// words, never by its text, so text removed from the transcript isn't kept here.
+    public struct RetainedItem: Codable, Equatable, Sendable {
+        public var meetingID: String
+        public var itemID: String
+        public var kind: ItemKind
+        public var fingerprint: Fingerprint
+        public var status: ItemStatus
+        public var resolvedIn: String?
+        public var ticket: TicketRef?
+    }
+
+    /// One-way digests of an item's normalized text and of its content words.
+    public struct Fingerprint: Codable, Equatable, Sendable {
+        public var text: String
+        public var words: [String]
+        private var qualifiers: String?
+
+        public init(_ text: String) {
+            let normalized = text.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: " ")
+            self.text = Self.digest(normalized)
+            // Topic keywords intentionally discard numbers and negations. Both can change
+            // the identity of an action, even when the other words match exactly.
+            let important = normalized.split(separator: " ").filter {
+                $0.contains(where: \.isNumber) || ["not", "no", "never", "without"].contains($0)
+            }
+            qualifiers = important.isEmpty ? nil : Self.digest(important.joined(separator: " "))
+            words = Array(Set(MeetingMemory.keywords(text, limit: 40).map(Self.digest))).sorted()
+        }
+
+        /// 1 for the same wording, otherwise how many content words the two share (Dice coefficient).
+        public func similarity(to other: Fingerprint) -> Double {
+            if text == other.text { return 1 }
+            guard qualifiers == other.qualifiers, !words.isEmpty, !other.words.isEmpty else { return 0 }
+            return 2 * Double(Set(words).intersection(other.words).count) / Double(words.count + other.words.count)
+        }
+
+        /// FNV-1a: stable across launches, unlike `Hasher`.
+        static func digest(_ value: String) -> String {
+            var hash: UInt64 = 0xcbf29ce484222325
+            for byte in value.utf8 { hash ^= UInt64(byte); hash &*= 0x100000001b3 }
+            return String(hash, radix: 16)
+        }
+    }
+
+    /// How alike a regenerated item must be to inherit what the person added to an earlier one.
+    static let retainThreshold = 0.85
+
     public var items: [Item] = []
     public var threads: [TopicThread] = []
     public var decisions: [DecisionRecord] = []
+    public var retained: [RetainedItem] = []
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey { case items, threads, decisions, retained }
+
+    // Memory saved before `retained` existed must still load.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        items = try container.decodeIfPresent([Item].self, forKey: .items) ?? []
+        threads = try container.decodeIfPresent([TopicThread].self, forKey: .threads) ?? []
+        decisions = try container.decodeIfPresent([DecisionRecord].self, forKey: .decisions) ?? []
+        retained = try container.decodeIfPresent([RetainedItem].self, forKey: .retained) ?? []
+    }
 
     /// Identity used to match people across meetings: a lowercased email, otherwise the folded name.
     public static func personKey(name: String?, email: String?) -> String? {
@@ -92,14 +153,9 @@ public struct MeetingMemory: Codable, Equatable, Sendable {
 
     public mutating func ingest(meetingID: String, title: String, date: Date, invitees: [Invitee], insights: MeetingInsights) {
         let people = Self.keys(for: insights.attendees, invitees: invitees)
-        let previousTickets = Dictionary(items.filter { $0.meetingID == meetingID }.compactMap { item in item.ticket.map { (item.ref, $0) } },
-                                         uniquingKeysWith: { first, _ in first })
-        items.removeAll { $0.meetingID == meetingID }
-        decisions.removeAll { $0.meetingID == meetingID }
-        for index in threads.indices { threads[index].occurrences.removeAll { $0.meetingID == meetingID } }
-        threads.removeAll { $0.occurrences.isEmpty }
-        // Earlier items this meeting had resolved go back to open before its resolutions are re-applied.
-        for index in items.indices where items[index].resolvedIn == meetingID { items[index].status = .open; items[index].resolvedIn = nil }
+        clear(meetingID: meetingID)
+        let carried = retained.filter { $0.meetingID == meetingID }
+        retained.removeAll { $0.meetingID == meetingID }
 
         var threadForTopic: [String: String] = [:]
         for topic in insights.topics {
@@ -122,10 +178,10 @@ public struct MeetingMemory: Codable, Equatable, Sendable {
                                             date: date, at: decision.at, topicTitle: decision.topicId.flatMap { topicTitles[$0] },
                                             threadID: decision.topicId.flatMap { threadForTopic[$0] }, people: people))
         }
+        let firstNew = items.endIndex
         func add(_ kind: ItemKind, id: String, text: String, owner: String?, due: String?, at: Double?) {
-            let ref = "\(meetingID)/\(id)"
-            items.append(Item(ref: ref, kind: kind, text: text, owner: owner, due: due, status: .open, meetingID: meetingID, meetingTitle: title,
-                              meetingDate: date, at: at, people: people, resolvedIn: nil, ticket: previousTickets[ref]))
+            items.append(Item(ref: "\(meetingID)/\(id)", kind: kind, text: text, owner: owner, due: due, status: .open, meetingID: meetingID,
+                              meetingTitle: title, meetingDate: date, at: at, people: people, resolvedIn: nil, ticket: nil))
         }
         for action in insights.actionItems {
             // A repeated item keeps living under its original reference instead of being duplicated.
@@ -134,6 +190,7 @@ public struct MeetingMemory: Codable, Equatable, Sendable {
         }
         for question in insights.openQuestions { add(.question, id: question.id, text: question.text, owner: question.raisedBy, due: nil, at: question.at) }
         for parked in insights.parkingLot { add(.parked, id: parked.id, text: parked.text, owner: nil, due: nil, at: parked.at) }
+        restore(carried, into: firstNew..<items.endIndex)
         for resolution in insights.carryOverResolutions {
             guard let index = items.firstIndex(where: { $0.ref == resolution.itemRef && $0.meetingID != meetingID }) else { continue }
             switch resolution.status {
@@ -144,12 +201,59 @@ public struct MeetingMemory: Codable, Equatable, Sendable {
         }
     }
 
+    /// The meeting is gone: everything it contributed, including anything retained for it, is forgotten.
     public mutating func remove(meetingID: String) {
+        clear(meetingID: meetingID)
+        retained.removeAll { $0.meetingID == meetingID }
+        for index in retained.indices where retained[index].resolvedIn == meetingID { retained[index].status = .open; retained[index].resolvedIn = nil }
+    }
+
+    /// The meeting's insights no longer hold (its transcript was edited): its entries are removed, but the
+    /// tickets and statuses the person gave its items are retained, by fingerprint, for the regenerated items.
+    public mutating func invalidate(meetingID: String) {
+        clear(meetingID: meetingID)
+    }
+
+    /// Removes the meeting's entries, moving its annotated items into `retained` (newest annotation wins).
+    private mutating func clear(meetingID: String) {
+        let annotated = items.filter { $0.meetingID == meetingID && ($0.ticket != nil || $0.status != .open) }.map {
+            RetainedItem(meetingID: meetingID, itemID: String($0.ref.dropFirst(meetingID.count + 1)), kind: $0.kind,
+                         fingerprint: Fingerprint($0.text), status: $0.status, resolvedIn: $0.resolvedIn, ticket: $0.ticket)
+        }
+        retained.removeAll { old in old.meetingID == meetingID && annotated.contains { $0.kind == old.kind && $0.fingerprint == old.fingerprint } }
+        retained += annotated
         items.removeAll { $0.meetingID == meetingID }
         decisions.removeAll { $0.meetingID == meetingID }
+        // Earlier items this meeting had resolved go back to open; a regenerated summary re-applies its resolutions.
         for index in items.indices where items[index].resolvedIn == meetingID { items[index].status = .open; items[index].resolvedIn = nil }
+        for index in retained.indices where retained[index].resolvedIn == meetingID { retained[index].status = .open; retained[index].resolvedIn = nil }
         for index in threads.indices { threads[index].occurrences.removeAll { $0.meetingID == meetingID } }
         threads.removeAll { $0.occurrences.isEmpty }
+    }
+
+    /// Gives each regenerated item the ticket and status of the most alike retained item of the same kind,
+    /// one to one. A reused item ID alone never carries a ticket over: the wording must match too.
+    private mutating func restore(_ carried: [RetainedItem], into range: Range<Int>) {
+        guard !carried.isEmpty, !range.isEmpty else { return }
+        var pairs: [(score: Double, item: Int, kept: Int)] = []
+        for index in range {
+            let fingerprint = Fingerprint(items[index].text)
+            let itemID = String(items[index].ref.dropFirst(items[index].meetingID.count + 1))
+            for (keptIndex, kept) in carried.enumerated() where kept.kind == items[index].kind {
+                let similarity = fingerprint.similarity(to: kept.fingerprint)
+                guard similarity >= Self.retainThreshold else { continue }
+                // The same ID only breaks ties between equally alike candidates.
+                pairs.append((similarity + (kept.itemID == itemID ? 0.001 : 0), index, keptIndex))
+            }
+        }
+        var usedItems = Set<Int>(), usedKept = Set<Int>()
+        for pair in pairs.sorted(by: { $0.score > $1.score }) where !usedItems.contains(pair.item) && !usedKept.contains(pair.kept) {
+            usedItems.insert(pair.item); usedKept.insert(pair.kept)
+            let kept = carried[pair.kept]
+            items[pair.item].ticket = kept.ticket
+            items[pair.item].status = kept.status
+            items[pair.item].resolvedIn = kept.resolvedIn
+        }
     }
 
     public mutating func attachTicket(_ ticket: TicketRef, to ref: String) {

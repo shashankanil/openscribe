@@ -31,6 +31,28 @@ final class MeetingStore: ObservableObject {
     func directory(for id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
     func record(_ id: UUID) -> MeetingRecord? { meetings.first { $0.id == id } }
 
+    // Both windows bind to the same in-memory record. Only disk writes are delayed, so even
+    // Stop immediately after typing takes a snapshot with the last keystroke.
+    private var pending: [UUID: Task<Void, Never>] = [:]
+
+    func edit(_ id: UUID, _ field: WritableKeyPath<MeetingRecord, String?>, text: String?) {
+        guard let index = meetings.firstIndex(where: { $0.id == id }), meetings[index][keyPath: field] != text else { return }
+        meetings[index][keyPath: field] = text
+        pending[id]?.cancel()
+        pending[id] = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            self?.flush(id)
+        }
+    }
+
+    func flush(_ id: UUID) {
+        guard pending[id] != nil, let current = record(id) else { return }
+        // save publishes storageError on failure and leaves the edit available for retry.
+        try? save(current)
+    }
+
+    func flushAll() { for id in Array(pending.keys) { flush(id) } }
+
     func save(_ record: MeetingRecord) throws {
         let directory = directory(for: record.id)
         do {
@@ -39,6 +61,7 @@ final class MeetingStore: ObservableObject {
             try data.write(to: directory.appendingPathComponent("meeting.json"), options: .atomic)
             if let index = meetings.firstIndex(where: { $0.id == record.id }) { meetings[index] = record }
             else { meetings.insert(record, at: 0) }
+            pending.removeValue(forKey: record.id)?.cancel()
             storageError = nil
         } catch {
             storageError = "Meeting changes could not be saved: \(error.localizedDescription)"
@@ -80,6 +103,7 @@ final class MeetingStore: ObservableObject {
 
     func delete(_ id: UUID) throws {
         try FileManager.default.removeItem(at: directory(for: id))
+        pending.removeValue(forKey: id)?.cancel()
         meetings.removeAll { $0.id == id }
     }
 }
