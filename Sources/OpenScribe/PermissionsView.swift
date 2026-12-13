@@ -15,7 +15,7 @@ struct PermissionsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FlowLayout.sectionSpacing) {
+            VStack(alignment: .leading, spacing: FlowLayout.settingsSpacing) {
                 FlowSettingsGroup(title: "Dictation", footer: "The microphone is used only when you start a recording. Accessibility lets OpenScribe type into the app you’re using and watch shortcuts macOS otherwise reserves, such as ⌥ Space or Right ⌘.") {
                     FlowSettingsRow(title: "Microphone", detail: "Record your voice", symbol: "mic") {
                         HStack(spacing: 8) {

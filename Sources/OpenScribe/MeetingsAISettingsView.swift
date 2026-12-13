@@ -25,7 +25,7 @@ struct MeetingsAISettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: FlowLayout.settingsSpacing) {
                 agentGroup.id(SettingsTopic.agent)
                 SettingsDetails(topic: .privacy, symbol: "eye.slash", summary: privacySummary) { privacyGroup }
                 SettingsDetails(topic: .tickets, symbol: "checklist", summary: "Linear, Jira and Plain") { connectorsGroup }

@@ -371,7 +371,7 @@ struct FlowWaveform: View {
 
 // MARK: - Settings layout
 
-/// Shared page geometry, so every page starts on the same left edge and keeps the same rhythm.
+/// Shared geometry for pages in the workspace beside the sidebar.
 enum FlowLayout {
     /// Horizontal inset of page content, matching the page header.
     static let pageInset: CGFloat = 32
@@ -381,6 +381,7 @@ enum FlowLayout {
     static let wideWidth: CGFloat = 980
     /// Space between groups on a page.
     static let sectionSpacing: CGFloat = 24
+    static let settingsSpacing: CGFloat = 18
     /// Corner radius of grouped cards.
     static let groupRadius: CGFloat = 12
     /// Leading edge of row text when the row has a symbol (inset + symbol + spacing).
@@ -388,13 +389,17 @@ enum FlowLayout {
 }
 
 extension View {
-    /// Lays out the scrolling body of a page: a centered-left column with the shared inset and width.
-    func flowPageBody(maxWidth: CGFloat = FlowLayout.readableWidth, top: CGFloat = 18) -> some View {
+    /// Center the whole column in the available pane while keeping its contents leading-aligned.
+    func flowPageColumn(maxWidth: CGFloat = FlowLayout.readableWidth) -> some View {
         frame(maxWidth: maxWidth, alignment: .leading)
             .padding(.horizontal, FlowLayout.pageInset)
+            .frame(maxWidth: .infinity)
+    }
+
+    func flowPageBody(maxWidth: CGFloat = FlowLayout.readableWidth, top: CGFloat = 18) -> some View {
+        flowPageColumn(maxWidth: maxWidth)
             .padding(.top, top)
             .padding(.bottom, 32)
-            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -483,7 +488,7 @@ struct FlowSettingsRow<Control: View>: View {
             }
             // Controls dim themselves when disabled; dim the label to match.
             .opacity(isEnabled ? 1 : 0.5)
-            Spacer(minLength: 12)
+            Spacer(minLength: 0)
             HStack(spacing: 10) { control() }
         }
         .padding(.horizontal, 14)

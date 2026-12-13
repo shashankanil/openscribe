@@ -168,7 +168,9 @@ final class AppController: ObservableObject {
     }
 
     private static func external(_ application: NSRunningApplication) -> NSRunningApplication? {
-        application.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : application
+        guard application.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              !CharacterViewer.isPicker(application.bundleIdentifier) else { return nil }
+        return application
     }
 
     private func refreshRecoveryState() {
@@ -223,21 +225,20 @@ final class AppController: ObservableObject {
     var canPasteLast: Bool { !(store.latestText ?? "").isEmpty && !isDictationBusy && pasteLastTask == nil }
 
     func pasteLastDictation() {
-        guard canPasteLast, let text = store.latestText,
-              let target = activeApplicationMetadata().bundleIdentifier else { return }
-        pasteLastTask = Task { @MainActor in
-            defer { pasteLastTask = nil; objectWillChange.send() }
-            do { try await TextInjector.paste(text, into: target) }
-            catch { lastError = error.localizedDescription; showTransientError("Paste failed · transcript is still saved") }
-        }
+        pasteLast(into: activeApplicationMetadata().bundleIdentifier)
     }
 
     func pasteLastFromQuickPanel() {
-        guard canPasteLast, let target = lastExternalApplication, !target.isTerminated,
-              let bundleID = target.bundleIdentifier, let text = store.latestText else { return }
+        guard let target = lastExternalApplication, !target.isTerminated else { return }
+        pasteLast(into: target.bundleIdentifier)
+    }
+
+    private func pasteLast(into target: String?) {
+        guard canPasteLast, let text = store.latestText, let bundleID = target else { return }
         pasteLastTask = Task { @MainActor in
             defer { pasteLastTask = nil; objectWillChange.send() }
             do { try await TextInjector.paste(text, into: bundleID) }
+            catch TextInjectorError.characterViewerOpen { showTransientError(TextInjectorError.characterViewerOpen.localizedDescription) }
             catch { showTransientError("Paste failed · transcript is still saved.\n\n\(error.localizedDescription)") }
         }
     }
@@ -1173,6 +1174,9 @@ final class AppController: ObservableObject {
         if speechSettings.pasteIntoFocusedApp && pasteResult && !onboardingVisible && sourceBundleIdentifier != nil {
             do {
                 try await TextInjector.paste(cleaned, into: sourceBundleIdentifier)
+            } catch TextInjectorError.characterViewerOpen {
+                guard captureGeneration == generation, !Task.isCancelled else { return }
+                showTransientError(TextInjectorError.characterViewerOpen.localizedDescription)
             } catch {
                 guard captureGeneration == generation, !Task.isCancelled else { return }
                 permissions.refresh()

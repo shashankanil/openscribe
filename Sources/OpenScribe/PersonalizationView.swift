@@ -29,7 +29,7 @@ struct PersonalizationView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FlowLayout.sectionSpacing) {
+            VStack(alignment: .leading, spacing: FlowLayout.settingsSpacing) {
                 VStack(alignment: .leading, spacing: 10) {
                     FlowTabs(items: PersonalizationSection.allCases.map { ($0, $0.rawValue) }, selection: $section)
                     Text(section.detail).font(.system(size: 13)).foregroundStyle(FlowTheme.inkMuted).padding(.leading, 4)

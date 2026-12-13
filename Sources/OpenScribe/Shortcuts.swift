@@ -37,7 +37,7 @@ enum ShortcutAction: String, Codable, CaseIterable, Identifiable {
         case .screenshotWindow: return "Click a window. Saved to today’s note."
         case .screenshotScreen: return "The screen under your pointer. Saved to today’s note."
         case .pasteLast: return "Pastes your latest dictation into the focused app."
-        case .sendToPhone: return "Copies the selected text to your phone’s clipboard. With nothing selected, sends what you last copied."
+        case .sendToPhone: return "Sends selected text or the last thing you copied to your phone."
         }
     }
 
@@ -432,21 +432,27 @@ final class HotkeyCenter {
         case .flagsChanged:
             guard let key = KeyShortcut.modifierKeys[keyCode] else { return false }
             let down = flags & key.device != 0 || (keyCode == 63 && generic.contains(.function))
+            // A bare Globe tap can also open Character Viewer. Claim both edges only
+            // for a dictation binding we actually started. Fn+key events keep their flags.
+            let globe = keyCode == KeyShortcut.globe.keyCode
             if down {
-                if let held = heldModifier, held.keyCode != keyCode {
+                if let held = heldModifier {
+                    if held.keyCode == keyCode { return globe && held.action.usesRelease }
                     interruptHeldModifier() // Another modifier joined in: this is a combination.
                     return false
                 }
-                guard heldModifier == nil, let action = lone[keyCode] else { return false }
+                guard let action = lone[keyCode] else { return false }
                 // Only on its own: no other modifier may already be down.
                 guard generic.subtracting(key.generic).subtracting(.function).isEmpty else { return false }
                 heldModifier = (keyCode, action, false, clock())
                 dispatch { $0.onPress?(action) }
+                return globe && action.usesRelease
             } else if let held = heldModifier, held.keyCode == keyCode {
                 heldModifier = nil
                 if !held.interrupted { dispatch { $0.onRelease?(held.action) } }
+                return globe && held.action.usesRelease
             }
-            return false // Modifier changes always pass through so the rest of the system stays consistent.
+            return false
         default:
             return false
         }

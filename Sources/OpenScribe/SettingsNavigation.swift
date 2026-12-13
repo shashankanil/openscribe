@@ -37,7 +37,7 @@ enum SettingsTopic: String, CaseIterable, Identifiable {
         case .appearance: "light dark system theme"
         case .startup: "startup automatically open"
         case .updates: "download automatically background version"
-        case .dictation: "push hold talk hands free paste last key"
+        case .dictation: "push hold talk hands free paste last key globe fn emoji keyboard"
         case .capture: "start stop area window screen key"
         case .send: "clipboard key"
         case .dictionary: "custom vocabulary names terminology words replacements"

@@ -2,6 +2,37 @@ import AppKit
 import ApplicationServices
 import Foundation
 
+enum CharacterViewer {
+    static let bundleID = "com.apple.CharacterPaletteIM"
+
+    static func isPicker(_ identifier: String?) -> Bool {
+        identifier == bundleID || identifier == "com.apple.inputmethod.EmojiFunctionRowItem"
+    }
+
+    // The compact picker can take keyboard input without becoming the active app.
+    // Its process also stays alive after dismissal, so check for an on-screen panel.
+    @MainActor
+    static func checkPasteTarget(_ target: String?) throws {
+        if isPicker(target) || isPicker(NSWorkspace.shared.frontmostApplication?.bundleIdentifier) {
+            throw TextInjectorError.characterViewerOpen
+        }
+        let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).map(\.processIdentifier))
+        guard !pids.isEmpty else { return }
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        if hasVisiblePanel(windows, ownedBy: pids) { throw TextInjectorError.characterViewerOpen }
+    }
+
+    static func hasVisiblePanel(_ windows: [[String: Any]], ownedBy pids: Set<pid_t>) -> Bool {
+        windows.contains { window in
+            guard let pid = window[kCGWindowOwnerPID as String] as? pid_t, pids.contains(pid),
+                  let bounds = window[kCGWindowBounds as String] as? [String: CGFloat],
+                  (window[kCGWindowAlpha as String] as? CGFloat ?? 1) > 0 else { return false }
+            // The input method also creates a 2 × 16 point caret window.
+            return (bounds["Width"] ?? 0) > 16 && (bounds["Height"] ?? 0) > 16
+        }
+    }
+}
+
 enum TextInjector {
     /// Presses ⌘C in the focused app so its selection lands on the clipboard. Needs Accessibility access.
     @MainActor
@@ -21,6 +52,7 @@ enum TextInjector {
     @MainActor
     static func paste(_ text: String, into targetBundleIdentifier: String?) async throws {
         guard !text.isEmpty else { return }
+        try CharacterViewer.checkPasteTarget(targetBundleIdentifier)
 
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: false] as CFDictionary
         guard AXIsProcessTrustedWithOptions(options) else {
@@ -63,11 +95,13 @@ enum TextInjector {
         keyUp.flags = .maskCommand
 
         defer { restore(pasteboard, previous: previous, changeCount: changeCount) }
-        if let targetApplication {
+        if targetApplication != nil {
             try await Task.sleep(nanoseconds: 150_000_000)
-            guard targetApplication.isActive else { throw TextInjectorError.targetApplicationUnavailable }
         }
         try Task.checkCancellation()
+        // The picker can appear on Globe release while target activation is pending.
+        try CharacterViewer.checkPasteTarget(targetBundleIdentifier)
+        if let targetApplication, !targetApplication.isActive { throw TextInjectorError.targetApplicationUnavailable }
         guard pasteboard.changeCount == changeCount else { throw TextInjectorError.clipboardUnavailable }
         keyDown.post(tap: .cghidEventTap)
         keyUp.post(tap: .cghidEventTap)
@@ -90,6 +124,7 @@ enum TextInjector {
 }
 
 enum TextInjectorError: LocalizedError {
+    case characterViewerOpen
     case accessibilityPermissionDenied
     case clipboardUnavailable
     case keyboardEventUnavailable
@@ -97,6 +132,8 @@ enum TextInjectorError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .characterViewerOpen:
+            return "Saved to Notes. Close emoji, then choose Paste latest."
         case .accessibilityPermissionDenied:
             return "Enable Accessibility for OpenScribe in System Settings → Privacy & Security → Accessibility."
         case .clipboardUnavailable:

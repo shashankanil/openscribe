@@ -20,8 +20,10 @@ struct DayNoteView: View {
         let entries = note?.visibleCaptures ?? []
         let lastID = entries.last?.id
         VStack(spacing: 0) {
-            toolbar(note)
-            Rectangle().fill(FlowTheme.line).frame(height: 1)
+            if let note {
+                toolbar(note)
+                Rectangle().fill(FlowTheme.line).frame(height: 1)
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -37,11 +39,9 @@ struct DayNoteView: View {
                                     .id(entry.id)
                             }
                         }
-                        composerField.id("composer").padding(.top, entries.isEmpty ? 8 : 4)
+                        composerField(hasEntries: !entries.isEmpty).id("composer").padding(.top, entries.isEmpty ? 8 : 4)
                     }
-                    .padding(.horizontal, FlowLayout.pageInset).padding(.top, 28).padding(.bottom, 40)
-                    .frame(maxWidth: 780, alignment: .topLeading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .flowPageBody(top: 28)
                 }
                 .onChange(of: entries.count) { old, new in
                     guard new > old, let lastID else { return }
@@ -53,29 +53,25 @@ struct DayNoteView: View {
 
     // MARK: - Header
 
-    private func toolbar(_ note: VoiceNote?) -> some View {
+    private func toolbar(_ note: VoiceNote) -> some View {
         HStack(spacing: 8) {
-            if let note {
-                Text(EntryCounts(note).summary).font(.system(size: 11)).foregroundStyle(FlowTheme.inkFaint)
-            }
+            Text(EntryCounts(note).summary).font(.system(size: 11)).foregroundStyle(FlowTheme.inkFaint)
             Spacer()
-            if let note {
-                FlowIconButton(symbol: note.isPinned ? "pin.fill" : "pin", help: note.isPinned ? "Unpin day" : "Pin day",
-                               tint: note.isPinned ? FlowTheme.accent : FlowTheme.inkMuted) { controller.togglePin(note) }
-                FlowIconButton(symbol: "doc.on.doc", help: "Copy day as text") {
-                    FlowFormat.copy(DayNoteExport.markdown(note)); controller.flash("Copied to clipboard")
-                }
-                Menu {
-                    Button("Export as Markdown…") {
-                        NoteExporter.save(DayNoteExport.markdown(note), suggestedName: AppStore.dayTitle(note.createdAt),
-                                          type: UTType(filenameExtension: "md") ?? .plainText, controller: controller)
-                    }
-                    Divider()
-                    Button("Delete this day…", role: .destructive) { onDelete(note) }
-                } label: { Image(systemName: "ellipsis") }
-                    .flowMenuButton().help("Day actions")
+            FlowIconButton(symbol: note.isPinned ? "pin.fill" : "pin", help: note.isPinned ? "Unpin day" : "Pin day",
+                           tint: note.isPinned ? FlowTheme.accent : FlowTheme.inkMuted) { controller.togglePin(note) }
+            FlowIconButton(symbol: "doc.on.doc", help: "Copy day as text") {
+                FlowFormat.copy(DayNoteExport.markdown(note)); controller.flash("Copied to clipboard")
             }
-        }.padding(.horizontal, 20).frame(height: 52)
+            Menu {
+                Button("Export as Markdown…") {
+                    NoteExporter.save(DayNoteExport.markdown(note), suggestedName: AppStore.dayTitle(note.createdAt),
+                                      type: UTType(filenameExtension: "md") ?? .plainText, controller: controller)
+                }
+                Divider()
+                Button("Delete this day…", role: .destructive) { onDelete(note) }
+            } label: { Image(systemName: "ellipsis") }
+                .flowMenuButton().help("Day actions")
+        }.flowPageColumn().frame(height: 52)
     }
 
     private var header: some View {
@@ -121,10 +117,10 @@ struct DayNoteView: View {
         }.padding(.bottom, 18)
     }
 
-    private var composerField: some View {
+    private func composerField(hasEntries: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
-            // Same columns as an entry: time, rail, text. The plus sits on the rail.
-            Color.clear.frame(width: 52, height: 1)
+            // Reserve the timestamp column only when there's a timeline to line up with.
+            if hasEntries { Color.clear.frame(width: 52, height: 1) }
             Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).foregroundStyle(FlowTheme.inkFaint)
                 .frame(width: 22)
             TextField(isToday ? "Write a thought…" : "Add to this day…", text: $composer, axis: .vertical)

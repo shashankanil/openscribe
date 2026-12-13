@@ -13,7 +13,7 @@ struct PhoneLinkView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: FlowLayout.settingsSpacing) {
                 connectionSection.id(SettingsTopic.pairing)
                 if enabled { phonesSection }
                 SettingsDetails(topic: .talking, symbol: "waveform",

@@ -62,6 +62,48 @@ final class ExperienceTests: XCTestCase {
 
 @MainActor
 final class ExperienceRenderingTests: XCTestCase {
+    private struct ColumnProbe: NSViewRepresentable {
+        let probe: NSView
+        func makeNSView(context: Context) -> NSView { probe }
+        func updateNSView(_ nsView: NSView, context: Context) {}
+    }
+
+    func testPageColumnsStayCenteredAndAlignedDuringResize() {
+        for limit in [FlowLayout.readableWidth, FlowLayout.wideWidth] {
+            let header = NSView(), body = NSView()
+            let host = NSHostingView(rootView: VStack(alignment: .leading, spacing: 0) {
+                ColumnProbe(probe: header).frame(height: 48).flowPageColumn(maxWidth: limit)
+                ScrollView {
+                    ColumnProbe(probe: body).frame(height: 720).flowPageBody(maxWidth: limit)
+                }
+            })
+            for width: CGFloat in [695, 1113, 1510, 695] {
+                host.frame = NSRect(x: 0, y: 0, width: width, height: 620)
+                host.layoutSubtreeIfNeeded()
+                for probe in [header, body] {
+                    let bounds = probe.convert(probe.bounds, to: host)
+                    XCTAssertEqual(bounds.width, min(limit, width - 2 * FlowLayout.pageInset), accuracy: 1)
+                    XCTAssertEqual(bounds.midX, width / 2, accuracy: 1)
+                }
+            }
+        }
+    }
+
+    func testWorkspaceSpacingAtWideAndCompactSizes() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let controller = AppController(rootURL: root)
+        controller.addShortcut(.globe, to: .holdToTalk)
+        controller.addShortcut(.mouse4, to: .holdToTalk)
+        for section in [WorkspaceSection.shortcuts, .stats, .calendar, .notes] {
+            controller.workspaceSection = section
+            for width in [900, 1318, 1660] {
+                try render(MainWorkspaceView(controller: controller), name: "\(section.rawValue)-\(width)", scheme: .dark,
+                           appearance: .darkAqua, width: CGFloat(width), height: 752)
+            }
+        }
+    }
+
     func testWorkspaceAndSetupRenderInBothAppearances() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("openscribe-visual-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }

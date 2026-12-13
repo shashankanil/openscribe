@@ -235,6 +235,35 @@ final class ShortcutEngineTests: XCTestCase {
         XCTAssertEqual(events, ["press holdToTalk", "release holdToTalk"])
     }
 
+    func testGlobeDoubleTapAndFinishStayOutOfCharacterViewer() {
+        install([.holdToTalk: [.globe]])
+        let fn = UInt64(NSEvent.ModifierFlags.function.rawValue)
+        // Two taps to lock, one to finish. OS repeats must not create an extra press.
+        for _ in 0..<3 {
+            XCTAssertTrue(center.handleKey(type: .flagsChanged, keyCode: 63, flags: fn))
+            XCTAssertTrue(center.handleKey(type: .flagsChanged, keyCode: 63, flags: fn))
+            XCTAssertTrue(center.handleKey(type: .flagsChanged, keyCode: 63, flags: 0))
+        }
+        drain()
+        XCTAssertEqual(events, Array(repeating: ["press holdToTalk", "release holdToTalk"], count: 3).flatMap { $0 })
+    }
+
+    func testUnboundGlobeAndGlobeCombinationsPassThrough() {
+        let fn = UInt64(NSEvent.ModifierFlags.function.rawValue)
+        install([:])
+        XCTAssertFalse(center.handleKey(type: .flagsChanged, keyCode: 63, flags: fn))
+        XCTAssertFalse(center.handleKey(type: .flagsChanged, keyCode: 63, flags: 0))
+        install([.dictate: [.globe]])
+        XCTAssertFalse(center.handleKey(type: .flagsChanged, keyCode: 63, flags: fn | command))
+        XCTAssertFalse(center.handleKey(type: .flagsChanged, keyCode: 63, flags: command))
+        XCTAssertTrue(center.handleKey(type: .flagsChanged, keyCode: 63, flags: fn))
+        XCTAssertFalse(center.handleKey(type: .keyDown, keyCode: UInt16(kVK_ANSI_E), flags: fn))
+        XCTAssertFalse(center.handleKey(type: .keyUp, keyCode: UInt16(kVK_ANSI_E), flags: fn))
+        XCTAssertTrue(center.handleKey(type: .flagsChanged, keyCode: 63, flags: 0))
+        drain()
+        XCTAssertEqual(events, ["press dictate", "interrupt dictate"])
+    }
+
     // MARK: Capture view
 
     func testMouseButtonsActLikeKeys() {

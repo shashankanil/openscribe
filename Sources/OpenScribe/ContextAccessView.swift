@@ -13,7 +13,7 @@ struct ContextAccessView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FlowLayout.sectionSpacing) {
+            VStack(alignment: .leading, spacing: FlowLayout.settingsSpacing) {
                 localSection.id(SettingsTopic.local)
                 cloudSection.id(SettingsTopic.cloud)
                 FlowFootnote("AI apps can search and read notes and meetings. They cannot change or delete them.")

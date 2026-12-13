@@ -23,8 +23,8 @@ struct SettingsView: View {
                     .onSubmit { if let first = SettingsTopic.matches(search).first { select(first) } }
                     .onExitCommand { search = ""; searching = false }
             }
-            .frame(maxWidth: FlowLayout.readableWidth)
-            .padding(.horizontal, FlowLayout.pageInset).padding(.top, 28).padding(.bottom, 6)
+            .flowPageColumn()
+            .padding(.top, 28).padding(.bottom, 6)
             ScrollViewReader { proxy in
                 page
                     .environment(\.settingsTarget, target)
@@ -95,7 +95,7 @@ struct SettingsView: View {
 
     private var generalTab: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: FlowLayout.settingsSpacing) {
                 FlowSettingsGroup(title: "Recording") {
                     FlowSettingsRow(title: "Microphone", symbol: "mic") {
                         HStack(spacing: 4) {
@@ -188,7 +188,7 @@ struct SettingsView: View {
 
     private var connectionsTab: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: FlowLayout.settingsSpacing) {
                 VStack(alignment: .leading, spacing: 8) {
                     FlowSectionHeader("Transcription")
                     ProviderConnectionCard(controller: controller, purpose: .speech)
@@ -265,12 +265,19 @@ struct SettingsView: View {
 
     private var shortcutsTab: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: FlowLayout.settingsSpacing) {
                 shortcutBanner
-                FlowSettingsGroup(title: "Dictation", footer: "Taps shorter than half a second are ignored, so a stray press never creates a note.") {
+                FlowSettingsGroup(title: "Dictation", footer: "Recordings shorter than half a second are ignored.") {
                     ForEach(Array(ShortcutAction.dictation.enumerated()), id: \.element) { index, action in
                         if index > 0 { FlowRowDivider() }
                         shortcutRow(action)
+                    }
+                    if ShortcutAction.dictation.contains(where: { controller.settings.shortcuts(for: $0).contains(where: \.isGlobe) }) {
+                        FlowRowDivider()
+                        FlowSettingsRow(title: "Globe key", detail: "If emoji appears, set “Press Globe key to” to “Do Nothing” in macOS. Use ⌃⌘Space for emoji.", symbol: "globe") {
+                            Link("Keyboard Settings…", destination: URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")!)
+                                .font(.callout)
+                        }
                     }
                 }
                 .id(SettingsTopic.dictation)
@@ -394,7 +401,7 @@ struct SettingsView: View {
 
     private var privacyTab: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: FlowLayout.settingsSpacing) {
                 FlowSettingsGroup(title: "On this Mac", footer: "Notes and meeting history are kept on this Mac. Syncing to OpenScribe Cloud is optional and set up in Connect AI apps.") {
                     FlowSettingsRow(title: "Notes", detail: "Saved dictations and written notes", symbol: "doc.text") {
                         Text("\(controller.notes.count)").font(.system(size: 13)).monospacedDigit().foregroundStyle(FlowTheme.inkMuted)

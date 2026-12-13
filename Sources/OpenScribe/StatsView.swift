@@ -103,7 +103,15 @@ struct StatsContent: View {
     // MARK: Tiles
 
     private var tiles: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 12)], spacing: 12) {
+        // Eight metrics always fill their rows, including at intermediate window widths.
+        ViewThatFits(in: .horizontal) {
+            metricGrid(columns: 4).frame(minWidth: 4 * 190 + 3 * 12)
+            metricGrid(columns: 2)
+        }
+    }
+
+    private func metricGrid(columns: Int) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: columns), spacing: 12) {
             StatTile(symbol: "flame.fill", title: "Current streak", value: StatsView.days(stats.currentStreak),
                      detail: "Longest \(StatsView.days(stats.longestStreak))", highlighted: stats.currentStreak > 0)
             StatTile(symbol: "calendar", title: "Active days", value: StatsView.number(stats.activeDays),
@@ -136,7 +144,7 @@ struct StatsContent: View {
         let earned = all.filter(\.earned).count
         return VStack(alignment: .leading, spacing: 8) {
             FlowSectionHeader("Badges", detail: "\(earned) of \(all.count)")
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
                 ForEach(all.sorted { ($0.earned ? 0 : 1, -$0.progress) < ($1.earned ? 0 : 1, -$1.progress) }) { BadgeCard(badge: $0) }
             }
         }
@@ -224,41 +232,36 @@ private struct BadgeCard: View {
 struct ActivityCalendar: View {
     let stats: ActivityStats
     private let gap: CGFloat = 3
-    private static let labelWidth: CGFloat = 24
-    /// Width available to the grid, so the squares grow to fill the card.
-    @State private var width: CGFloat = 0
-
-    /// The square size that fits every week across the available width, within readable bounds.
-    private func cell(weeks: Int) -> CGFloat {
-        guard width > 0, weeks > 0 else { return 11 }
-        // Leave room at the end for the last month's label, which can run past its column.
-        let available = width - Self.labelWidth - 6 - gap * CGFloat(weeks - 1) - 14
-        return min(16, max(10, available / CGFloat(weeks)))
-    }
+    private let weekdayGutter: CGFloat = 30
 
     var body: some View {
         let weeks = stats.weeks()
-        let cell = cell(weeks: weeks.count)
+        let weekdays = stats.calendar.shortWeekdaySymbols
         VStack(alignment: .leading, spacing: 8) {
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 6) {
-                        weekdayLabels(cell: cell)
-                        VStack(alignment: .leading, spacing: 4) {
-                            monthLabels(weeks, cell: cell)
-                            HStack(alignment: .top, spacing: gap) {
-                                ForEach(Array(weeks.enumerated()), id: \.offset) { index, week in
-                                    VStack(spacing: gap) {
-                                        ForEach(0..<7, id: \.self) { row in square(week[row], cell: cell) }
+            // Share the available width equally across the year. Labels never size the squares.
+            HStack(alignment: .top, spacing: gap) {
+                ForEach(weeks.indices, id: \.self) { index in
+                    VStack(spacing: gap) {
+                        Color.clear.frame(height: 14).overlay(alignment: .leading) {
+                            monthLabel(weeks, index: index)
+                        }
+                        ForEach(0..<7, id: \.self) { row in
+                            square(weeks[index][row])
+                                .aspectRatio(1, contentMode: .fit)
+                                .overlay(alignment: .leading) {
+                                    if index == 0 && row % 2 == 1 {
+                                        Text(weekdays[(row + stats.calendar.firstWeekday - 1) % 7])
+                                            .font(.system(size: 9.5)).foregroundStyle(FlowTheme.inkMuted)
+                                            .fixedSize()
+                                            .frame(width: weekdayGutter - 6, alignment: .trailing)
+                                            .offset(x: -weekdayGutter)
                                     }
-                                    .id(index)
                                 }
-                            }
                         }
                     }
                 }
-                .onAppear { proxy.scrollTo(weeks.count - 1, anchor: .trailing) }
             }
+            .padding(.leading, weekdayGutter).padding(.trailing, 18)
             HStack(spacing: 4) {
                 Spacer()
                 Text("Less").font(.system(size: 10.5)).foregroundStyle(FlowTheme.inkMuted)
@@ -269,49 +272,26 @@ struct ActivityCalendar: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
-    @ViewBuilder private func square(_ date: Date?, cell: CGFloat) -> some View {
+    @ViewBuilder private func square(_ date: Date?) -> some View {
         if let date {
             let level = stats.level(for: date)
             RoundedRectangle(cornerRadius: 2.5, style: .continuous)
                 .fill(Self.color(level))
                 .overlay(RoundedRectangle(cornerRadius: 2.5, style: .continuous)
                     .stroke(FlowTheme.ink.opacity(stats.calendar.isDate(date, inSameDayAs: stats.today) ? 0.55 : 0), lineWidth: 1))
-                .frame(width: cell, height: cell)
                 .help(tooltip(date))
         } else {
-            Color.clear.frame(width: cell, height: cell)
+            Color.clear
         }
     }
 
-    private func weekdayLabels(cell: CGFloat) -> some View {
-        let symbols = stats.calendar.shortWeekdaySymbols
-        return VStack(alignment: .trailing, spacing: gap) {
-            Color.clear.frame(height: 14)
-            ForEach(0..<7, id: \.self) { row in
-                let index = (row + stats.calendar.firstWeekday - 1) % 7
-                Text(row % 2 == 1 ? symbols[index] : "").font(.system(size: 9.5)).foregroundStyle(FlowTheme.inkMuted)
-                    .frame(height: cell)
-            }
-        }
-        .frame(width: Self.labelWidth, alignment: .trailing)
-    }
-
-    private func monthLabels(_ weeks: [[Date?]], cell: CGFloat) -> some View {
-        HStack(alignment: .top, spacing: gap) {
-            ForEach(Array(weeks.enumerated()), id: \.offset) { index, week in
-                let first = week.compactMap { $0 }.first
-                let label: String = {
-                    guard let first, index > 0 else { return "" }
-                    let previous = weeks[index - 1].compactMap { $0 }.first
-                    guard let previous, stats.calendar.component(.month, from: previous) != stats.calendar.component(.month, from: first) else { return "" }
-                    return first.formatted(.dateTime.month(.abbreviated))
-                }()
-                Text(label).font(.system(size: 9.5)).foregroundStyle(FlowTheme.inkMuted)
-                    .fixedSize().frame(width: cell, height: 14, alignment: .leading)
-            }
+    @ViewBuilder private func monthLabel(_ weeks: [[Date?]], index: Int) -> some View {
+        if index > 0, let first = weeks[index][0], let previous = weeks[index - 1][0],
+           stats.calendar.component(.month, from: first) != stats.calendar.component(.month, from: previous) {
+            Text(first.formatted(.dateTime.month(.abbreviated)))
+                .font(.system(size: 9.5)).foregroundStyle(FlowTheme.inkMuted).fixedSize()
         }
     }
 

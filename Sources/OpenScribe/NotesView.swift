@@ -461,13 +461,15 @@ struct NoteEditorView: View {
                         }
                     }
                 }
-            }.padding(.horizontal, 36).padding(.top, 28).padding(.bottom, 16)
-                .frame(maxWidth: 780, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .flowPageColumn()
+            .padding(.top, 28).padding(.bottom, 16)
+            .frame(maxHeight: .infinity, alignment: .top)
             HStack {
                 if showOriginal { Label("Original transcript · read only", systemImage: "lock").font(.system(size: 11)) }
                 Spacer()
                 Text("\(wordCount) \(wordCount == 1 ? "word" : "words")").font(.system(size: 11)).monospacedDigit()
-            }.foregroundStyle(FlowTheme.inkFaint).padding(.horizontal, 36).padding(.bottom, 18)
+            }.foregroundStyle(FlowTheme.inkFaint).flowPageColumn().padding(.bottom, 18)
         }
         .onChange(of: note) { _, _ in scheduleSave() }
         .onChange(of: controller.workspaceSection) { _, section in
@@ -509,7 +511,7 @@ struct NoteEditorView: View {
                 Button("Delete note…", role: .destructive) { showDelete = true }
             } label: { Image(systemName: "ellipsis") }
                 .flowMenuButton().help("Note actions")
-        }.padding(.horizontal, 20).frame(height: 52)
+        }.flowPageColumn().frame(height: 52)
     }
 
     private func synchronize(_ stored: VoiceNote?) {

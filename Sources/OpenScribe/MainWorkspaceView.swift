@@ -209,7 +209,7 @@ struct MainWorkspaceView: View {
     @ViewBuilder private var banners: some View {
         let meetings = controller.meetings
         let calendarTitle = controller.calendar.trackedTitle
-        VStack(spacing: 8) {
+        Group {
             setupBanner
             if let error = controller.store.storageError, section == .notes || section.isSettings {
                 FlowBanner(symbol: "externaldrive.badge.exclamationmark", tint: FlowTheme.warning,
@@ -249,8 +249,8 @@ struct MainWorkspaceView: View {
                 }
             }
         }
-        .padding(.horizontal, FlowLayout.pageInset)
-        .padding(.top, 14)
+        .flowPageColumn(maxWidth: section.isSettings ? FlowLayout.readableWidth : FlowLayout.wideWidth)
+        .padding(.top, 10)
         .animation(FlowTheme.spring, value: controller.hasFailedRecording)
         .animation(FlowTheme.spring, value: meetings.occupiesCapture)
     }

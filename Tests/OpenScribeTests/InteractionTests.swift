@@ -3,6 +3,29 @@ import XCTest
 @testable import OpenScribe
 
 final class InteractionTests: XCTestCase {
+    @MainActor
+    func testEmojiSearchIsNeverAPasteDestination() async throws {
+        for target in ["com.apple.CharacterPaletteIM", "com.apple.inputmethod.EmojiFunctionRowItem"] {
+            do {
+                try await TextInjector.paste("test", into: target)
+                XCTFail("Unexpected paste to the emoji picker")
+            } catch TextInjectorError.characterViewerOpen {}
+        }
+        XCTAssertFalse(CharacterViewer.isPicker("com.apple.TextEdit"))
+        XCTAssertFalse(CharacterViewer.isPicker(nil))
+    }
+
+    func testNonactivatingEmojiPanelBlocksPasteOnlyWhileVisible() {
+        func panel(pid: Int, width: Int = 320, alpha: Double = 1) -> [String: Any] {
+            [kCGWindowOwnerPID as String: NSNumber(value: pid),
+             kCGWindowBounds as String: ["Width": NSNumber(value: width), "Height": NSNumber(value: 240)],
+             kCGWindowAlpha as String: NSNumber(value: alpha)]
+        }
+        XCTAssertTrue(CharacterViewer.hasVisiblePanel([panel(pid: 5), panel(pid: 9)], ownedBy: [9]))
+        XCTAssertFalse(CharacterViewer.hasVisiblePanel([panel(pid: 5), panel(pid: 9, width: 2), panel(pid: 9, alpha: 0)], ownedBy: [9]))
+        XCTAssertFalse(CharacterViewer.hasVisiblePanel([], ownedBy: [9]))
+    }
+
     func testSnippetsMatchWholeUtterancesAndPreserveExactExpansion() {
         let snippets = [VoiceSnippet(trigger: "my signature", replacement: "Regards,\nAlex")]
         XCTAssertEqual(VoiceSnippet.expansion(for: " My  signature. ", snippets: snippets), "Regards,\nAlex")
