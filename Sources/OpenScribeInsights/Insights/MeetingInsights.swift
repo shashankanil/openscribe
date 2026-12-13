@@ -169,6 +169,8 @@ public struct MeetingInsights: Codable, Equatable, Sendable {
     public var followUpEmails: [FollowUpEmail] = []
     public var carryOverResolutions: [CarryOverResolution] = []
     public var talkTime: [TalkTime] = []
+    /// Older summaries did not distinguish audio tracks from individual voices.
+    public var talkTimeIsEstimated: Bool?
     public var generatedBy: String = ""
     public var generatedAt: Date = Date()
 

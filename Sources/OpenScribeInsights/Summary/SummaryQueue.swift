@@ -358,6 +358,7 @@ public actor SummaryCoordinator {
             else if profile.isUser, let user = job.context.userName { names[profile.id] = user }
         }
         insights.talkTime = TalkTimeCalculator.compute(job.transcript, names: names)
+        insights.talkTimeIsEstimated = job.transcript.turns.isEmpty
         if !job.invitees.isEmpty {
             insights.attendees = AttendanceMatcher.reconcile(invitees: job.invitees, speakerNames: names, talk: insights.talkTime)
         }

@@ -131,6 +131,78 @@ final class MeetingDocumentTests: XCTestCase {
         }
     }
 
+    private var speakers: [MeetingInsights.TalkTime] {
+        [
+            .init(speakerId: "M2", name: nil, seconds: 126, share: 0.09),
+            .init(speakerId: "M1", name: "Ravi", seconds: 350, share: 0.25),
+            .init(speakerId: "S1", name: "Mira Sharma", seconds: 756, share: 0.54),
+            .init(speakerId: "S2", name: "Samira Kaur", seconds: 168, share: 0.12)
+        ]
+    }
+
+    func testTalkTimeRanksVoicesAndRecognizesUserWhenAnotherSpeakerLeads() {
+        var insights = MeetingInsights()
+        insights.talkTime = speakers
+        let data = MeetingParticipation(record: sample(), insights: insights)
+        XCTAssertFalse(data.estimated)
+        XCTAssertEqual(data.rows.map(\.speakerId), ["S1", "M1", "S2", "M2"])
+        XCTAssertEqual(data.leader, "S1")
+        XCTAssertEqual(data.userID, "M1")
+        XCTAssertEqual(data.label(data.rows[0]), "Mira Sharma")
+        XCTAssertEqual(data.label(data.rows[3]), "Speaker M2")
+        insights.talkTime[1].seconds = 756
+        XCTAssertNil(MeetingParticipation(record: sample(), insights: insights).leader)
+        insights.talkTime = [.init(speakerId: "M1", name: nil, seconds: 14, share: 1)]
+        let solo = MeetingParticipation(record: sample(), insights: insights)
+        XCTAssertEqual(solo.label(solo.rows[0]), "You")
+        XCTAssertNil(solo.leader)
+    }
+
+    func testEstimateGroupsSourcesAndExcludesRemovedText() {
+        var record = sample()
+        record.systemLabel = "Remote team"
+        record.segments[0].text = ""
+        let data = MeetingParticipation(record: record, insights: nil)
+        XCTAssertTrue(data.estimated)
+        XCTAssertNil(data.userID)
+        XCTAssertNil(data.leader)
+        XCTAssertEqual(data.rows, [.init(speakerId: "system", name: "Remote team", seconds: 15, share: 1)])
+        record.segments[1].text = "  \n"
+        XCTAssertTrue(MeetingParticipation(record: record, insights: nil).rows.isEmpty)
+    }
+
+    func testOlderSummariesRecoverVoiceDetailWithoutResummarizing() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppController(rootURL: root)
+        for measured in [false, true] {
+            let record = sample()
+            let workspace = app.intelligence.workspace(for: record.id)
+            try FileManager.default.createDirectory(at: workspace.directory, withIntermediateDirectories: true)
+            var insights = MeetingInsights()
+            insights.talkTime = measured ? speakers : [
+                .init(speakerId: "M1", name: nil, seconds: 15, share: 0.5),
+                .init(speakerId: "S1", name: "Mira", seconds: 15, share: 0.5)
+            ]
+            try workspace.save(insights)
+            let transcript = InsightsTranscript(entries: [], duration: 30, turns: measured
+                ? [.init(speakerId: "S1", track: "system", start: 1, end: 15)] : [])
+            try JSONEncoder().encode(transcript).write(to: workspace.transcriptJSON)
+            let loaded = try XCTUnwrap(app.intelligence.insights(for: record.id))
+            XCTAssertEqual(loaded.talkTimeIsEstimated, !measured)
+            let data = MeetingParticipation(record: record, insights: loaded)
+            XCTAssertEqual(data.estimated, !measured)
+            XCTAssertEqual(data.rows.count, measured ? 4 : 2)
+            if measured {
+                app.intelligence.nameVoice(meetingID: record.id, speakerID: "S1", name: "Mira")
+                XCTAssertEqual(workspace.loadInsights()?.talkTime.first { $0.speakerId == "S1" }?.name, "Mira")
+            } else {
+                XCTAssertEqual(data.rows.map(\.name), ["Microphone", "Mira · System audio"])
+                XCTAssertNil(data.userID)
+            }
+        }
+    }
+
     func testDocumentLayoutAtCompactAndWideWidths() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -139,6 +211,7 @@ final class MeetingDocumentTests: XCTestCase {
         let record = sample()
         try app.meetings.store.save(record)
         var insights = MeetingInsights()
+        insights.talkTime = speakers
         insights.overview = record.summary?.overview.first?.text
         insights.topics = [
             .init(id: "setup", title: "First recording", summary: "New users connected their microphones but struggled to find their first shortcut.", start: 0, end: 312, sentiment: .mixed),

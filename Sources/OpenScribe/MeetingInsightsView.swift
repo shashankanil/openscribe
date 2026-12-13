@@ -192,17 +192,12 @@ struct InsightsSummaryView: View {
     var openActions: () -> Void
 
     @State private var expandedEmail: Int? = 0
-    var narrow: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             overviewCard
             numbers
-            let layout = narrow ? AnyLayout(VStackLayout(spacing: 16)) : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
-            layout {
-                talkTime.frame(maxWidth: .infinity)
-                tone.frame(maxWidth: .infinity)
-            }
+            tone
             if !insights.followUpEmails.isEmpty { drafts }
             footer
         }
@@ -258,38 +253,7 @@ struct InsightsSummaryView: View {
         }
     }
 
-    // MARK: Talk time and tone
-
-    private var talkTime: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionHeading(title: "Talk time") { Text("Measured on this Mac").font(.system(size: 11)).foregroundStyle(FlowTheme.inkFaint) }
-            VStack(alignment: .leading, spacing: 12) {
-                let top = insights.talkTime.map(\.seconds).max() ?? 1
-                ForEach(Array(insights.talkTime.enumerated()), id: \.element.speakerId) { index, entry in
-                    TalkTimeRow(entry: entry, color: InsightsStyle.speakerPalette[index % InsightsStyle.speakerPalette.count],
-                                isUser: index == 0 && entry.speakerId.hasPrefix("M"), fraction: entry.seconds / max(top, 1)) { name in
-                        intelligence.nameVoice(meetingID: record.id, speakerID: entry.speakerId, name: name)
-                    }
-                }
-                if insights.talkTime.isEmpty {
-                    Text("Talk time appears once speakers are detected.").font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted)
-                }
-                if let attendance = attendanceLine {
-                    Label(attendance, systemImage: "checkmark").font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted)
-                }
-            }
-            .flowCard(padding: 16)
-        }
-    }
-
-    private var attendanceLine: String? {
-        guard let invitees = record.invitees, !invitees.isEmpty else { return nil }
-        let missing = AttendanceMatcher.noShows(insights.attendees, invitees: invitees).map(\.name)
-        let joined = invitees.count - missing.count
-        var line = "\(joined) of \(invitees.count) invitees joined."
-        if !missing.isEmpty { line += " \(ListFormatter.localizedString(byJoining: missing)) didn’t." }
-        return line
-    }
+    // MARK: Tone
 
     private var tone: some View {
         let duration = insights.timelineDuration(for: record)
@@ -758,11 +722,107 @@ enum DueDate {
     }
 }
 
+/// Share is of all speech, including simultaneous voices. A track may contain several people.
+struct MeetingParticipation {
+    let rows: [MeetingInsights.TalkTime]
+    let estimated: Bool
+    let userID: String?
+
+    init(record: MeetingRecord, insights: MeetingInsights?) {
+        let saved = insights?.talkTime.filter { $0.seconds.isFinite && $0.seconds > 0 } ?? []
+        if !saved.isEmpty {
+            let bySource = insights?.talkTimeIsEstimated == true
+            estimated = bySource
+            rows = saved.map { entry in
+                guard bySource else { return entry }
+                // The no-diarization path uses M1 and S1 for whole tracks. Preserve saved names.
+                let source = entry.speakerId.hasPrefix("M") ? record.microphoneLabel : record.systemLabel
+                var row = entry
+                row.name = entry.name.map { $0 == source ? source : "\($0) · \(source)" } ?? source
+                return row
+            }.sorted { $0.seconds == $1.seconds ? $0.speakerId < $1.speakerId : $0.seconds > $1.seconds }
+            // Match the primary microphone voice even when someone else spoke for longer.
+            userID = bySource ? nil : rows.first { $0.speakerId.hasPrefix("M") }?.speakerId
+        } else {
+            let entries = record.segments.compactMap { segment -> InsightsTranscript.Entry? in
+                guard !segment.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                return .init(id: segment.id, start: segment.start, end: segment.start + segment.duration,
+                             track: segment.track, text: segment.text)
+            }
+            rows = TalkTimeCalculator.compute(.init(entries: entries, duration: record.duration),
+                                              names: ["microphone": record.microphoneLabel, "system": record.systemLabel])
+            estimated = true
+            userID = nil
+        }
+    }
+
+    var leader: String? {
+        guard !estimated, rows.count > 1, rows[0].seconds.rounded() > rows[1].seconds.rounded() else { return nil }
+        return rows[0].speakerId
+    }
+
+    func label(_ entry: MeetingInsights.TalkTime) -> String {
+        let name = entry.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let name, !name.isEmpty { return name }
+        return entry.speakerId == userID ? "You" : "Speaker \(entry.speakerId)"
+    }
+}
+
+struct MeetingTalkTime: View {
+    let record: MeetingRecord
+    let insights: MeetingInsights?
+    let narrow: Bool
+    let onName: (String, String) -> Void
+    @State private var showAll = false
+
+    var body: some View {
+        let data = MeetingParticipation(record: record, insights: insights)
+        let count = data.rows.count
+        if count > 0 {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeading(title: "Talk time", detail: data.estimated ? "Estimated by audio source"
+                               : count == 1 ? "1 speaker" : "\(count) speakers") {
+                    if count > 3 {
+                        Button(showAll ? "Show fewer" : "Show all \(count)") { showAll.toggle() }
+                            .font(.system(size: 12, weight: .medium)).buttonStyle(.plain).foregroundStyle(FlowTheme.accent)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 9) {
+                    ForEach(Array(data.rows.prefix(showAll ? count : 3).enumerated()), id: \.element.speakerId) { index, entry in
+                        TalkTimeRow(entry: entry, label: data.label(entry),
+                                    color: InsightsStyle.speakerPalette[index % InsightsStyle.speakerPalette.count],
+                                    isUser: entry.speakerId == data.userID, leading: entry.speakerId == data.leader,
+                                    narrow: narrow, canName: !data.estimated) { name in
+                            onName(entry.speakerId, name)
+                        }
+                    }
+                    if data.estimated {
+                        Text("Based on transcript sections. A source can include several people or pauses.")
+                            .font(.system(size: 11)).foregroundStyle(FlowTheme.inkMuted)
+                    }
+                }
+                .flowCard(padding: 12)
+            }
+            .onChange(of: record.id) { _, _ in showAll = false }
+        }
+        if let insights, let invitees = record.invitees, !invitees.isEmpty {
+            let missing = AttendanceMatcher.noShows(insights.attendees, invitees: invitees).map(\.name)
+            let joined = invitees.count - missing.count
+            let absent = missing.isEmpty ? "" : " \(ListFormatter.localizedString(byJoining: missing)) didn’t."
+            Label("\(joined) of \(invitees.count) invitees joined.\(absent)", systemImage: "checkmark")
+                .font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkMuted)
+        }
+    }
+}
+
 private struct TalkTimeRow: View {
     let entry: MeetingInsights.TalkTime
+    let label: String
     let color: Color
     let isUser: Bool
-    let fraction: Double
+    let leading: Bool
+    let narrow: Bool
+    let canName: Bool
     let onName: (String) -> Void
     @State private var naming = false
     @State private var draft = ""
@@ -770,36 +830,57 @@ private struct TalkTimeRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
-                InitialsAvatar(name: entry.name, color: color, size: 18)
-                Text(entry.name ?? "Speaker \(entry.speakerId)").font(.system(size: 13))
-                if isUser { Text("(you)").font(.system(size: 12)).foregroundStyle(FlowTheme.inkFaint) }
-                if entry.name == nil {
-                    Button("Who is this?") { naming = true }
-                        .buttonStyle(.plain).font(.system(size: 11, weight: .semibold)).foregroundStyle(FlowTheme.accent)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(FlowTheme.accentSoft, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                        .popover(isPresented: $naming, arrowEdge: .bottom) { namePopover }
+                HStack(spacing: 6) {
+                    InitialsAvatar(name: label, color: color, size: 20)
+                    Text(label).font(.system(size: 13, weight: leading ? .semibold : .regular))
+                        .lineLimit(1).help(label)
+                    if isUser && label != "You" {
+                        Text("(you)").font(.system(size: 11)).foregroundStyle(FlowTheme.inkMuted).fixedSize()
+                    }
+                    if canName {
+                        Button {
+                            draft = entry.name ?? ""
+                            naming = true
+                        } label: {
+                            Image(systemName: "pencil").font(.system(size: 12)).frame(width: 18, height: 20)
+                        }
+                        .buttonStyle(.plain).foregroundStyle(FlowTheme.inkMuted)
+                        .help("Name this voice").accessibilityLabel("Rename \(label)")
+                        .popover(isPresented: $naming) { namePopover }
+                    }
                 }
-                Spacer()
-                Text(FlowFormat.duration(entry.seconds)).font(.system(size: 12)).monospacedDigit().foregroundStyle(FlowTheme.inkMuted)
-                Text("\(Int((entry.share * 100).rounded()))%").font(.system(size: 12, weight: .semibold)).monospacedDigit().frame(width: 38, alignment: .trailing)
+                .frame(width: narrow ? nil : 186, alignment: .leading)
+                if narrow { Spacer(minLength: 0) } else { bar }
+                Text(FlowFormat.duration(entry.seconds)).font(.system(size: 12)).monospacedDigit()
+                    .foregroundStyle(FlowTheme.inkMuted).frame(width: 58, alignment: .trailing)
+                Text(entry.share < 0.005 ? "<1%" : entry.share.formatted(.percent.precision(.fractionLength(0))))
+                    .font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                    .foregroundStyle(leading ? FlowTheme.accent : FlowTheme.ink)
+                    .frame(width: 42, alignment: .trailing)
             }
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(FlowTheme.surfaceMuted)
-                    Capsule().fill(color).frame(width: max(4, geometry.size.width * fraction))
-                }
-            }
-            .frame(height: 5)
+            if narrow { bar }
         }
-        .contextMenu { Button("Name this voice…") { naming = true } }
+        .contextMenu {
+            if canName { Button("Name this voice…") { draft = entry.name ?? ""; naming = true } }
+        }
+    }
+
+    private var bar: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Capsule().fill(FlowTheme.surfaceMuted)
+                Capsule().fill(color).frame(width: max(2, geometry.size.width * entry.share))
+            }
+        }
+        .frame(height: 6)
+        .accessibilityHidden(true)
     }
 
     private var namePopover: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Who is this voice?").font(.system(size: 13, weight: .semibold))
             TextField("Name", text: $draft).flowField().frame(width: 220).onSubmit(save)
-            Text("The voice is remembered on this Mac, so they’re named automatically next time.")
+            Text("This name is saved for this meeting. Enable Remember voices to recognize this speaker in future meetings.")
                 .font(.system(size: 11)).foregroundStyle(FlowTheme.inkMuted).frame(width: 220, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {

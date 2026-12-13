@@ -248,6 +248,7 @@ final class SummaryCoordinatorTests: XCTestCase {
         XCTAssertEqual(queue.state("m1")?.phase, .done)
         let insights = try XCTUnwrap(saved.value["m1"])
         XCTAssertEqual(insights.topics.count, 2)
+        XCTAssertEqual(insights.talkTimeIsEstimated, sampleTranscript().turns.isEmpty)
         XCTAssertEqual(insights.talkTime.first { $0.speakerId == "M1" }?.name, "Shashank")
         XCTAssertEqual(insights.talkTime.first { $0.speakerId == "S1" }?.name, "Priya")
         XCTAssertNotNil(InsightsWorkspace(meetingDirectory: root.appendingPathComponent("m1")).loadInsights())

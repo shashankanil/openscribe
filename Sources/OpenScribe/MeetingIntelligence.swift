@@ -260,7 +260,14 @@ final class MeetingIntelligence: ObservableObject {
 
     func insights(for id: UUID) -> MeetingInsights? {
         if let cached = insightsCache[id] { return cached }
-        let loaded = workspace(for: id).loadInsights()
+        let workspace = workspace(for: id)
+        var loaded = workspace.loadInsights()
+        // On older meetings the saved turns identify whether the times came from individual voices.
+        if loaded?.talkTimeIsEstimated == nil, loaded?.talkTime.isEmpty == false,
+           let data = try? Data(contentsOf: workspace.transcriptJSON),
+           let transcript = try? JSONDecoder().decode(InsightsTranscript.self, from: data) {
+            loaded?.talkTimeIsEstimated = transcript.turns.isEmpty
+        }
         insightsCache.updateValue(loaded, forKey: id)
         return loaded
     }

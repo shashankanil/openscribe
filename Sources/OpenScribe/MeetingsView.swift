@@ -544,6 +544,11 @@ struct MeetingDetailView: View {
                                 withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("decisions", anchor: .top) }
                             }
                         }
+                        if !isActive {
+                            MeetingTalkTime(record: record, insights: insights, narrow: area.size.width < 520) { id, name in
+                                intelligence.nameVoice(meetingID: record.id, speakerID: id, name: name)
+                            }
+                        }
                         if let summary = record.editedSummary ?? generated {
                             MeetingEditor(title: "Summary", prompt: "Write a summary…",
                                           text: Binding(get: { summary }, set: { meetings.store.edit(record.id, \.editedSummary, text: $0) }),
@@ -599,11 +604,10 @@ struct MeetingDetailView: View {
                                 openSettings: controller.openSettings, narrow: narrow)
                 .id("actions")
             Divider()
-            DisclosureGroup("Highlights, speakers & follow-ups", isExpanded: $showInsights) {
+            DisclosureGroup("Highlights, tone & follow-ups", isExpanded: $showInsights) {
                 if showInsights {
                     InsightsSummaryView(record: record, insights: insights, intelligence: intelligence, playback: playback,
-                                        openActions: { withAnimation { proxy.scrollTo("actions", anchor: .top) } },
-                                        narrow: narrow).padding(.top, 14)
+                                        openActions: { withAnimation { proxy.scrollTo("actions", anchor: .top) } }).padding(.top, 14)
                 }
             }
         }
