@@ -78,7 +78,7 @@ final class MeetingDocumentTests: XCTestCase {
         insights.topics = [.init(id: "a", title: "Setup", summary: "We tested onboarding.", start: 0, end: 10),
                            .init(id: "b", title: "Launch", summary: "We reviewed timing.", start: 10, end: 60)]
         insights.actionItems = [.init(id: "t", text: "Test the release", owner: "Sam", due: "2026-12-20")]
-        XCTAssertEqual(insights.document, "Planning update.\n\n### Setup\nWe tested onboarding.\n\n### Launch\nWe reviewed timing.\n\n### Action items\n- Test the release · Sam · 2026-12-20")
+        XCTAssertEqual(insights.document, "Planning update.\n\n### Setup\nWe tested onboarding.\n\n### Launch\nWe reviewed timing.\n\n### Action items\n- Test the release · Sam · \(DueDate.short("2026-12-20")!)")
     }
 
     func testFormattingAndRightSidePlacement() {
@@ -201,6 +201,18 @@ final class MeetingDocumentTests: XCTestCase {
                 XCTAssertNil(data.userID)
             }
         }
+    }
+
+    func testSummaryPeopleUseTalkTimeNamesAndColours() {
+        var insights = MeetingInsights()
+        insights.talkTime = speakers
+        let people = MeetingPeople(record: sample(), insights: insights)
+        // Decisions arrive as speaker IDs, sometimes mixed with names the model already resolved.
+        XCTAssertEqual(people.names(["S1", "M1", "M2", "Ravi", "Bob"]), ["Mira Sharma", "Ravi", "Speaker M2", "Bob"])
+        XCTAssertEqual(people.name("samira kaur"), "Samira Kaur")
+        XCTAssertEqual(people.color("S1"), InsightsStyle.speakerPalette[0])
+        XCTAssertEqual(people.color("Ravi"), InsightsStyle.speakerPalette[1])
+        XCTAssertEqual(people.color("Bob"), FlowTheme.accent)
     }
 
     func testDocumentLayoutAtCompactAndWideWidths() throws {

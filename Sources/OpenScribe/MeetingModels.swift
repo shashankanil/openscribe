@@ -239,7 +239,7 @@ extension MeetingInsights {
             blocks.append("### \(topic.title)\n\(topic.summary)")
         }
         let actions = actionItems.map { item in
-            [item.text, item.owner, item.due ?? item.dueText].compactMap { $0 }.joined(separator: " · ")
+            [item.text, item.owner, item.due.flatMap(DueDate.short) ?? item.due ?? item.dueText].compactMap { $0 }.joined(separator: " · ")
         }
         for (heading, lines) in [("Decisions", decisions.map(\.text)), ("Action items", actions),
                                  ("Open questions", openQuestions.map(\.text)), ("Deferred", parkingLot.map(\.text))] where !lines.isEmpty {

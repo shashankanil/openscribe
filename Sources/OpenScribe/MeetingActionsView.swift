@@ -22,15 +22,19 @@ struct InsightsActionsView: View {
     private func ref(_ item: MeetingInsights.ActionItem) -> String { "\(meetingID)/\(item.id)" }
     private func play(_ seconds: Double) { Task { await playback.play(meetingID: record.id, from: seconds) } }
     private func topicTitle(_ id: String?) -> String? { insights.topics.first { $0.id == id }?.title }
+    private var people: MeetingPeople { MeetingPeople(record: record, insights: insights) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 28) {
             actionItems(connected: connected)
             decisions.id("decisions")
+            // Empty lists add a card that says nothing; show only what was left open.
             let layout = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16)) : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
             layout {
-                openList(title: "Open questions", items: insights.openQuestions, symbol: "questionmark.circle", verb: "Raised")
-                    .frame(maxWidth: .infinity)
+                if !insights.openQuestions.isEmpty {
+                    openList(title: "Open questions", items: insights.openQuestions, symbol: "questionmark.circle", verb: "Raised")
+                        .frame(maxWidth: .infinity)
+                }
                 if !insights.parkingLot.isEmpty {
                     openList(title: "Parking lot", items: insights.parkingLot, symbol: "bookmark", verb: "Parked")
                         .frame(maxWidth: .infinity)
@@ -64,9 +68,14 @@ struct InsightsActionsView: View {
                 Text("Action items").font(.system(size: 15, weight: .semibold))
                 Text("\(insights.actionItems.count)").font(.system(size: 12)).foregroundStyle(FlowTheme.inkFaint)
                 Spacer()
-                Text(connected.isEmpty ? "Connect Linear, Jira or Plain in Settings to create tickets"
-                     : "\(suggestions) ticket\(suggestions == 1 ? "" : "s") suggested · nothing is created until you confirm")
-                    .font(.system(size: 11)).foregroundStyle(FlowTheme.inkFaint)
+                if connected.isEmpty {
+                    // One entry point for the whole list, instead of the same button on every row.
+                    Button("Connect Linear, Jira or Plain…") { openSettings(.tickets) }.buttonStyle(.flow(.ghost, size: .small))
+                        .help("Connect a tracker in Settings to create tickets from action items")
+                } else {
+                    Text("\(suggestions) ticket\(suggestions == 1 ? "" : "s") suggested · nothing is created until you confirm")
+                        .font(.system(size: 11)).foregroundStyle(FlowTheme.inkFaint)
+                }
             }
             if insights.actionItems.isEmpty {
                 Text("No action items in this meeting.").font(.system(size: 12.5)).foregroundStyle(FlowTheme.inkMuted).flowCard(padding: 14)
@@ -75,8 +84,9 @@ struct InsightsActionsView: View {
                     ForEach(Array(insights.actionItems.enumerated()), id: \.element.id) { index, item in
                         if index > 0 { Rectangle().fill(FlowTheme.line).frame(height: 1) }
                         ActionItemRow(item: item, topic: topicTitle(item.topicId), memory: items[ref(item)],
+                                      ownerColor: item.owner.map(people.color) ?? FlowTheme.accent,
                                       connected: connected, onToggle: { done in intelligence.setItemStatus(done ? .resolved : .open, ref: ref(item)) },
-                                      onPlay: play, onCreate: { ticketItem = item }, openSettings: { openSettings(.tickets) }, narrow: narrow)
+                                      onPlay: play, onCreate: { ticketItem = item }, narrow: narrow)
                     }
                 }
                 .background(FlowTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -124,7 +134,7 @@ struct InsightsActionsView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(decision.text).font(.system(size: 13)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                                 if !decision.madeBy.isEmpty {
-                                    Text(ListFormatter.localizedString(byJoining: decision.madeBy)).font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkFaint)
+                                    Text(ListFormatter.localizedString(byJoining: people.names(decision.madeBy))).font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkFaint)
                                 }
                             }
                             Spacer()
@@ -188,7 +198,7 @@ struct InsightsActionsView: View {
                             .foregroundStyle(Color(red: 0.27, green: 0.47, blue: 0.70)).padding(.top, 2)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(item.text).font(.system(size: 13)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                            if let by = item.raisedBy { Text("\(verb) by \(by)").font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkFaint) }
+                            if let by = item.raisedBy { Text("\(verb) by \(people.name(by))").font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkFaint) }
                         }
                         Spacer()
                         if let at = item.at { PlayChip(seconds: at) { play(at) } }
@@ -199,6 +209,34 @@ struct InsightsActionsView: View {
             .background(FlowTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(FlowTheme.line, lineWidth: 1))
         }
+    }
+}
+
+/// Speaker IDs from the summary (M1, S2) shown as the names and colours used in Talk time.
+struct MeetingPeople {
+    private let participation: MeetingParticipation
+
+    init(record: MeetingRecord, insights: MeetingInsights?) {
+        participation = MeetingParticipation(record: record, insights: insights)
+    }
+
+    private func index(of raw: String) -> Int? {
+        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return participation.rows.firstIndex { $0.speakerId == key }
+            ?? participation.rows.firstIndex { participation.label($0).localizedCaseInsensitiveCompare(key) == .orderedSame }
+    }
+
+    func name(_ raw: String) -> String {
+        index(of: raw).map { participation.label(participation.rows[$0]) } ?? raw
+    }
+
+    func names(_ raw: [String]) -> [String] {
+        var seen = Set<String>()
+        return raw.map(name).filter { seen.insert($0.lowercased()).inserted }
+    }
+
+    func color(_ raw: String) -> Color {
+        index(of: raw).map { InsightsStyle.speakerPalette[$0 % InsightsStyle.speakerPalette.count] } ?? FlowTheme.accent
     }
 }
 
@@ -230,11 +268,11 @@ private struct ActionItemRow: View {
     let item: MeetingInsights.ActionItem
     let topic: String?
     let memory: MeetingMemory.Item?
+    let ownerColor: Color
     let connected: Set<MeetingInsights.TicketPlatform>
     let onToggle: (Bool) -> Void
     let onPlay: (Double) -> Void
     let onCreate: () -> Void
-    let openSettings: () -> Void
 
     var narrow: Bool
 
@@ -257,7 +295,7 @@ private struct ActionItemRow: View {
                 HStack(spacing: 8) {
                     if let owner = item.owner {
                         HStack(spacing: 5) {
-                            InitialsAvatar(name: owner, color: FlowTheme.accent, size: 16)
+                            InitialsAvatar(name: owner, color: ownerColor, size: 16)
                             Text(owner).font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted)
                         }
                     }
@@ -271,13 +309,16 @@ private struct ActionItemRow: View {
                         .padding(.horizontal, 7).padding(.vertical, 3)
                         .background(FlowTheme.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
-                if narrow { ticketColumn }
+                if narrow, hasTicketColumn { ticketColumn }
             }
             Spacer(minLength: 0)
-            if !narrow { ticketColumn }
+            if !narrow, hasTicketColumn { ticketColumn }
         }
         .padding(.horizontal, 16).padding(.vertical, 13)
     }
+
+    /// Without a connected tracker the list header offers the connection, so rows stay quiet.
+    private var hasTicketColumn: Bool { memory?.ticket != nil || !connected.isEmpty }
 
     private func chip(symbol: String, text: String, faint: Bool = false) -> some View {
         HStack(spacing: 4) {
@@ -306,8 +347,6 @@ private struct ActionItemRow: View {
                 }
                 .buttonStyle(.plain).help("Open \(ticket.key) in \(TicketPlatformStyle.name(ticket.platform))")
                 Text("Created from this meeting").font(.system(size: 11)).foregroundStyle(FlowTheme.success)
-            } else if connected.isEmpty {
-                Button("Connect a tracker…", action: openSettings).buttonStyle(.flow(.ghost, size: .small))
             } else if let suggestion {
                 Button(action: onCreate) {
                     HStack(spacing: 6) { PlatformMark(platform: suggestion); Text("Create ticket…") }

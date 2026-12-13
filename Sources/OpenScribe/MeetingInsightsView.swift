@@ -453,6 +453,7 @@ struct TopicTimeline: View {
     var onPlay: (Double) -> Void
 
     var detailed = true
+    @State private var compactWidth: CGFloat = 0
     private let laneLabelWidth: CGFloat = 70
     /// About 60 points per 5 minutes reads well; short meetings stretch to fill the width instead.
     private func scale(for width: CGFloat) -> CGFloat {
@@ -464,18 +465,20 @@ struct TopicTimeline: View {
         if detailed {
             fullTimeline
         } else {
-            GeometryReader { geometry in
-                let count = CGFloat(max(1, insights.topics.count))
-                let width = max(120, (geometry.size.width - 6 * (count - 1)) / count)
-                ScrollView(.horizontal) {
-                    HStack(spacing: 6) {
-                        ForEach(insights.topics) { topic in
-                            topicButton(topic, width: width)
-                        }
+            let count = CGFloat(max(1, insights.topics.count))
+            let width = max(120, (compactWidth - 6 * (count - 1)) / count)
+            // Narrow cards wrap the title onto a second line instead of cutting it to a few words.
+            let lines = width < 230 ? 2 : 1
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(insights.topics) { topic in
+                        topicButton(topic, width: width, lines: lines)
                     }
                 }
             }
-            .frame(height: 56)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: lines == 2 ? 70 : 56)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { compactWidth = $0 }
         }
     }
 
@@ -552,12 +555,13 @@ struct TopicTimeline: View {
         }
     }
 
-    private func topicButton(_ topic: MeetingInsights.Topic, width: CGFloat) -> some View {
+    private func topicButton(_ topic: MeetingInsights.Topic, width: CGFloat, lines: Int = 1) -> some View {
         let playing = playhead.map { $0 >= topic.start && $0 < topic.end } ?? false
         let isSelected = topic.id == selected
         return Button { selected = isSelected ? nil : topic.id } label: {
             VStack(alignment: .leading, spacing: 2) {
-                Text(topic.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                Text(topic.title).font(.system(size: 12, weight: .semibold)).lineLimit(lines)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text("\(InsightsStyle.stamp(topic.start)) – \(InsightsStyle.stamp(topic.end))").lineLimit(1)
                     .font(.system(size: 10.5)).monospacedDigit().foregroundStyle(FlowTheme.inkMuted)
                 Spacer(minLength: 0)
@@ -565,7 +569,7 @@ struct TopicTimeline: View {
             }
             .foregroundStyle(FlowTheme.ink)
             .padding(.horizontal, 9).padding(.top, 7).padding(.bottom, 6)
-            .frame(width: width, height: 50, alignment: .leading)
+            .frame(width: width, height: lines == 2 ? 64 : 50, alignment: .leading)
             .background(isSelected || playing ? FlowTheme.accentSoft : FlowTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(isSelected ? FlowTheme.accent : FlowTheme.line, lineWidth: isSelected ? 1.5 : 1))
             .contentShape(Rectangle())
