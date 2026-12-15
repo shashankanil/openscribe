@@ -6,6 +6,7 @@ import SwiftUI
 final class MeetingNotesPanel: NSPanel {
     let meetingID: UUID
     let selection = MeetingPanelSelection()
+    private let store: MeetingStore
     var onClose: (() -> Void)?
     private var compactFrame: NSRect?
 
@@ -32,6 +33,7 @@ final class MeetingNotesPanel: NSPanel {
     @MainActor
     init(controller: AppController, meetingID: UUID) {
         self.meetingID = meetingID
+        store = controller.meetings.store
         super.init(contentRect: NSRect(x: 0, y: 0, width: 540, height: 580),
                    styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel],
                    backing: .buffered, defer: false)
@@ -74,6 +76,8 @@ final class MeetingNotesPanel: NSPanel {
 
     override func close() {
         NotificationCenter.default.removeObserver(self, name: NSWindow.didEndSheetNotification, object: self)
+        store.rename(meetingID, to: selection.title)
+        selection.title = nil
         makeFirstResponder(nil)
         super.close()
         onClose?()
@@ -84,38 +88,36 @@ final class MeetingNotesPanel: NSPanel {
 @MainActor
 final class MeetingPanelSelection: ObservableObject {
     @Published var transcript = false
+    @Published var title: String?
 }
 
 /// An untouched title always follows the record, even if the other window just renamed it.
 struct MeetingTitleField: View {
-    @ObservedObject var meetings: MeetingController
+    let store: MeetingStore
     let record: MeetingRecord
+    @Binding var draft: String?
     var compact = false
-    @State private var draft: String?
     @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 4) {
-            TextField("Meeting title", text: Binding(get: { draft ?? record.title }, set: edit))
+            TextField("Meeting title", text: Binding(get: { draft ?? record.title }, set: { draft = $0 }))
                 .textFieldStyle(.plain).font(.system(size: compact ? 17 : 28, weight: .semibold))
                 .tracking(compact ? -0.3 : -0.7)
                 .focused($focused)
-                .onSubmit { focused = false }
-                .onExitCommand { focused = false }
+                .onSubmit { commit(); focused = false }
+                .onExitCommand { draft = nil; focused = false }
                 .accessibilityLabel("Meeting title").help(record.title)
             FlowIconButton(symbol: focused ? "checkmark" : "pencil", help: focused ? "Save title" : "Rename meeting", size: 24) {
                 focused.toggle()
             }
         }
-        .onChange(of: focused) { _, editing in
-            if !editing { draft = nil; meetings.store.flush(record.id) }
-        }
+        .onChange(of: focused) { _, editing in if !editing { commit() } }
     }
 
-    private func edit(_ value: String) {
-        draft = value
-        let title = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !title.isEmpty { meetings.store.edit(record.id, \.title, text: title) }
+    private func commit() {
+        store.rename(record.id, to: draft)
+        draft = nil
     }
 }
 
@@ -163,7 +165,7 @@ struct MeetingNotesView: View {
     private var header: some View {
         HStack(spacing: 8) {
             Circle().fill(meetings.isPaused ? FlowTheme.inkFaint : FlowTheme.recording).frame(width: 7, height: 7)
-            if let record { MeetingTitleField(meetings: meetings, record: record, compact: true) }
+            if let record { MeetingTitleField(store: meetings.store, record: record, draft: $selection.title, compact: true) }
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 Text(meetings.isPaused ? "Paused · \(FlowFormat.duration(meetings.elapsed))" : FlowFormat.duration(meetings.elapsed))
                     .font(.system(size: 12)).monospacedDigit().foregroundStyle(FlowTheme.inkFaint)

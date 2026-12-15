@@ -19,7 +19,7 @@ struct CorrectionRule: Codable, Equatable, Identifiable {
     var replacement: String
 
     private static func normalize(_ phrase: String) -> String {
-        phrase.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+        phrase.split(whereSeparator: \.isWhitespace).joined(separator: " ").folding(options: .caseInsensitive, locale: nil)
     }
 
     func save(in rules: inout [CorrectionRule]) {
@@ -30,21 +30,20 @@ struct CorrectionRule: Codable, Equatable, Identifiable {
 
     /// One pass over the original text: longest matches win and replacements never cascade.
     static func apply(to text: String, rules: [CorrectionRule]) -> String {
-        var seen = Set<String>()
-        let rules = rules.filter {
-            !$0.heard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            !$0.replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            seen.insert(normalize($0.heard)).inserted
-        }.sorted { $0.heard.count > $1.heard.count }
-        guard !rules.isEmpty else { return text }
-        let patterns = rules.map { rule in
-            rule.heard.split(whereSeparator: \.isWhitespace)
-                .map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: #"\h+"#)
+        var replacements = [String: String]()
+        for rule in rules {
+            let key = normalize(rule.heard)
+            guard !key.isEmpty, !rule.replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  replacements[key] == nil else { continue }
+            replacements[key] = rule.replacement
+        }
+        guard !replacements.isEmpty else { return text }
+        let patterns = replacements.keys.sorted { $0.count > $1.count }.map { key in
+            key.split(separator: " ").map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: #"\h+"#)
         }
         // Unicode boundaries avoid replacing parts of names, words, or identifiers.
         let pattern = "(?<![\\p{L}\\p{M}\\p{N}_])(?:" + patterns.joined(separator: "|") + ")(?![\\p{L}\\p{M}\\p{N}_])"
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return text }
-        let replacements = Dictionary(uniqueKeysWithValues: rules.map { (normalize($0.heard), $0.replacement) })
         let original = text as NSString
         let result = NSMutableString(string: text)
         for match in regex.matches(in: text, range: NSRange(location: 0, length: original.length)).reversed() {

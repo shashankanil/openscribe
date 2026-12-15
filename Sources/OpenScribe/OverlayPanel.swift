@@ -192,9 +192,10 @@ final class OverlayPanel: NSPanel {
 
     func revealOnCurrentDisplay() {
         guard let controller, !controller.screenshotInProgress else { return }
+        // Transparent shadow margins can straddle a display boundary. Only the handle counts.
         if let visible = screen(containing: NSEvent.mouseLocation)?.visibleFrame,
-           !visible.intersects(frame) {
-            anchor = snapped(NSPoint(x: visible.midX, y: visible.midY), in: visible, dock: model.dock)
+           let anchor, !visible.contains(anchor) {
+            self.anchor = snapped(NSPoint(x: visible.midX, y: visible.midY), in: visible, dock: model.dock)
         }
         model.reveal()
         show()

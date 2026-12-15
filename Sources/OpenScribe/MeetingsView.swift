@@ -284,6 +284,7 @@ struct MeetingDetailView: View {
     @State private var playingID: String?
     @State private var showDelete = false
     @State private var showAudio = false
+    @State private var titleDraft: String?
     @State private var showingTranscript = false
     @State private var notesJump = 0
     @State private var showInsights = false
@@ -341,6 +342,7 @@ struct MeetingDetailView: View {
         }
         .foregroundStyle(FlowTheme.ink)
         .onDisappear { player?.stop(); stopMeetingPlayback(); saveNotes() }
+        .onChange(of: isActive) { _, active in if !active { saveNotes() } }
         .onChange(of: isVisible) { _, visible in
             if !visible { player?.stop(); playingID = nil; stopMeetingPlayback(); saveNotes() }
         }
@@ -402,7 +404,7 @@ struct MeetingDetailView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            MeetingTitleField(meetings: meetings, record: record)
+            MeetingTitleField(store: meetings.store, record: record, draft: $titleDraft)
             HStack(spacing: 7) {
                 Text(record.createdAt.formatted(date: .abbreviated, time: .shortened))
                 Text("·")
@@ -697,10 +699,15 @@ struct MeetingDetailView: View {
     private var currentRecord: MeetingRecord {
         var current = meetings.store.record(record.id) ?? record
         if current.agentSummary == nil { current.agentSummary = insights?.document }
+        if let title = titleDraft?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { current.title = title }
         return current
     }
 
-    private func saveNotes() { meetings.store.flush(record.id) }
+    private func saveNotes() {
+        meetings.store.rename(record.id, to: titleDraft)
+        titleDraft = nil
+        meetings.store.flush(record.id)
+    }
 
     private func trackLabel(_ keyPath: WritableKeyPath<MeetingRecord, String>) -> Binding<String> {
         Binding(get: { meetings.store.record(record.id)?[keyPath: keyPath] ?? record[keyPath: keyPath] }, set: { value in
