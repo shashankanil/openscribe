@@ -351,10 +351,9 @@ private struct PersonalizationEditor: View {
         let saved = controller.updateSettings { settings in
             switch draft.kind {
             case .correction:
-                settings.correctionRules.removeAll { $0.id == draft.originalID || $0.heard.caseInsensitiveCompare(trigger) == .orderedSame }
                 var rule = CorrectionRule(heard: trigger, replacement: replacement)
                 if let id = draft.originalID { rule.id = id }
-                settings.correctionRules.append(rule)
+                rule.save(in: &settings.correctionRules)
             case .snippet:
                 settings.snippets.removeAll { $0.id == draft.originalID }
                 var snippet = VoiceSnippet(trigger: trigger, replacement: replacement)

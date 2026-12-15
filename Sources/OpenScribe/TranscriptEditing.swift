@@ -18,11 +18,18 @@ struct CorrectionRule: Codable, Equatable, Identifiable {
     var heard: String
     var replacement: String
 
+    private static func normalize(_ phrase: String) -> String {
+        phrase.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+    }
+
+    func save(in rules: inout [CorrectionRule]) {
+        let key = Self.normalize(heard)
+        rules.removeAll { $0.id == id || Self.normalize($0.heard) == key }
+        rules.append(self)
+    }
+
     /// One pass over the original text: longest matches win and replacements never cascade.
     static func apply(to text: String, rules: [CorrectionRule]) -> String {
-        func normalize(_ phrase: String) -> String {
-            phrase.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
-        }
         var seen = Set<String>()
         let rules = rules.filter {
             !$0.heard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&

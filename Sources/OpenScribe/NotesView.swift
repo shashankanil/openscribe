@@ -590,8 +590,8 @@ struct CorrectionEditor: View {
                 Button("Save correction") {
                     let heard = correctionHeard.trimmingCharacters(in: .whitespacesAndNewlines)
                     let saved = controller.updateSettings {
-                        $0.correctionRules.removeAll { $0.heard.caseInsensitiveCompare(heard) == .orderedSame }
-                        $0.correctionRules.append(CorrectionRule(heard: heard, replacement: correctionReplacement.trimmingCharacters(in: .whitespacesAndNewlines)))
+                        CorrectionRule(heard: heard, replacement: correctionReplacement.trimmingCharacters(in: .whitespacesAndNewlines))
+                            .save(in: &$0.correctionRules)
                     }
                     guard saved else { correctionFailure = "Couldn’t save the correction. Check local storage and try again."; return }
                     isPresented = false

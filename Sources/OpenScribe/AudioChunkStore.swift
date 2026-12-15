@@ -114,9 +114,9 @@ final class AudioChunkStore: @unchecked Sendable {
             try currentFile?.write(from: buffer)
             if let currentURL { liveSink?.append(buffer, url: currentURL) }
             currentFrameCount += AVAudioFramePosition(buffer.frameLength)
-            // Prefer a pause over cutting a word in half. Keep the hard limit for continuous
-            // speech and unsupported formats. The WAV and the stream always close together.
-            if currentFrameCount >= chunkFrameLimit || atPause(buffer) {
+            // Dictation can end a section at a pause. Timestamped meeting tracks need the full
+            // window for MeetingEcho to distinguish speaker echo from a short repeated reply.
+            if currentFrameCount >= chunkFrameLimit || (timestamp == nil && atPause(buffer)) {
                 closeCurrentChunkLocked()
             }
         } catch {

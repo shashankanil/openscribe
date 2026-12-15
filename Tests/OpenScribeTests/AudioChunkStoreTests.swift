@@ -44,6 +44,8 @@ final class AudioChunkStoreTests: XCTestCase {
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 2))
         let store = AudioChunkStore()
         try store.begin(format: format, directoryURL: directory)
+        let meeting = AudioChunkStore()
+        try meeting.begin(format: format, directoryURL: directory.appendingPathComponent("meeting"))
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 800))
         buffer.frameLength = 800
         buffer.floatChannelData![0].initialize(repeating: 0, count: 800)
@@ -52,7 +54,9 @@ final class AudioChunkStoreTests: XCTestCase {
             let quiet = (72..<74).contains(i) || (80..<84).contains(i)
             buffer.floatChannelData![1].update(repeating: quiet ? 0 : 0.1, count: 800)
             store.append(buffer)
+            meeting.append(buffer, at: Double(i) / 10)
         }
+        XCTAssertEqual(meeting.finish().chunkURLs.count, 1, "Preserve the meeting echo window")
         let files = store.finish().chunkURLs
         XCTAssertEqual(try files.map { try AVAudioFile(forReading: $0).length }, [67_200, 4_800])
         let next = try JSONDecoder().decode(AudioChunkDescriptor.self, from: Data(contentsOf: try XCTUnwrap(files.last).appendingPathExtension("json")))
