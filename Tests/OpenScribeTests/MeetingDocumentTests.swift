@@ -28,6 +28,7 @@ final class MeetingDocumentTests: XCTestCase {
         let store = MeetingStore(root: root.appendingPathComponent("Meetings"))
         let record = sample()
         try store.save(record)
+        store.edit(record.id, \.title, text: "Renamed meeting")
         store.edit(record.id, \.userNotes, text: "Start")
         store.edit(record.id, \.userNotes, text: "Last keystroke")
         store.edit(record.id, \.editedSummary, text: "My revised summary")
@@ -37,6 +38,7 @@ final class MeetingDocumentTests: XCTestCase {
         try store.save(latest)
         store.flushAll()
         let restored = try XCTUnwrap(MeetingStore(root: store.root).record(record.id))
+        XCTAssertEqual(restored.title, "Renamed meeting")
         XCTAssertTrue(restored.markdown.contains("My revised summary"))
         XCTAssertFalse(restored.markdown.contains("delayed AI"))
         let context = try XCTUnwrap(ContextLibrary.load(root: root).document(id: record.id.uuidString))
@@ -115,8 +117,8 @@ final class MeetingDocumentTests: XCTestCase {
         record.title = "A very long meeting name that should never push the controls away"
         record.userNotes = ""
         try app.meetings.store.save(record)
-        let panel = MeetingNotesView(controller: app, meetings: app.meetings, meetingID: record.id, resize: {}, dismiss: {})
-        let transcript = TranscriptReader(meetings: app.meetings, record: record).padding()
+        let panel = MeetingNotesView(controller: app, meetings: app.meetings, meetingID: record.id, resize: {}, dismiss: {}, selection: MeetingPanelSelection())
+        let transcript = TranscriptReader(controller: app, record: record).padding()
         for (name, content) in [("panel", AnyView(panel)), ("transcript", AnyView(transcript))] {
             let host = NSHostingController(rootView: content.background(FlowTheme.background))
             host.sizingOptions = []

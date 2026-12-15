@@ -35,7 +35,7 @@ final class MeetingStore: ObservableObject {
     // Stop immediately after typing takes a snapshot with the last keystroke.
     private var pending: [UUID: Task<Void, Never>] = [:]
 
-    func edit(_ id: UUID, _ field: WritableKeyPath<MeetingRecord, String?>, text: String?) {
+    func edit<Value: Equatable>(_ id: UUID, _ field: WritableKeyPath<MeetingRecord, Value>, text: Value) {
         guard let index = meetings.firstIndex(where: { $0.id == id }), meetings[index][keyPath: field] != text else { return }
         meetings[index][keyPath: field] = text
         pending[id]?.cancel()

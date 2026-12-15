@@ -44,6 +44,16 @@ final class SmartDictionaryTests: XCTestCase {
         XCTAssertEqual(DictionaryPass.apply(to: "supabases", vocabulary: ["Supabase"], isCommonWord: common), "supabases")
     }
 
+    func testBulkNamesAndExplicitRulesApplyOnceToWholeWords() {
+        let terms = DictionaryPass.terms(in: "Mira  Sharma,OpenScribe\nmira sharma\r\nRailway, C++, Open AI")
+        XCTAssertEqual(terms, ["Mira Sharma", "OpenScribe", "Railway", "C++", "Open AI"])
+        let rules = [CorrectionRule(heard: "mirror sharma", replacement: "Mira Sharma"),
+                     CorrectionRule(heard: "Mira Sharma", replacement: "M. Sharma")]
+        let input = "mirror  sharma and mira sharma use open-scribe, c++ and open ai. railway openscribe_id"
+        XCTAssertEqual(DictionaryPass.apply(to: input, vocabulary: terms, rules: rules, isCommonWord: { $0 == "Railway" }),
+                       "Mira Sharma and M. Sharma use OpenScribe, C++ and Open AI. railway openscribe_id")
+    }
+
     // MARK: - Spoken corrections
 
     func testCuesAreNarrow() {

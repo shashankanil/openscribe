@@ -62,9 +62,9 @@ struct StreamingCapability: Equatable {
 
     static func description(for settings: AppSettings) -> String {
         guard let capability = resolve(settings) else {
-            return "15-second sections · Live audio is not mapped for this provider, endpoint and model."
+            return "Sections up to 15 seconds · Live audio is not mapped for this provider, endpoint and model."
         }
-        let mode = settings.automaticStreaming ? "Live audio streaming" : "15-second sections"
+        let mode = settings.automaticStreaming ? "Live audio streaming" : "Sections up to 15 seconds"
         let fallback = capability.fallbackModel == capability.model ? "" : " File recovery uses \(capability.fallbackModel) with the same provider."
         return mode + " · " + capability.model + "." + fallback
     }

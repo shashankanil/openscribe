@@ -221,7 +221,7 @@ final class MeetingController: ObservableObject {
                     guard let self, self.activeID == recordingID,
                           let latest = self.store.record(recordingID),
                           !latest.segments.contains(where: { self.store.audioURL(meetingID: recordingID, relativePath: $0.id) == url }) else { return }
-                    self.streamingPartials[url] = text
+                    self.streamingPartials[url] = DictionaryPass.correct(text, using: self.currentSettings?() ?? latest.settings)
                 }
             }, onFallback: { [weak self] in
                 Task { @MainActor in
@@ -474,8 +474,7 @@ final class MeetingController: ObservableObject {
         else { segment.text = try await provider.transcribeReliably(audioFile: url, settings: record.settings, apiKey: speechKey?() ?? CredentialStore.read(for: .speech, settings: record.settings, rootURL: credentialRootURL) ?? "") }
         try Task.checkCancellation()
         // The same dictionary fixes as dictation; spoken-correction checks are for dictation only.
-        segment.text = DictionaryPass.apply(to: CorrectionRule.apply(to: segment.text, rules: record.settings.correctionRules),
-                                            vocabulary: record.settings.customVocabulary, isCommonWord: DictionaryPass.systemKnows)
+        segment.text = DictionaryPass.correct(segment.text, using: currentSettings?() ?? record.settings)
         guard var latest = store.record(id) else { return }
         if !latest.segments.contains(where: { $0.id == segment.id }) { latest.segments.append(segment) }
         latest.segments.sort { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }

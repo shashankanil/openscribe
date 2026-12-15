@@ -573,7 +573,7 @@ struct CorrectionEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Teach a correction").font(.system(size: 22, weight: .semibold))
-            Text("OpenScribe will remember this replacement for future dictations.").font(.system(size: 13)).foregroundStyle(FlowTheme.inkMuted)
+            Text("Applies to future dictations and new meeting sections. Existing text stays unchanged.").font(.system(size: 13)).foregroundStyle(FlowTheme.inkMuted)
             VStack(alignment: .leading, spacing: 7) {
                 Text("Usually transcribed as").font(.system(size: 12, weight: .medium))
                 TextField("Word or phrase", text: $correctionHeard).flowField()

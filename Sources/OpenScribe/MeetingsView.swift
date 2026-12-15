@@ -284,8 +284,6 @@ struct MeetingDetailView: View {
     @State private var playingID: String?
     @State private var showDelete = false
     @State private var showAudio = false
-    @State private var editTitle = ""
-    @FocusState private var titleFocused: Bool
     @State private var showingTranscript = false
     @State private var notesJump = 0
     @State private var showInsights = false
@@ -298,6 +296,7 @@ struct MeetingDetailView: View {
     init(record: MeetingRecord, controller: AppController, isVisible: Bool = true, compact: Bool = false,
          toggleLibrary: (() -> Void)? = nil, onDeleted: @escaping () -> Void) {
         self.record = record
+        _showingTranscript = State(initialValue: controller.meetings.activeID == record.id && record.liveTranscription == true)
         self.controller = controller
         meetings = controller.meetings
         intelligence = controller.intelligence
@@ -328,7 +327,7 @@ struct MeetingDetailView: View {
                 header
                 if isActive { stateStrip }
                 if showingTranscript {
-                    TranscriptReader(meetings: meetings, record: record, playingID: playingID, play: play)
+                    TranscriptReader(controller: controller, record: record, playingID: playingID, play: play)
                 } else {
                     document
                 }
@@ -341,11 +340,9 @@ struct MeetingDetailView: View {
             }
         }
         .foregroundStyle(FlowTheme.ink)
-        .onAppear { editTitle = record.title }
-        .onChange(of: titleFocused) { _, focused in if !focused { updateTitle() } }
-        .onDisappear { player?.stop(); stopMeetingPlayback(); updateTitle(); saveNotes() }
+        .onDisappear { player?.stop(); stopMeetingPlayback(); saveNotes() }
         .onChange(of: isVisible) { _, visible in
-            if !visible { player?.stop(); playingID = nil; stopMeetingPlayback(); updateTitle(); saveNotes() }
+            if !visible { player?.stop(); playingID = nil; stopMeetingPlayback(); saveNotes() }
         }
         .alert("Replace your edited summary?", isPresented: $restoreSummary) {
             Button("Use generated version", role: .destructive) { meetings.store.edit(record.id, \.editedSummary, text: nil) }
@@ -376,7 +373,7 @@ struct MeetingDetailView: View {
                 FlowIconButton(symbol: "square.and.pencil", help: "Jump to my notes") { notesJump += 1 }
             }
             if isActive {
-                FlowIconButton(symbol: "macwindow.on.rectangle", help: "Open floating notes") { controller.showMeetingNotes() }
+                FlowIconButton(symbol: "macwindow.on.rectangle", help: "Open floating meeting window") { controller.showMeetingNotes(transcript: showingTranscript) }
             }
             Button { showingTranscript.toggle() } label: {
                 Label(showingTranscript ? "Notes" : "Transcript", systemImage: showingTranscript ? "note.text" : "text.quote")
@@ -405,10 +402,7 @@ struct MeetingDetailView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            TextField("Meeting title", text: $editTitle)
-                .textFieldStyle(.plain).font(.system(size: 28, weight: .semibold)).tracking(-0.7)
-                .focused($titleFocused)
-                .onSubmit { updateTitle(); titleFocused = false }
+            MeetingTitleField(meetings: meetings, record: record)
             HStack(spacing: 7) {
                 Text(record.createdAt.formatted(date: .abbreviated, time: .shortened))
                 Text("·")
@@ -703,8 +697,6 @@ struct MeetingDetailView: View {
     private var currentRecord: MeetingRecord {
         var current = meetings.store.record(record.id) ?? record
         if current.agentSummary == nil { current.agentSummary = insights?.document }
-        let title = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !title.isEmpty { current.title = title }
         return current
     }
 
@@ -716,15 +708,6 @@ struct MeetingDetailView: View {
             current[keyPath: keyPath] = value
             do { try meetings.store.save(current) } catch { meetings.error = error.localizedDescription }
         })
-    }
-
-    private func updateTitle() {
-        let title = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard var current = meetings.store.record(record.id) else { return }
-        guard !title.isEmpty else { editTitle = current.title; return }
-        guard current.title != title else { return }
-        current.title = title
-        do { try meetings.store.save(current) } catch { meetings.error = error.localizedDescription }
     }
 
     private func play(_ segment: MeetingSegment) {
@@ -754,7 +737,6 @@ struct MeetingDetailView: View {
     }
 
     private func export() {
-        updateTitle()
         saveNotes()
         let name = currentRecord.title.isEmpty ? "Meeting" : currentRecord.title
         NoteExporter.save(currentRecord.markdown, suggestedName: name, type: UTType(filenameExtension: "md") ?? .plainText, controller: controller)

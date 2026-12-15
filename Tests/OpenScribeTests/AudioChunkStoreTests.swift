@@ -38,6 +38,27 @@ final class AudioChunkStoreTests: XCTestCase {
         }
     }
 
+    func testPauseClosesSectionWithoutSplittingSpeechOrDroppingFrames() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 2))
+        let store = AudioChunkStore()
+        try store.begin(format: format, directoryURL: directory)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 800))
+        buffer.frameLength = 800
+        buffer.floatChannelData![0].initialize(repeating: 0, count: 800)
+        for i in 0..<90 {
+            // Speech only on the second channel, followed by a short gap, a pause and more speech.
+            let quiet = (72..<74).contains(i) || (80..<84).contains(i)
+            buffer.floatChannelData![1].update(repeating: quiet ? 0 : 0.1, count: 800)
+            store.append(buffer)
+        }
+        let files = store.finish().chunkURLs
+        XCTAssertEqual(try files.map { try AVAudioFile(forReading: $0).length }, [67_200, 4_800])
+        let next = try JSONDecoder().decode(AudioChunkDescriptor.self, from: Data(contentsOf: try XCTUnwrap(files.last).appendingPathExtension("json")))
+        XCTAssertEqual(next.start, 8.4, accuracy: 0.001)
+    }
+
     func testCancelRemovesTemporaryChunkDirectory() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("openscribe-cancel-\(UUID().uuidString)", isDirectory: true)

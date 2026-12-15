@@ -113,7 +113,7 @@ actor RealtimeTranscription {
         case .deepgram: break
         }
         return try await withThrowingTaskGroup(of: String?.self) { group in
-            group.addTask { try await self.sendAudio(audio); return nil }
+            group.addTask { try await self.sendAudio(audio) }
             group.addTask { try await self.receiveTranscript() }
             defer { group.cancelAll(); socket.cancel(with: .goingAway, reason: nil) }
             for try await result in group { if let result { return result } }
@@ -121,7 +121,7 @@ actor RealtimeTranscription {
         }
     }
 
-    private func sendAudio(_ audio: AsyncThrowingStream<Data, Error>) async throws {
+    private func sendAudio(_ audio: AsyncThrowingStream<Data, Error>) async throws -> String? {
         for try await bytes in audio {
             try Task.checkCancellation()
             switch capability.transport {
@@ -130,7 +130,9 @@ actor RealtimeTranscription {
                 try await sendJSON(["type": "input_audio_buffer.append", "audio": bytes.base64EncodedString()])
                 pendingBytes += bytes.count
                 // Older transcription models emit text after a commit, unlike gpt-live-transcribe.
-                if !["gpt-live-transcribe", "gpt-realtime-whisper"].contains(capability.model), pendingBytes >= 96000 {
+                // Wait for a quiet 100 ms packet after two seconds, up to five seconds of speech.
+                if !["gpt-live-transcribe", "gpt-realtime-whisper"].contains(capability.model),
+                   pendingBytes >= 96_000, pendingBytes >= 240_000 || Self.quiet(bytes) {
                     commits += 1; pendingBytes = 0
                     try await sendJSON(["type": "input_audio_buffer.commit"])
                 }
@@ -140,6 +142,11 @@ actor RealtimeTranscription {
         try Task.checkCancellation()
         switch capability.transport {
         case .openAI:
+            // Ending on a commit boundary needs no extra, all-silence transcription.
+            if pendingBytes == 0 && commits > 0 {
+                ended = true
+                return transcript.completed.count >= commits ? transcript.text.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+            }
             // At least 100 ms is required to commit; pad a short final tail with silence.
             if pendingBytes < 4800 {
                 try await sendJSON(["type": "input_audio_buffer.append", "audio": Data(count: 4800 - pendingBytes).base64EncodedString()])
@@ -149,6 +156,14 @@ actor RealtimeTranscription {
         case .mistral: ended = true; try await sendJSON(["type": "input_audio.end"])
         case .deepgram: ended = true; try await sendJSON(["type": "CloseStream"])
         case .assemblyAI: ended = true; try await sendJSON(["type": "Terminate"])
+        }
+        return nil
+    }
+
+    private static func quiet(_ pcm: Data) -> Bool {
+        pcm.withUnsafeBytes { buffer in
+            let samples = buffer.bindMemory(to: Int16.self)
+            return !samples.isEmpty && samples.allSatisfy { $0.magnitude < 512 }
         }
     }
 

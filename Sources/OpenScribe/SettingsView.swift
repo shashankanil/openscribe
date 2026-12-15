@@ -125,6 +125,8 @@ struct SettingsView: View {
                     FlowSettingsGroup(footer: "Drag the Flowbar anywhere on screen. It snaps to the center and edges and remembers where you leave it.") {
                         toggleRow("Keep on screen when idle", detail: "Hover it for dictation, meetings, and screenshots.", symbol: "waveform", key: \.showOverlayWhenIdle)
                         FlowRowDivider()
+                        toggleRow("Show live dictation", detail: "Display the latest words beside the Flowbar while you speak.", symbol: "captions.bubble", key: \.showDictationPreview)
+                        FlowRowDivider()
                         FlowSettingsRow(title: "Can’t find it?", symbol: "scope") {
                             Button("Show me") { controller.revealFlowbar() }.buttonStyle(.flowSecondary)
                         }
@@ -136,6 +138,8 @@ struct SettingsView: View {
                                     guard value != "custom" else { return }
                                     controller.updateSettings { $0.overlayPosition = value; $0.flowbarPlacement = nil }
                                 })) {
+                                Text("Right edge").tag("right")
+                                Text("Left edge").tag("left")
                                 Text("Bottom center").tag("bottom-center")
                                 Text("Bottom left").tag("bottom-left")
                                 Text("Bottom right").tag("bottom-right")
@@ -200,7 +204,7 @@ struct SettingsView: View {
                 }
                 FlowSettingsGroup(title: "Transcription behavior", footer: !controller.settings.dictationLiveTranscription ? "Audio is sent after you stop recording." :
                                     controller.settings.automaticStreaming && StreamingCapability.resolve(controller.settings) != nil
-                                    ? "Your current model supports streaming." : "Audio is transcribed in 15-second sections.") {
+                                    ? "Your current model supports streaming." : "Audio is transcribed at pauses or after 15 seconds.") {
                     FlowSettingsRow(title: "Live transcription", detail: "Start transcribing before the recording ends.", symbol: "waveform") {
                         Toggle("Live transcription", isOn: settingBinding(\.dictationLiveTranscription)).labelsHidden().toggleStyle(.switch)
                     }

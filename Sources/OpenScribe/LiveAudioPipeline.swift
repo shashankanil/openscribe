@@ -1,7 +1,7 @@
 import AVFoundation
 import Foundation
 
-/// A socket follows each durable 15-second section. PCM leaves immediately; the WAV is
+/// A socket follows each durable audio section. PCM leaves immediately; the WAV is
 /// retained until its final transcript is checkpointed. A failed stream never becomes a partial success.
 final class LiveAudioPipeline: @unchecked Sendable {
     private struct Section {

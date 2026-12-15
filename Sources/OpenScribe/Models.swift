@@ -356,7 +356,8 @@ struct AppSettings: Codable, Equatable {
     var shortcutDisplay = "⌥ Space"
     var shortcutKeyCode: UInt16 = 49
     var shortcutModifiers: UInt = NSEvent.ModifierFlags.option.rawValue
-    var overlayPosition = "bottom-center"
+    var overlayPosition = "right"
+    var showDictationPreview = true
     var dictationMode: DictationMode = .toggle
     var theme: FlowThemeVariant = .system
     /// First shortcut of each action, kept for older builds. `shortcutBindings` is the source of truth.
@@ -394,7 +395,7 @@ struct AppSettings: Codable, Equatable {
         case writingTone, customVocabulary, correctionRules, cleanupStrength
         case speechHints, spokenCorrections, learnSpelledWords, correctionModel
         case cleanupEnabled, pasteIntoFocusedApp, saveRawAudio
-        case showOverlayWhenIdle, shortcutDisplay, shortcutKeyCode, shortcutModifiers, overlayPosition
+        case showOverlayWhenIdle, showDictationPreview, shortcutDisplay, shortcutKeyCode, shortcutModifiers, overlayPosition
         case dictationMode, theme, interactionSounds, snippets, appWritingTones, microphoneDeviceUID
         case shortcuts, shortcutBindings, flowbarPlacement, meetingMicrophone, meetingSystemAudio, meetingSummarize
         case cloudSyncEnabled, cloudServerURL, cloudSyncScreenshots, cloudSyncRecordings
@@ -438,7 +439,8 @@ struct AppSettings: Codable, Equatable {
         shortcutDisplay = try container.decodeIfPresent(String.self, forKey: .shortcutDisplay) ?? "⌥ Space"
         shortcutKeyCode = try container.decodeIfPresent(UInt16.self, forKey: .shortcutKeyCode) ?? 49
         shortcutModifiers = try container.decodeIfPresent(UInt.self, forKey: .shortcutModifiers) ?? NSEvent.ModifierFlags.option.rawValue
-        overlayPosition = try container.decodeIfPresent(String.self, forKey: .overlayPosition) ?? "bottom-center"
+        overlayPosition = try container.decodeIfPresent(String.self, forKey: .overlayPosition) ?? "right"
+        showDictationPreview = try container.decodeIfPresent(Bool.self, forKey: .showDictationPreview) ?? true
         dictationMode = try container.decodeIfPresent(DictationMode.self, forKey: .dictationMode) ?? .toggle
         automaticStreaming = try container.decodeIfPresent(Bool.self, forKey: .automaticStreaming) ?? true
         dictationLiveTranscription = try container.decodeIfPresent(Bool.self, forKey: .dictationLiveTranscription) ?? true
