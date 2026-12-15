@@ -37,7 +37,7 @@ final class AppController: ObservableObject {
 
     @Published private(set) var capturePhase: CapturePhase = .idle {
         didSet {
-            if capturePhase != .recording { captureStartedAt = nil }
+            if capturePhase != .recording { captureStartedAt = nil; dictationPartials = [:] }
             else if oldValue != .recording { captureStartedAt = Date() }
             hotkeys.setEscapeActive(capturePhase == .recording)
             phoneTalkPhaseChanged()
@@ -94,6 +94,7 @@ final class AppController: ObservableObject {
     private let recovery: DictationRecoveryStore
     private let dataRoot: URL
     private var activeRecoveryJob: DictationJob?
+    private var dictationPartials: [String: String] = [:]
     private var dictationStreaming: LiveAudioPipeline?
     private var dictationLive: DictationLiveTranscriber?
     private var recordingSourceApplication: String?
@@ -215,6 +216,7 @@ final class AppController: ObservableObject {
         startHotkeyIfAllowed()
         captureHint = idleHint
         refreshOverlay()
+        if settings.showOverlayWhenIdle { overlayPanel?.model.reveal() }
         // After setup, something missing is a notice and a workspace banner, never the full flow again.
         if hasCompletedSetup && !forced, let missing = setupReadiness.missingRequirement {
             notify(Self.setupNotice(for: missing))
@@ -319,8 +321,8 @@ final class AppController: ObservableObject {
                             guard let self, self.captureGeneration == generation, self.capturePhase == .recording,
                                   let latest = self.recovery.jobs.first(where: { $0.id == job.id }),
                                   latest.transcripts[url.lastPathComponent] == nil else { return }
-                            let saved = latest.transcripts.keys.sorted().compactMap { latest.transcripts[$0] }.joined(separator: " ")
-                            self.currentTranscript = [saved, partial].filter { !$0.isEmpty }.joined(separator: " ")
+                            self.dictationPartials[url.lastPathComponent] = partial
+                            self.updateLiveText(latest)
                             self.captureHint = "Streaming transcription"
                         }
                     }, onFallback: { [weak self] in
@@ -353,9 +355,10 @@ final class AppController: ObservableObject {
                         if let text = try await streaming?.result(for: url) { return text }
                         return try await client.transcribeReliably(audioFile: url, settings: settings, apiKey: key)
                     }
-                    live.onProgress = { [weak self] text, count in
+                    live.onProgress = { [weak self] latest in
                         guard let self, self.captureGeneration == generation, self.capturePhase == .recording else { return }
-                        self.currentTranscript = text
+                        self.updateLiveText(latest)
+                        let count = latest.transcripts.count
                         self.captureHint = "Recording · \(count) sections ready"
                     }
                     live.onFailure = { [weak self] error in
@@ -1102,8 +1105,7 @@ final class AppController: ObservableObject {
                                    sourceApplication: String?, sourceBundleIdentifier: String?, pasteResult: Bool,
                                    job: DictationJob?, generation: UUID) async throws {
         let snippet = VoiceSnippet.expansion(for: raw, snippets: speechSettings.snippets)
-        var corrected = DictionaryPass.apply(to: CorrectionRule.apply(to: raw, rules: speechSettings.correctionRules),
-                                             vocabulary: speechSettings.customVocabulary, isCommonWord: DictionaryPass.systemKnows)
+        var corrected = DictionaryPass.correct(raw, using: speechSettings)
         var learned: [String] = []
         if snippet == nil, speechSettings.spokenCorrections, SpokenCorrection.mightContainCorrection(corrected) {
             capturePhase = .cleaning
@@ -1278,6 +1280,19 @@ final class AppController: ObservableObject {
         overlayPanel?.show()
     }
 
+    /// A late final for the previous section must not erase words already arriving for the next one.
+    private func updateLiveText(_ job: DictationJob) {
+        dictationPartials = dictationPartials.filter { job.transcripts[$0.key] == nil }
+        let sections = job.transcripts.merging(dictationPartials) { saved, _ in saved }
+        let text = sections.keys.sorted().compactMap { sections[$0] }.filter { !$0.isEmpty }.joined(separator: " ")
+        currentTranscript = DictionaryPass.correct(text, using: job.settings)
+    }
+
+    var showsLiveDictation: Bool {
+        capturePhase == .recording && settings.showDictationPreview && settings.dictationLiveTranscription
+            && !currentTranscript.isEmpty && !noticeVisible && meetings.shortMeeting == nil
+    }
+
     /// The Flowbar is visible while anything is happening, and when idle if the user keeps it on screen.
     var flowbarNeeded: Bool {
         settings.showOverlayWhenIdle || isDictationBusy || capturePhase == .ready || meetings.occupiesCapture || flowbarMessage != nil
@@ -1310,8 +1325,8 @@ final class AppController: ObservableObject {
     /// Keeps the Flowbar on screen and opens it briefly so it's easy to find.
     func revealFlowbar() {
         if !settings.showOverlayWhenIdle { updateSettings { $0.showOverlayWhenIdle = true } }
-        refreshOverlay()
-        overlayPanel?.model.reveal()
+        refreshOverlay(reposition: true)
+        overlayPanel?.revealOnCurrentDisplay()
     }
 
     func hideFlowbar() {
@@ -1368,9 +1383,11 @@ final class AppController: ObservableObject {
     private var meetingNotesPanel: MeetingNotesPanel?
 
     /// A small floating notes window for the running meeting. Closing it leaves the meeting recording.
-    func showMeetingNotes() {
+    func showMeetingNotes(transcript: Bool = false) {
         guard let id = meetings.activeID else { return }
+        let showTranscript = transcript && meetings.store.record(id)?.liveTranscription == true
         if let panel = meetingNotesPanel, panel.meetingID == id {
+            if panel.attachedSheet == nil { panel.selection.transcript = showTranscript }
             panel.makeKeyAndOrderFront(nil)
             return
         }
@@ -1380,6 +1397,7 @@ final class AppController: ObservableObject {
         }
         meetingNotesPanel?.close()
         let panel = MeetingNotesPanel(controller: self, meetingID: id)
+        panel.selection.transcript = showTranscript
         panel.onClose = { [weak self, weak panel] in
             if self?.meetingNotesPanel === panel { self?.meetingNotesPanel = nil }
         }

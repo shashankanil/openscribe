@@ -25,6 +25,28 @@ final class FlowbarVisibilityTests: XCTestCase {
         XCTAssertFalse(explicitOff.showOverlayWhenIdle)
     }
 
+    @MainActor
+    func testRecoveryRestoresMissingSidePanelAndRespectsIdlePreference() throws {
+        guard !NSScreen.screens.isEmpty else { throw XCTSkip("Requires a display") }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppController(rootURL: root)
+        _ = NSApplication.shared
+        let panel = OverlayPanel(controller: app)
+        panel.show()
+        defer { panel.orderOut(nil) }
+        XCTAssertFalse(panel.canHide)
+        XCTAssertEqual(panel.model.dock, .right)
+        XCTAssertTrue(panel.collectionBehavior.contains(.canJoinAllApplications))
+        panel.orderOut(nil)
+        panel.checkVisibility()
+        XCTAssertTrue(panel.isVisible)
+        app.hideFlowbar()
+        panel.orderOut(nil)
+        panel.checkVisibility()
+        XCTAssertFalse(panel.isVisible)
+    }
+
     func testQuickPanelClosesOnEscapeAndClicksAway() {
         XCTAssertTrue(QuickPanelDismissal.shouldClose(.key(QuickPanelDismissal.escapeKeyCode)))
         XCTAssertFalse(QuickPanelDismissal.shouldClose(.key(36)), "Return must not close the panel")

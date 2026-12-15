@@ -31,11 +31,16 @@ final class MeetingStore: ObservableObject {
     func directory(for id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
     func record(_ id: UUID) -> MeetingRecord? { meetings.first { $0.id == id } }
 
-    // Both windows bind to the same in-memory record. Only disk writes are delayed, so even
-    // Stop immediately after typing takes a snapshot with the last keystroke.
+    func rename(_ id: UUID, to draft: String?) {
+        guard let title = draft?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return }
+        edit(id, \.title, text: title)
+        flush(id)
+    }
+
+    // Both windows share the latest edits. Only their disk writes are delayed.
     private var pending: [UUID: Task<Void, Never>] = [:]
 
-    func edit(_ id: UUID, _ field: WritableKeyPath<MeetingRecord, String?>, text: String?) {
+    func edit<Value: Equatable>(_ id: UUID, _ field: WritableKeyPath<MeetingRecord, Value>, text: Value) {
         guard let index = meetings.firstIndex(where: { $0.id == id }), meetings[index][keyPath: field] != text else { return }
         meetings[index][keyPath: field] = text
         pending[id]?.cancel()

@@ -7,7 +7,7 @@ final class DictationLiveTranscriber {
     private var task: Task<Void, Never>?
     private var running = false
     private var waiting = false
-    var onProgress: ((String, Int) -> Void)?
+    var onProgress: ((DictationJob) -> Void)?
     var onFailure: ((Error) -> Void)?
 
     init(store: DictationRecoveryStore, transcribe: @escaping (URL, AppSettings) async throws -> String) {
@@ -44,8 +44,7 @@ final class DictationLiveTranscriber {
         guard var latest = store.jobs.first(where: { $0.id == id }) else { return false }
         latest.transcripts[file.lastPathComponent] = text
         try store.save(latest)
-        let assembled = latest.transcripts.keys.sorted().compactMap { latest.transcripts[$0] }.joined(separator: " ")
-        onProgress?(assembled, latest.transcripts.count)
+        onProgress?(latest)
         return true
     }
 

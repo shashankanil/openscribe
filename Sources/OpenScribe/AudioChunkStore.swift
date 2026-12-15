@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import Foundation
 
@@ -30,6 +31,8 @@ final class AudioChunkStore: @unchecked Sendable {
     private var currentStart: TimeInterval = 0
     private var nextStart: TimeInterval = 0
     private var currentFrameCount: AVAudioFramePosition = 0
+    private var quietFrames = 0
+    private var heardAudio = false
     private var nextChunkIndex = 0
     private var chunkURLs: [URL] = []
     private var isActive = false
@@ -111,7 +114,9 @@ final class AudioChunkStore: @unchecked Sendable {
             try currentFile?.write(from: buffer)
             if let currentURL { liveSink?.append(buffer, url: currentURL) }
             currentFrameCount += AVAudioFramePosition(buffer.frameLength)
-            if currentFrameCount >= chunkFrameLimit {
+            // Dictation can end a section at a pause. Timestamped meeting tracks need the full
+            // window for MeetingEcho to distinguish speaker echo from a short repeated reply.
+            if currentFrameCount >= chunkFrameLimit || (timestamp == nil && atPause(buffer)) {
                 closeCurrentChunkLocked()
             }
         } catch {
@@ -120,6 +125,25 @@ final class AudioChunkStore: @unchecked Sendable {
             onError?(error)
             NSLog("OpenScribe audio write error: %@", error.localizedDescription)
         }
+    }
+
+    private func atPause(_ buffer: AVAudioPCMBuffer) -> Bool {
+        guard buffer.frameLength > 0, (!heardAudio || Double(currentFrameCount) >= sampleRate * 7),
+              let channels = buffer.floatChannelData else { return false }
+        let interleaved = buffer.format.isInterleaved
+        let count = Int(buffer.format.channelCount)
+        for channel in 0..<(interleaved ? 1 : count) {
+            var rms: Float = 0
+            vDSP_rmsqv(channels[channel], 1, &rms, vDSP_Length(Int(buffer.frameLength) * (interleaved ? count : 1)))
+            if rms > 0.004 {
+                heardAudio = true
+                quietFrames = 0
+                return false
+            }
+        }
+        guard heardAudio else { return false }
+        quietFrames += Int(buffer.frameLength)
+        return Double(quietFrames) >= 0.32 * sampleRate
     }
 
     func finish() -> AudioCaptureFiles {
@@ -166,6 +190,8 @@ final class AudioChunkStore: @unchecked Sendable {
         let url = directoryURL.appendingPathComponent(filename)
         currentFile = try AVAudioFile(forWriting: url, settings: formatSettings)
         currentURL = url
+        quietFrames = 0
+        heardAudio = false
         currentStart = nextStart
         let descriptor = AudioChunkDescriptor(filename: filename, start: currentStart, duration: 0)
         try JSONEncoder().encode(descriptor).write(to: url.appendingPathExtension("json"), options: .atomic)

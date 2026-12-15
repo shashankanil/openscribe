@@ -25,6 +25,7 @@ struct PersonalizationView: View {
     @Environment(\.settingsTarget) private var target
     @State private var section: PersonalizationSection = .dictionary
     @State private var editor: PersonalizationDraft?
+    @State private var sample = ""
     @State private var deleteAction: (() -> Void)?
 
     var body: some View {
@@ -45,6 +46,17 @@ struct PersonalizationView: View {
                         }
                     }
                     .id(SettingsTopic.dictionary)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Try your dictionary").font(.system(size: 13, weight: .semibold))
+                        TextField("Type a phrase as you hear it", text: $sample).flowField()
+                        if sample.isEmpty {
+                            FlowFootnote("Test spelling and correction rules on this Mac. No audio or AI required.")
+                        } else {
+                            Label(DictionaryPass.correct(sample, using: controller.settings), systemImage: "arrow.turn.down.right")
+                                .font(.system(size: 15, weight: .medium)).foregroundStyle(FlowTheme.accent)
+                                .textSelection(.enabled)
+                        }
+                    }
                     SettingsDetails(topic: .corrections, symbol: "text.magnifyingglass",
                                     summary: "Word hints, spoken corrections and learning") { smartCorrections }
                 }
@@ -217,6 +229,8 @@ private struct PersonalizationEditor: View {
     let onClose: () -> Void
     @State private var draft: PersonalizationDraft
     @State private var failure: String?
+    @State private var newTerms = ""
+    @State private var filter = ""
 
     init(controller: AppController, initial: PersonalizationDraft, onClose: @escaping () -> Void) {
         self.controller = controller; self.onClose = onClose; _draft = State(initialValue: initial)
@@ -255,8 +269,7 @@ private struct PersonalizationEditor: View {
                 }
                 fieldTone
             case .vocabulary:
-                Text("Separate names and terms with commas. These words guide writing cleanup.").font(.system(size: 13)).foregroundStyle(FlowTheme.inkMuted)
-                TextField("e.g. OpenScribe, Shashank", text: $draft.replacement, axis: .vertical).lineLimit(4...8).flowField()
+                vocabulary
             }
             if let failure { Text(failure).font(.system(size: 12)).foregroundStyle(FlowTheme.warning) }
             Divider()
@@ -267,6 +280,49 @@ private struct PersonalizationEditor: View {
             }
         }.padding(28).frame(width: 450).background(FlowTheme.background).foregroundStyle(FlowTheme.ink)
     }
+    private var vocabulary: some View {
+        let terms = DictionaryPass.terms(in: draft.replacement)
+        let visible = terms.filter { filter.isEmpty || $0.localizedCaseInsensitiveContains(filter) }
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Paste names or phrases separated by commas or new lines. Use the spelling you want to see.")
+                .font(.system(size: 13)).foregroundStyle(FlowTheme.inkMuted)
+            HStack(alignment: .bottom) {
+                TextField("OpenScribe, Mira Sharma", text: $newTerms, axis: .vertical)
+                    .lineLimit(2...4).flowField()
+                Button("Add") {
+                    draft.replacement = mergedTerms.joined(separator: ", ")
+                    newTerms = ""
+                    filter = ""
+                }.buttonStyle(.flowSecondary).disabled(DictionaryPass.terms(in: newTerms).isEmpty)
+            }
+            HStack {
+                FlowSearchField(text: $filter, prompt: "Find a term")
+                Text("\(terms.count) terms").font(.caption).foregroundStyle(FlowTheme.inkMuted)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if visible.isEmpty {
+                        Text(terms.isEmpty ? "No words yet" : "No matches").foregroundStyle(FlowTheme.inkMuted).padding(12)
+                    }
+                    ForEach(visible, id: \.self) { term in
+                        HStack {
+                            Text(term).textSelection(.enabled)
+                            Spacer()
+                            FlowIconButton(symbol: "xmark", help: "Remove \(term)", size: 24) {
+                                draft.replacement = terms.filter { $0 != term }.joined(separator: ", ")
+                            }
+                        }.padding(.horizontal, 10).padding(.vertical, 5)
+                        Divider()
+                    }
+                }
+            }.frame(height: 200).background(FlowTheme.surface, in: RoundedRectangle(cornerRadius: 9))
+        }
+    }
+
+    private var mergedTerms: [String] {
+        DictionaryPass.terms(in: newTerms + "," + draft.replacement)
+    }
+
     private var fieldTone: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Writing tone").font(.system(size: 12, weight: .medium))
@@ -295,10 +351,9 @@ private struct PersonalizationEditor: View {
         let saved = controller.updateSettings { settings in
             switch draft.kind {
             case .correction:
-                settings.correctionRules.removeAll { $0.id == draft.originalID || $0.heard.caseInsensitiveCompare(trigger) == .orderedSame }
                 var rule = CorrectionRule(heard: trigger, replacement: replacement)
                 if let id = draft.originalID { rule.id = id }
-                settings.correctionRules.append(rule)
+                rule.save(in: &settings.correctionRules)
             case .snippet:
                 settings.snippets.removeAll { $0.id == draft.originalID }
                 var snippet = VoiceSnippet(trigger: trigger, replacement: replacement)
@@ -308,9 +363,7 @@ private struct PersonalizationEditor: View {
                 if let original = draft.originalBundle { settings.appWritingTones.removeValue(forKey: original) }
                 settings.appWritingTones[trigger] = draft.tone
             case .vocabulary:
-                var seen = Set<String>()
-                settings.customVocabulary = replacement.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+                settings.customVocabulary = mergedTerms
             }
         }
         guard saved else { failure = "Couldn’t save your changes. Check local storage and try again."; return }

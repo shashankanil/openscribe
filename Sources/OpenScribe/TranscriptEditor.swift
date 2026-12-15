@@ -64,7 +64,9 @@ struct TranscriptEditor: View {
 }
 
 struct TranscriptReader: View {
-    @ObservedObject var meetings: MeetingController
+    @ObservedObject var controller: AppController
+    private var meetings: MeetingController { controller.meetings }
+    @State private var teach = false
     let record: MeetingRecord
     var playingID: String?
     var play: ((MeetingSegment) -> Void)?
@@ -72,6 +74,7 @@ struct TranscriptReader: View {
     @State private var source = "all"
     @State private var editing: PassageSelection?
     @State private var following = true
+    @AppStorage("transcriptTextSize") private var textSize = 18
 
     private struct PassageSelection: Identifiable {
         let id = UUID()
@@ -84,11 +87,20 @@ struct TranscriptReader: View {
             .filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) }
     }
 
-    private var partials: [String] {
+    private struct LiveLine: Identifiable, Equatable {
+        let id: URL
+        let label: String
+        let text: String
+    }
+
+    private var partials: [LiveLine] {
         guard active, search.isEmpty else { return [] }
-        return meetings.streamingPartials.keys.sorted { $0.path < $1.path }
-            .filter { source == "all" || $0.deletingLastPathComponent().lastPathComponent == source }
-            .compactMap { meetings.streamingPartials[$0] }.filter { !$0.isEmpty }
+        return meetings.streamingPartials.keys.sorted { $0.path < $1.path }.compactMap { url in
+            let track = url.deletingLastPathComponent().lastPathComponent
+            guard source == "all" || source == track,
+                  let text = meetings.streamingPartials[url], !text.isEmpty else { return nil }
+            return LiveLine(id: url, label: track == "microphone" ? record.microphoneLabel : record.systemLabel, text: text)
+        }
     }
 
     var body: some View {
@@ -108,11 +120,32 @@ struct TranscriptReader: View {
                         } label: { Image(systemName: source == "all" ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill") }
                         .flowMenuButton().help("Filter by audio source")
                     }
+                    Menu {
+                        Picker("Text size", selection: $textSize) {
+                            Text("Compact").tag(14)
+                            Text("Standard").tag(18)
+                            Text("Large").tag(22)
+                            Text("Extra large").tag(28)
+                        }
+                    } label: { Image(systemName: "textformat.size") }
+                    .flowMenuButton().help("Transcript text size").accessibilityLabel("Transcript text size")
                     if active {
                         FlowIconButton(symbol: following ? "arrow.down.to.line.circle.fill" : "arrow.down.to.line.circle",
                                        help: following ? "Pause auto-scroll" : "Follow live transcript",
                                        tint: following ? FlowTheme.accent : FlowTheme.inkMuted) { following.toggle() }
                     }
+                }
+            }
+            if !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button { teach = true } label: {
+                    Label("Teach a correction for “\(search)”", systemImage: "character.book.closed")
+                        .lineLimit(1).truncationMode(.middle)
+                }.buttonStyle(.plain).foregroundStyle(FlowTheme.accent).font(.callout)
+            }
+            if active, let error = meetings.liveError {
+                HStack {
+                    Text(error).font(.callout).foregroundStyle(FlowTheme.warning).lineLimit(3).help(error)
+                    Button("Retry") { meetings.retryLiveTranscription() }.buttonStyle(.flowSecondary)
                 }
             }
             ScrollViewReader { proxy in
@@ -123,23 +156,29 @@ struct TranscriptReader: View {
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
                         }
                         ForEach(passages) { passage in row(passage) }
-                        if !live.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                FlowBadge(text: "Live", color: FlowTheme.recording, pulsing: true)
-                                ForEach(Array(live.enumerated()), id: \.offset) { _, text in
-                                    Text(text).font(.system(size: 14)).foregroundStyle(FlowTheme.inkMuted).textSelection(.enabled)
+                        ForEach(live) { line in
+                            VStack(alignment: .leading, spacing: 7) {
+                                HStack(spacing: 8) {
+                                    FlowBadge(text: "Live", color: FlowTheme.recording, pulsing: !meetings.isPaused)
+                                    Text(line.label).font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(FlowTheme.inkMuted)
                                 }
-                                Text("Edit this section once it settles.").font(.caption).foregroundStyle(FlowTheme.inkMuted)
+                                words(line.text)
                             }
+                            .padding(.leading, 12)
+                            .overlay(alignment: .leading) { Capsule().fill(FlowTheme.recording).frame(width: 3) }
                         }
                         Color.clear.frame(height: 1).id("end")
                     }
                     .padding(.bottom, 12)
                 }
-                .onChange(of: live + [String(record.segments.count), String(following)], initial: true) { _, _ in
+                .onChange(of: live.map(\.text) + [String(record.segments.count), String(following), source, search, String(textSize)], initial: true) { _, _ in
                     if active && following && search.isEmpty && editing == nil { proxy.scrollTo("end", anchor: .bottom) }
                 }
             }
+        }
+        .sheet(isPresented: $teach) {
+            CorrectionEditor(controller: controller, isPresented: $teach, heard: search)
         }
         .sheet(item: $editing) { selection in
             TranscriptEditor(meetings: meetings, meetingID: record.id, originals: selection.segments)
@@ -148,7 +187,12 @@ struct TranscriptReader: View {
 
     private var emptyText: String {
         if !search.isEmpty || source != "all" { return "No matching passages. Try a different word or source." }
-        if active { return record.liveTranscription == true ? "Listening… You can edit each section as it finishes." : "The transcript will be created when you stop." }
+        if active {
+            if meetings.isPaused { return "Recording paused." }
+            if meetings.liveError != nil { return "Audio is still being recorded." }
+            if record.liveTranscription != true { return "Live transcription is off for this meeting." }
+            return meetings.liveProgress.isEmpty ? "Listening…" : meetings.liveProgress
+        }
         return record.clearedTranscript ? "All text was removed. The audio is still available." : "Transcribe the recording to read it here."
     }
 
@@ -170,8 +214,13 @@ struct TranscriptReader: View {
                     editing = PassageSelection(segments: record.segments.filter { ids.contains($0.id) })
                 }
             }.font(.system(size: 11)).monospacedDigit().foregroundStyle(FlowTheme.inkMuted)
-            Text(passage.text).font(.system(size: 14)).lineSpacing(4).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            words(passage.text)
         }
+    }
+
+    private func words(_ text: String) -> some View {
+        Text(text).font(.system(size: CGFloat(textSize))).lineSpacing(CGFloat(textSize) * 0.28)
+            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

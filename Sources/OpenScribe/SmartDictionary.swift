@@ -59,47 +59,55 @@ enum SpeechHints {
 /// A local, instant pass that fixes the most common ways a dictionary word gets mangled,
 /// without touching ordinary words that happen to match.
 enum DictionaryPass {
-    /// `isCommonWord` says whether a word is ordinary language (e.g. "railway"), which keeps its casing.
-    static func apply(to text: String, vocabulary: [String], isCommonWord: (String) -> Bool) -> String {
-        var result = text
-        for term in vocabulary.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-            .filter({ $0.count >= 3 && !$0.contains(" ") }).sorted(by: { $0.count > $1.count }) {
-            result = rejoin(term, in: result)
-            if !isCommonWord(term) { result = recase(term, in: result) }
-        }
-        return result
+    static func terms(in input: String) -> [String] {
+        var seen = Set<String>()
+        return input.split(whereSeparator: { $0 == "," || $0.isNewline })
+            .map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
     }
 
-    /// "Open Scribe", "open-scribe" → "OpenScribe" when the pieces spell exactly the term.
-    private static func rejoin(_ term: String, in text: String) -> String {
-        let letters = Array(term)
-        guard letters.count >= 5 else { return text }
-        // Each split point allows a space or hyphen; at most two splits.
-        var alternatives: [String] = []
-        for i in 2..<(letters.count - 1) {
-            let a = NSRegularExpression.escapedPattern(for: String(letters[..<i]))
-            let b = NSRegularExpression.escapedPattern(for: String(letters[i...]))
-            alternatives.append("\(a)[ \\-]\(b)")
-            for j in (i + 2)..<max(i + 2, letters.count - 1) {
-                let b1 = NSRegularExpression.escapedPattern(for: String(letters[i..<j]))
-                let c = NSRegularExpression.escapedPattern(for: String(letters[j...]))
-                alternatives.append("\(a)[ \\-]\(b1)[ \\-]\(c)")
+    @MainActor
+    static func correct(_ text: String, using settings: AppSettings) -> String {
+        apply(to: text, vocabulary: settings.customVocabulary, rules: settings.correctionRules, isCommonWord: systemKnows)
+    }
+
+    private static let word = try! NSRegularExpression(pattern: #"[\p{L}\p{M}\p{N}_]+"#)
+
+    /// Build literal matches only for spellings present in the input. Rejoining is bounded by
+    /// three adjacent words, independent of dictionary term length. Never cross a sentence or line.
+    static func apply(to text: String, vocabulary: [String], rules: [CorrectionRule] = [],
+                      isCommonWord: (String) -> Bool) -> String {
+        guard !vocabulary.isEmpty else { return CorrectionRule.apply(to: text, rules: rules) }
+        var spellings = [String: String]()
+        var matches = rules
+        for entry in vocabulary {
+            let term = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard term.count >= 2 else { continue }
+            if term.contains(where: { !$0.isLetter && !$0.isNumber }) {
+                matches.append(CorrectionRule(heard: term, replacement: term))
+            } else if spellings[term.lowercased()] == nil {
+                spellings[term.lowercased()] = term
             }
         }
-        return replace(alternatives, with: term, in: text)
-    }
-
-    /// "openscribe" → "OpenScribe" for coined words only.
-    private static func recase(_ term: String, in text: String) -> String {
-        replace([NSRegularExpression.escapedPattern(for: term)], with: term, in: text)
-    }
-
-    private static func replace(_ alternatives: [String], with term: String, in text: String) -> String {
-        guard !alternatives.isEmpty else { return text }
-        let pattern = "(?<![\\p{L}\\p{N}_])(?:" + alternatives.joined(separator: "|") + ")(?![\\p{L}\\p{N}_])"
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return text }
-        let template = NSRegularExpression.escapedTemplate(for: term)
-        return regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
+        let tokens = word.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { Range($0.range, in: text) }
+        var checked = Set<String>()
+        for (i, token) in tokens.enumerated() {
+            var key = ""
+            for j in i..<min(i + 3, tokens.count) {
+                if j > i {
+                    let gap = text[tokens[j - 1].upperBound..<tokens[j].lowerBound]
+                    guard text[tokens[j - 1]].count >= 2, text[tokens[j]].count >= 2,
+                          gap == "-" || gap.allSatisfy({ $0.isWhitespace && !$0.isNewline }) else { break }
+                }
+                key += text[tokens[j]].lowercased()
+                guard let term = spellings[key], j == i || term.count >= 5 else { continue }
+                let heard = String(text[token.lowerBound..<tokens[j].upperBound])
+                guard checked.insert(heard.lowercased()).inserted, j > i || !isCommonWord(term) else { continue }
+                matches.append(CorrectionRule(heard: heard, replacement: term))
+            }
+        }
+        // Explicit corrections come first on a tie. No replacement is fed back through the dictionary.
+        return CorrectionRule.apply(to: text, rules: matches)
     }
 
     /// macOS spelling dictionary, including words the user taught it.

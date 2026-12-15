@@ -132,6 +132,20 @@ final class StreamingTests: XCTestCase {
         }
     }
 
+    func testSpeechContinuesToPauseWithoutExtraSilentCommit() async throws {
+        let capability = try XCTUnwrap(StreamingCapability.resolve(settings(.openAI, "gpt-4o-transcribe")))
+        let socket = MockRealtimeSocket(events: [["type": "session.created"]], transport: .openAI)
+        let connection = RealtimeTranscription(capability: capability, apiKey: "unused", socket: socket, timeoutNanoseconds: 2_000_000_000, onPartial: { _ in })
+        let audio = AsyncThrowingStream<Data, Error> { input in
+            for _ in 0..<25 { input.yield(Data(repeating: 10, count: 4800)) }
+            input.yield(Data(count: 4800))
+            input.finish()
+        }
+        let text = try await connection.run(audio: audio)
+        XCTAssertEqual(text, "Complete.")
+        XCTAssertEqual(socket.sentTypes().filter { $0 == "input_audio_buffer.commit" }.count, 1)
+    }
+
     func testTimeoutClosesSocketWithoutHanging() async throws {
         let capability = try XCTUnwrap(StreamingCapability.resolve(settings(.mistral, "voxtral-mini-transcribe-realtime-2602")))
         let socket = MockRealtimeSocket(events: [])

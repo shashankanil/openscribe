@@ -16,6 +16,13 @@ final class TranscriptEditingTests: XCTestCase {
         XCTAssertEqual(CorrectionRule.apply(to: "open scribe is open, closed", rules: rules), "OpenScribe is closed, shut")
     }
 
+    func testNormalizedRulesKeepLongestMatchAndFoldUnicodeCase() {
+        let rules = [CorrectionRule(heard: "new           york", replacement: "NY"),
+                     CorrectionRule(heard: "new york city", replacement: "NYC"),
+                     CorrectionRule(heard: "Σ", replacement: "sigma")]
+        XCTAssertEqual(CorrectionRule.apply(to: "New York City, ς", rules: rules), "NYC, sigma")
+    }
+
     func testBatchesPreserveAllTextAndBoundRequestSize() {
         let original = String(repeating: "Do not change 42. Meet at two, actually three. ", count: 1000)
         let batches = TranscriptEditing.batches(original)
