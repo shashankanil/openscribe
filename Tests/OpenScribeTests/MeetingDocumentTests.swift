@@ -50,6 +50,25 @@ final class MeetingDocumentTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(MeetingStore(root: store.root).record(record.id)).markdown.contains("delayed AI"))
     }
 
+    func testFailedRenameRemainsAvailableForRetry() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let store = MeetingStore(root: root)
+        let record = sample()
+        try store.save(record)
+        let json = store.directory(for: record.id).appendingPathComponent("meeting.json")
+        try files.removeItem(at: json)
+        try files.createDirectory(at: json, withIntermediateDirectories: false)
+        store.rename(record.id, to: "New name")
+        XCTAssertNotNil(store.storageError)
+        XCTAssertEqual(store.record(record.id)?.title, "New name")
+        try files.removeItem(at: json)
+        store.flushAll()
+        XCTAssertNil(store.storageError)
+        XCTAssertEqual(MeetingStore(root: root).record(record.id)?.title, "New name")
+    }
+
     func testTranscriptEditPreservesNewSegmentsAndPreventsRecoveryOfRemovedText() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
