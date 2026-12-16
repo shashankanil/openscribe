@@ -92,7 +92,7 @@ struct ContextAccessView: View {
                 switch cloud.account {
                 case .signedOut:
                     FlowSettingsRow(title: "claude.ai, ChatGPT and your phone",
-                                    detail: "Sign in with Google to keep a private copy of your notes and meetings in OpenScribe Cloud, then add it as a connector. Nothing is uploaded until you sign in.",
+                                    detail: "Sign in with Google, then choose whether to sync your notes, summaries, action items and transcripts. Screenshots and recordings are optional.",
                                     symbol: "icloud") {
                         Button("Sign in with Google") { cloud.signIn() }.buttonStyle(.flowPrimary)
                     }
@@ -131,6 +131,15 @@ struct ContextAccessView: View {
                     }
                     .disabled(!controller.settings.cloudSyncEnabled)
                     FlowRowDivider()
+                    if controller.settings.cloudMediaReviewPending {
+                        FlowSettingsRow(title: "Review media sync", detail: "Uploads are paused. Choose the files to include above, then apply to remove unchecked files from the cloud on the next sync. Local originals stay on this Mac.", symbol: "hand.raised") {
+                            Button("Apply choices") {
+                                controller.updateSettings { $0.cloudMediaReviewPending = false }
+                                cloud.scheduleSync(after: 0)
+                            }.buttonStyle(.flowSecondary)
+                        }.disabled(!controller.settings.cloudSyncEnabled)
+                        FlowRowDivider()
+                    }
                     FlowSettingsRow(title: "Connector URL", detail: "In claude.ai or ChatGPT, add a custom connector with this URL and sign in with the same Google account.",
                                     symbol: "link") {
                         copyButton("Copy URL", value: cloud.mcpURL, confirmation: "Connector URL copied")
@@ -168,7 +177,7 @@ struct ContextAccessView: View {
     private func mediaToggle(_ label: String, _ key: WritableKeyPath<AppSettings, Bool>) -> some View {
         Toggle(label, isOn: Binding(get: { controller.settings[keyPath: key] }, set: { value in
             controller.updateSettings { $0[keyPath: key] = value }
-            if value { cloud.scheduleSync(after: 0) }
+            cloud.scheduleSync(after: 0)
         }))
         .labelsHidden().toggleStyle(.switch)
     }
@@ -186,8 +195,8 @@ struct ContextAccessView: View {
 
     private var cloudFooter: String {
         cloud.signedIn
-            ? "Changes upload a few seconds after you make them. Only you can read your documents and files. Turning a file type off removes those files from the cloud."
-            : "Optional. Your library stays on this Mac unless you sign in."
+            ? "Connected assistants can read synced text. Allow file access separately when connecting. Anyone with a shared file link can use it for up to one hour. Turning a file type off removes its synced copies on the next sync."
+            : "Optional. Turn on sync after signing in to share your library."
     }
 
     // MARK: Helpers

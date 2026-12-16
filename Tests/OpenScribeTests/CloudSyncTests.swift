@@ -15,6 +15,20 @@ final class CloudSyncPlanTests: XCTestCase {
         ContextLibrary(root: URL(fileURLWithPath: "/tmp"), documents: documents)
     }
 
+    func testMediaRequiresExplicitConsentAcrossUpgrade() throws {
+        let defaults = AppSettings()
+        XCTAssertFalse(defaults.cloudSyncRecordings || defaults.cloudSyncScreenshots)
+        let legacy = Data(#"{"cloudSyncEnabled":true,"cloudSyncRecordings":true,"cloudSyncScreenshots":true}"#.utf8)
+        var settings = try JSONDecoder().decode(AppSettings.self, from: legacy)
+        XCTAssertTrue(settings.cloudMediaReviewPending)
+        XCTAssertFalse(settings.cloudSyncRecordings || settings.cloudSyncScreenshots)
+        settings.cloudSyncScreenshots = true
+        settings.cloudMediaReviewPending = false
+        let saved = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings))
+        XCTAssertTrue(saved.cloudSyncScreenshots)
+        XCTAssertFalse(saved.cloudSyncRecordings || saved.cloudMediaReviewPending)
+    }
+
     func testFirstSyncUploadsEverythingStampedNow() {
         let plan = CloudSyncController.plan(library: library([doc("a", body: "one"), doc("b", body: "two")]),
                                             state: .init(server: "s"), now: now)
@@ -165,7 +179,7 @@ final class CloudSyncLiveTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("openscribe-cloud-e2e-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
         let app = AppController(rootURL: root)
-        app.updateSettings { $0.cloudServerURL = server; $0.cloudSyncEnabled = true }
+        app.updateSettings { $0.cloudServerURL = server; $0.cloudSyncEnabled = true; $0.cloudSyncRecordings = true; $0.cloudSyncScreenshots = true }
         app.store.addNote(rawText: "Quarterly planning with the Zurich team", cleanedText: "Quarterly planning with the Zurich team.",
                           duration: 4, sourceApplication: "Notes")
         // A screenshot in today's note and a finished meeting with audio on disk.

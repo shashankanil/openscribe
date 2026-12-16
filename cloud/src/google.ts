@@ -59,7 +59,7 @@ export async function exchangeGoogleCode(env: Env, code: string, verifier: strin
     }),
   });
   if (!res.ok) {
-    console.error("Google token exchange failed", res.status, await res.text().catch(() => ""));
+    console.error("Google token exchange failed", res.status);
     throw new GoogleAuthError("Google sign-in failed. Please try again.");
   }
   const body = (await res.json()) as { id_token?: string };

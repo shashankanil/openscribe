@@ -32,10 +32,11 @@ import {
   upsertAttachmentRow,
   usedBytes,
 } from "./attachments";
+import { CITATION_PREFIX, citationId, finishCitation, showCitation, startCitation } from "./citations";
 import { randomToken } from "./crypto";
 import { deleteDocument, MAX_BATCH_BYTES, MAX_DOCUMENTS_PER_BATCH, upsertDocuments } from "./documents";
 import { exchangeGoogleCode, googleAuthorizeUrl, GoogleAuthError, upsertUser } from "./google";
-import { consentPage, errorPage, HTML_HEADERS, landingPage, privacyPage, termsPage } from "./html";
+import { consentPage, errorPage, HTML_HEADERS, landingPage, samplePage, privacyPage, termsPage } from "./html";
 import {
   authenticateLinkPrincipal,
   DEVICE_ID_PATTERN,
@@ -52,6 +53,7 @@ import {
   type LinkPrincipal,
 } from "./link";
 import { LINK_ROLE_HEADER } from "./link-relay";
+import { checkReviewer, prepareSample, REVIEW_KEY, REVIEW_LOGIN, REVIEW_USER } from "./review";
 import { serveMedia } from "./media";
 
 export type Bindings = Env & { OAUTH_PROVIDER: OAuthHelpers };
@@ -92,15 +94,13 @@ function oauthErrorResponse(error: unknown): Response {
   throw error;
 }
 
-async function redirectToGoogle(env: Env, request: AuthRequest, headers: Headers, oauth: OAuthHelpers): Promise<Response> {
+async function redirectToGoogle(env: Env, request: AuthRequest, headers: Headers, oauth: OAuthHelpers, allowMedia: boolean): Promise<Response> {
   const verifier = randomToken(48);
-  const upstream = await oauth.beginUpstream(request, { data: { verifier }, headers });
+  const upstream = await oauth.beginUpstream(request, { data: { verifier, allowMedia }, headers });
   upstream.headers.set("Location", await googleAuthorizeUrl(env, upstream.state, verifier));
   upstream.headers.set("Cache-Control", "no-store");
   return new Response(null, { status: 302, headers: upstream.headers });
 }
-
-const rememberConsent = (env: Env) => ({ secret: env.COOKIE_ENCRYPTION_KEY });
 
 /** Read a request body up to `limit` bytes; null if larger. */
 async function readBodyLimited(request: Request, limit: number): Promise<string | null> {
@@ -141,6 +141,24 @@ app.get("/", (c) =>
 app.get("/privacy", (c) => c.html(privacyPage(), 200, { ...HTML_HEADERS, "Cache-Control": "public, max-age=3600" }));
 app.get("/terms", (c) => c.html(termsPage(), 200, { ...HTML_HEADERS, "Cache-Control": "public, max-age=3600" }));
 
+app.get("/.well-known/openai-apps-challenge", async (c) => {
+  const token = await c.env.OAUTH_KV.get("publishing:openai-challenge");
+  return token ? c.text(token, 200, { "Cache-Control": "no-store" }) : c.notFound();
+});
+
+app.get("/documents/:key", async (c) => {
+  const id = citationId(c.req.param("key"));
+  if (!id) return c.notFound();
+  return requireSecrets(c.env) ?? startCitation(c.env, id);
+});
+
+app.get("/sample/documents/:key", (c) => c.html(samplePage(), 200, { ...HTML_HEADERS, "Cache-Control": "no-store" }));
+app.post("/sample/documents/:key", async (c) => {
+  const id = citationId(c.req.param("key"));
+  if (!id || !await checkReviewer(c.env, await c.req.raw.formData())) return htmlError("Invalid sample sign-in.", 403);
+  return showCitation(c.env, REVIEW_USER, id);
+});
+
 app.get("/healthz", (c) => c.json({ ok: true }));
 
 /** Signed attachment URLs (see media.ts). Authorized by the token itself, not a header. */
@@ -156,13 +174,10 @@ app.get("/authorize", async (c) => {
   try {
     const request = await oauth.parseAuthRequest(c.req.raw);
     const details = await oauth.describeConsent(request);
-    if (await oauth.isConsentRemembered(c.req.raw, request, rememberConsent(c.env))) {
-      return redirectToGoogle(c.env, request, new Headers(), oauth);
-    }
     const consent = await oauth.beginConsent(request);
     for (const [k, v] of Object.entries(HTML_HEADERS)) if (!consent.headers.has(k)) consent.headers.set(k, v);
     consent.headers.set("Content-Type", HTML_HEADERS["Content-Type"]);
-    return new Response(consentPage(details, consent.handle), { headers: consent.headers });
+    return new Response(consentPage(details, consent.handle, !!await c.env.OAUTH_KV.get(REVIEW_KEY)), { headers: consent.headers });
   } catch (error) {
     return oauthErrorResponse(error);
   }
@@ -175,12 +190,24 @@ app.post("/authorize", async (c) => {
   try {
     const form = await c.req.raw.formData();
     const handle = String(form.get("handle") ?? "");
+    if (form.get("decision") === "sample") {
+      if (!await checkReviewer(c.env, form)) return htmlError("Invalid sample sign-in. Restart the connection.", 403);
+      const approved = await oauth.approveConsent(c.req.raw, handle, { scope: [READ_SCOPE] });
+      await prepareSample(c.env);
+      const { redirectTo } = await oauth.completeAuthorization({
+        request: approved.request, userId: REVIEW_USER, metadata: { label: REVIEW_LOGIN },
+        scope: [READ_SCOPE], props: { userId: REVIEW_USER, allowMedia: form.get("media") === "yes" },
+      });
+      approved.headers.set("Location", redirectTo);
+      approved.headers.set("Cache-Control", "no-store");
+      return new Response(null, { status: 302, headers: approved.headers });
+    }
     if (form.get("decision") !== "approve") {
       const denied = await oauth.denyConsent(c.req.raw, handle);
       return new Response(null, { status: 302, headers: denied.headers });
     }
-    const approved = await oauth.approveConsent(c.req.raw, handle, { scope: [READ_SCOPE], remember: rememberConsent(c.env) });
-    return redirectToGoogle(c.env, approved.request, approved.headers, oauth);
+    const approved = await oauth.approveConsent(c.req.raw, handle, { scope: [READ_SCOPE] });
+    return redirectToGoogle(c.env, approved.request, approved.headers, oauth, form.get("media") === "yes");
   } catch (error) {
     return oauthErrorResponse(error);
   }
@@ -195,7 +222,8 @@ app.get("/callback", async (c) => {
 
   const oauth = c.env.OAUTH_PROVIDER;
   try {
-    const { request, data, headers } = await oauth.finishUpstream<{ verifier: string }>(c.req.raw);
+    if (state.startsWith(CITATION_PREFIX)) return await finishCitation(c.env, c.req.raw, state);
+    const { request, data, headers } = await oauth.finishUpstream<{ verifier: string; allowMedia: boolean }>(c.req.raw);
     headers.set("Cache-Control", "no-store");
     const code = c.req.query("code");
     if (c.req.query("error") || !code) {
@@ -209,7 +237,7 @@ app.get("/callback", async (c) => {
       userId: user.sub,
       metadata: { label: user.email },
       scope: [READ_SCOPE],
-      props: { userId: user.sub, email: user.email, name: user.name },
+      props: { userId: user.sub, allowMedia: data.allowMedia === true },
     });
     headers.set("Location", redirectTo);
     return new Response(null, { status: 302, headers });
@@ -354,6 +382,9 @@ const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const DEFAULT_MEDIA_QUOTA_BYTES = 5 * 1024 ** 3;
 
 api.put("/attachments/:documentId/:attachmentId", async (c) => {
+  if (c.req.header("X-OpenScribe-Media-Opt-In") !== "1") {
+    return jsonError(403, "media_opt_in_required", "Update OpenScribe and explicitly enable media sync before uploading files.");
+  }
   const { userId } = c.get("principal");
   const documentId = c.req.param("documentId");
   const id = c.req.param("attachmentId");

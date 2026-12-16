@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "openscribe": {
+      "type": "http",
+      "url": "https://openscribe-cloud.shashankmay6.workers.dev/mcp"
+    }
+  }
+}

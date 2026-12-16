@@ -1,0 +1,12 @@
+{
+  "name": "openscribe-plugins",
+  "description": "Connect Claude Code to your synced OpenScribe library.",
+  "owner": { "name": "OpenScribe" },
+  "plugins": [
+    {
+      "name": "openscribe",
+      "source": "./connectors/claude",
+      "description": "Search synced notes, meeting decisions and follow-ups with OpenScribe."
+    }
+  ]
+}

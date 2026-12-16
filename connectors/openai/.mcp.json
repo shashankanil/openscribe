@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "openscribe": {
+      "url": "https://openscribe-cloud.shashankmay6.workers.dev/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "authorizationUrl": "https://openscribe-cloud.shashankmay6.workers.dev/authorize",
+            "tokenUrl": "https://openscribe-cloud.shashankmay6.workers.dev/token",
+            "registrationUrl": "https://openscribe-cloud.shashankmay6.workers.dev/register",
+            "client": { "mode": "dcr" },
+            "baseScopes": ["openscribe:read"]
+          }
+        }
+      }
+    }
+  }
+}

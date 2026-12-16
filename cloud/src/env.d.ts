@@ -5,6 +5,7 @@ declare namespace Cloudflare {
   }
   interface Env {
     DB: D1Database;
+    AUTH_LIMIT: RateLimit;
     OAUTH_KV: KVNamespace;
     /** Screenshots and recordings (see src/attachments.ts). */
     MEDIA: R2Bucket;

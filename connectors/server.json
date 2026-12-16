@@ -1,0 +1,12 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.shashankanil/openscribe",
+  "title": "OpenScribe",
+  "description": "Search your synced notes, meeting transcripts, decisions and follow-ups with read-only access.",
+  "repository": { "url": "https://github.com/shashankanil/openscribe", "source": "github" },
+  "websiteUrl": "https://openscribe-cloud.shashankmay6.workers.dev",
+  "version": "0.3.0",
+  "remotes": [
+    { "type": "streamable-http", "url": "https://openscribe-cloud.shashankmay6.workers.dev/mcp" }
+  ]
+}

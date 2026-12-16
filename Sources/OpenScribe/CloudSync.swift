@@ -125,13 +125,15 @@ final class CloudSyncController: ObservableObject {
         do { try CredentialStore.save(token, account: credentialAccount, rootURL: dataRoot) }
         catch { self.error = "Couldn’t save your session: \(error.localizedDescription)"; account = .signedOut; return }
         account = .signedIn(email: "your account")
-        app?.updateSettings { $0.cloudSyncEnabled = true }
+        // Signing in also enables Phone Link. Library uploads require a separate choice.
+        app?.updateSettings {
+            $0.cloudSyncEnabled = false
+            $0.cloudSyncScreenshots = false
+            $0.cloudSyncRecordings = false
+        }
         NSApp.activate(ignoringOtherApps: true)
         app?.openMainWindow()
-        Task {
-            await refreshAccount()
-            await syncNow()
-        }
+        Task { await refreshAccount() }
     }
 
     func signOut() async {
@@ -194,7 +196,11 @@ final class CloudSyncController: ObservableObject {
     func syncNow() async {
         guard enabled, let token, !syncing else { return }
         syncing = true
-        defer { syncing = false }
+        let initialMedia = mediaPreferences
+        defer {
+            syncing = false
+            if initialMedia != mediaPreferences { scheduleSync(after: 0) }
+        }
         let root = dataRoot
         let state = loadState()
         let serverID = server.absoluteString
@@ -207,6 +213,7 @@ final class CloudSyncController: ObservableObject {
         var next = plan.state
         do {
             for batch in plan.batches {
+                guard enabled, self.token == token, server.absoluteString == serverID else { return }
                 let body = try JSONEncoder().encode(["documents": batch.map(\.document)])
                 let data = try await request("api/v1/documents/batch", method: "POST", token: token, body: body)
                 let result = (try? JSONDecoder().decode(BatchResult.self, from: data)) ?? BatchResult(errors: [])
@@ -218,6 +225,7 @@ final class CloudSyncController: ObservableObject {
                 saveState(next) // Checkpoint after each batch so an interruption resumes, not restarts.
             }
             let mediaWarning = try await syncMedia(attachments, token: token, state: &next)
+            guard enabled, self.token == token, server.absoluteString == serverID else { return }
             next.lastSync = Date()
             saveState(next)
             lastSync = next.lastSync
@@ -264,16 +272,26 @@ final class CloudSyncController: ObservableObject {
         return MediaWork(uploads: uploads, deletions: deletions)
     }
 
+    private struct MediaPreferences: Equatable {
+        let screenshots: Bool
+        let recordings: Bool
+    }
+
+    private var mediaPreferences: MediaPreferences? {
+        guard let settings = app?.settings, enabled, signedIn, !settings.cloudMediaReviewPending else { return nil }
+        return MediaPreferences(screenshots: settings.cloudSyncScreenshots, recordings: settings.cloudSyncRecordings)
+    }
+
     /// Returns a warning to show when some files couldn't be uploaded.
     private func syncMedia(_ attachments: [String: [ContextAttachment]], token: String, state: inout SyncState) async throws -> String? {
         mediaChanged = false
         defer { mediaProgress = nil }
         // Forget files whose document is gone; the server removed them with the document.
         state.media = (state.media ?? [:]).filter { state.entries[String($0.key.split(separator: "/").first ?? "")] != nil }
-        let settings = app?.settings
-        let work = Self.planMedia(attachments, state: state, screenshots: settings?.cloudSyncScreenshots ?? true,
-                                  recordings: settings?.cloudSyncRecordings ?? true)
+        guard let preferences = mediaPreferences, self.token == token, state.server == server.absoluteString else { return nil }
+        let work = Self.planMedia(attachments, state: state, screenshots: preferences.screenshots, recordings: preferences.recordings)
         for key in work.deletions {
+            guard preferences == mediaPreferences, self.token == token else { return nil }
             let parts = key.split(separator: "/", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { continue }
             _ = try await request("api/v1/attachments/\(Self.pathComponent(parts[0]))/\(Self.pathComponent(parts[1]))", method: "DELETE", token: token)
@@ -283,7 +301,7 @@ final class CloudSyncController: ObservableObject {
         }
         var warning: String?
         for (index, attachment) in work.uploads.enumerated() {
-            guard enabled, signedIn else { return warning }
+            guard preferences == mediaPreferences, self.token == token else { return warning }
             mediaProgress = work.uploads.count > 1 ? "Uploading files (\(index + 1) of \(work.uploads.count))" : "Uploading a file"
             let key = Self.mediaKey(attachment)
             let stamp = attachment.sourceStamp
@@ -308,6 +326,7 @@ final class CloudSyncController: ObservableObject {
                 continue
             }
             do {
+                guard preferences == mediaPreferences, self.token == token else { return warning }
                 try await upload(attachment, encoded: encoded, token: token)
             } catch let CloudError.server(status, message) where status == 413 {
                 if message == "quota_exceeded" {
@@ -331,6 +350,7 @@ final class CloudSyncController: ObservableObject {
         let path = "api/v1/attachments/\(Self.pathComponent(attachment.documentID))/\(Self.pathComponent(attachment.id))"
         var request = URLRequest(url: server.appendingPathComponent(path))
         request.httpMethod = "PUT"
+        request.setValue("1", forHTTPHeaderField: "X-OpenScribe-Media-Opt-In")
         request.timeoutInterval = 600
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue(encoded.contentType, forHTTPHeaderField: "Content-Type")

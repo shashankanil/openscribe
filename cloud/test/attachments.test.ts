@@ -29,6 +29,7 @@ interface UploadOptions {
 async function upload(token: string, documentId: string, id: string, bytes: Uint8Array, opts: UploadOptions = {}) {
   const headers: Record<string, string> = {
     ...auth(token),
+    "X-OpenScribe-Media-Opt-In": "1",
     "Content-Type": opts.contentType ?? "image/png",
     "Content-Length": String(bytes.byteLength),
     "X-OpenScribe-Kind": opts.kind ?? "screenshot",
@@ -62,6 +63,12 @@ beforeEach(async () => {
 });
 
 describe("attachment upload API", () => {
+  it("rejects older clients that enabled uploads by default", async () => {
+    const response = await upload(token, "note-1", "shot", PNG, { headers: { "X-OpenScribe-Media-Opt-In": "" } });
+    expect(response.status).toBe(403);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM attachments").first()).toEqual({ n: 0 });
+  });
+
   it("uploads, dedupes by sha256, lists, and reports usage in /me", async () => {
     const res = await upload(token, "meet-1", "shot-1", PNG, {
       headers: { "X-OpenScribe-Created-At": "2026-11-01T10:05:00Z", "X-OpenScribe-Caption": encodeURIComponent("Roadmap slide — Q3 ✓") },
@@ -189,8 +196,8 @@ describe("attachment upload API", () => {
 describe("signed media URLs", () => {
   it("serves bytes with range support, and rejects tampered or expired tokens", async () => {
     await upload(token, "meet-1", "rec-1", AUDIO, { contentType: "audio/mp4", kind: "recording" });
-    const { structured } = await fetchDocument(env.DB, U, { id: "meet-1" }, media(U));
-    const url = structured.attachments[0]!.url;
+    const { structured } = await getAttachment(env.DB, U, { documentId: "meet-1", id: "rec-1" }, media(U));
+    const url = structured.attachment.url;
     expect(url.startsWith(`${BASE}/media/`)).toBe(true);
 
     const full = await call(mediaPath(url));
@@ -198,7 +205,7 @@ describe("signed media URLs", () => {
     expect(new Uint8Array(await full.arrayBuffer())).toEqual(AUDIO);
     expect(full.headers.get("Content-Type")).toBe("audio/mp4");
     expect(full.headers.get("Accept-Ranges")).toBe("bytes");
-    expect(full.headers.get("Cache-Control")).toBe("private, max-age=3600");
+    expect(full.headers.get("Cache-Control")).toBe("private, no-store");
     expect(full.headers.get("X-Content-Type-Options")).toBe("nosniff");
     expect(full.headers.get("Content-Disposition")).toBe('inline; filename="Design sync rec-1.m4a"');
 
@@ -245,11 +252,12 @@ describe("MCP attachment tools", () => {
     await upload(token, "meet-1", "rec-1", AUDIO, { contentType: "audio/mp4", kind: "recording", headers: { "X-OpenScribe-Duration": "65" } });
   });
 
-  it("fetch and get_meeting list attachments with signed URLs", async () => {
+  it("fetch and get_meeting list metadata without signed URLs", async () => {
     const fetched = await fetchDocument(env.DB, U, { id: "meet-1" }, media(U));
     expect(fetched.structured.attachments.map((a) => a.id).sort()).toEqual(["rec-1", "shot-1"]);
     const shot = fetched.structured.attachments.find((a) => a.id === "shot-1")!;
     expect(shot).toMatchObject({ kind: "screenshot", contentType: "image/png", bytes: PNG.byteLength, caption: "Whiteboard", durationSeconds: 0 });
+    expect(JSON.stringify(fetched)).not.toContain("/media/");
     expect(fetched.text).toContain("## Attachments");
     expect(fetched.text).toContain('screenshot `shot-1`');
     expect(fetched.text).toContain("get_attachment");

@@ -1,6 +1,6 @@
 # OpenScribe context API (MCP + sync contract)
 
-OpenScribe exposes the user's notes and meetings to LLM clients through MCP, in two ways that share one tool surface:
+OpenScribe exposes the user's notes and meetings to LLM clients through MCP, through local and remote servers:
 
 - **Local MCP** – `openscribe-mcp`, a dependency-free Swift stdio server bundled at `OpenScribe.app/Contents/MacOS/openscribe-mcp`. It reads the local profile directly (read-only) and never touches the network. Works with Claude Desktop, Claude Code, Cursor, and any stdio MCP client.
 - **Remote MCP** – a Cloudflare Worker (`cloud/`) with Google sign-in. The desktop app syncs documents to it (opt-in); claude.ai, ChatGPT and other remote-MCP clients connect at `https://<host>/mcp` and authenticate via OAuth 2.1 (dynamic client registration), with Google as the upstream identity provider.
@@ -35,27 +35,29 @@ Both servers, and the sync API, use one shape:
 }
 ```
 
-## MCP tools (identical names and schemas locally and remotely)
+## MCP tools
 
 | Tool | Input | Output |
 |---|---|---|
-| `search` | `query` (string, required), `kind` ("note"\|"meeting", optional), `limit` (1–50, default 10) | `results[]` of `{id, kind, title, createdAt, snippet}` ranked by relevance. Name and shape are compatible with ChatGPT connectors' `search`. |
-| `fetch` | `id` (string) | Full normalized document as text (markdown) plus structured content. Compatible with ChatGPT connectors' `fetch`. |
-| `list_recent` | `kind` (optional), `days` (default 7), `limit` (default 20) | Recent documents, newest first, without transcripts. |
+| `search` | `query` (string, required), `kind` ("note"\|"meeting", optional), `limit` (1–50, default 10) | `results[]` of `{id, kind, title, createdAt, snippet}` ranked by relevance. Remote results also carry a stable `url` for citations. |
+| `fetch` | `id` (string) | Local returns Markdown and a normalized document. Remote returns `{id, title, text, url, metadata, attachments}` as JSON text and matching structured content. |
+| `list_recent` | `kind` (optional), `days` (default 7), `limit` (default 20) | Recent documents, newest first, without transcripts. Remote previews contain up to 300 characters. |
 | `get_meeting` | `id`, `includeTranscript` (default false) | Meeting title, date, duration, summary, action items, notes, optionally transcript. |
 | `list_action_items` | `days` (default 14) | Action items from meeting summaries with meeting id/title/date. |
+| `list_decisions` | optional `query`, `days` (90), `limit` (5) | Remote only. Decision bullets in the first 32,000 characters of up to 100 matching meeting summaries. Up to ten decisions per meeting. |
+| `recall_meetings` | `query`, `days` (90), `limit` (5) | Remote only. Dated summary excerpts and up to five action items per meeting. No local memory index or vault is uploaded. |
 | `get_attachment` | `documentId`, `id` | One screenshot or recording (remote server only, see Attachments). |
 
-Every tool is read-only (`annotations.readOnlyHint: true`). Server name `openscribe` (remote server version `0.2.0`). Large transcripts are truncated at ~60k characters with a note telling the model to call `get_meeting` for a narrower result.
+Every tool is read-only (`annotations.readOnlyHint: true`). Server name `openscribe` (remote server version `0.3.0`). Large transcripts are truncated at ~60k characters with a note telling the model to call `get_meeting` for a narrower result.
 
 ## Attachments (remote server)
 
-Screenshots and meeting recordings uploaded by the app are stored in R2 and belong to a document.
+Screenshots and meeting recordings uploaded by the app are stored in R2 and belong to a document. File permission is off for pre-0.3 grants and unchecked in new consent forms. Without permission, attachment lists are empty and `get_attachment` refuses access. Only `get_attachment` generates a file link.
 
 ```json
 {
   "id": "attachment id (stable, from the app; no '/')",
-  "kind": "screenshot" | "recording",
+  "kind": "screenshot",
   "contentType": "image/png",
   "bytes": 123456,
   "createdAt": "ISO-8601",
@@ -66,7 +68,7 @@ Screenshots and meeting recordings uploaded by the app are stored in R2 and belo
 ```
 
 - `fetch` and `get_meeting` structured content include `attachments: [Attachment]`, and their markdown gets an `## Attachments` section with one line per attachment.
-- `url` is a signed link that expires after **one hour** and needs no auth header. `GET /media/<token>` streams the bytes with `Content-Type`, `Accept-Ranges: bytes`, `Range` → `206` (single range; `416` if unsatisfiable), `Content-Disposition: inline`, `Cache-Control: private, max-age=3600`, `X-Content-Type-Options: nosniff`. Bad or expired tokens get `403`; a token for an attachment that has since been deleted gets `404`.
+- Only the single-file result includes `url`, a signed link that expires after **one hour** and needs no auth header. `GET /media/<token>` streams the bytes with `Content-Type`, `Accept-Ranges: bytes`, `Range` → `206` (single range; `416` if unsatisfiable), `Content-Disposition: inline`, `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`. Bad or expired tokens get `403`; a token for an attachment that has since been deleted gets `404`.
 - `get_attachment {documentId, id}`: PNG or JPEG screenshots up to 5 MB come back as `[{type:"image", data:<base64>, mimeType}, {type:"text", text:<metadata>}]`. Larger images, HEIC images and all recordings come back as `[{type:"text", text:<metadata + signed URL>}, {type:"resource_link", uri:<signed URL>, name:<filename>, title, description?:<caption>, mimeType, size}]`. Structured content is `{documentId, documentTitle, attachment}`.
 
 ## Sync API (desktop app → Worker)
@@ -80,6 +82,7 @@ All endpoints under `/api/v1`, JSON, `Authorization: Bearer <app token>` except 
 - `PUT /api/v1/attachments/:documentId/:attachmentId` – upload or replace one attachment. Body: the raw bytes (≤ 95 MB). Headers:
   - `Content-Type` (required): `image/jpeg`, `image/png`, `image/heic` for screenshots; `audio/mp4`, `audio/m4a`, `audio/aac`, `audio/mpeg` for recordings. Other types → `415`.
   - `Content-Length` (required, exact) → `411 {error:"length_required"}` if missing.
+  - `X-OpenScribe-Media-Opt-In: 1` is required after explicit user selection. Older uploads receive `403 media_opt_in_required`.
   - `X-OpenScribe-Kind: screenshot|recording` (required). Must match the type family (`image/*` vs `audio/*`) → else `400 {error:"invalid_kind"}`.
   - `X-OpenScribe-Sha256` (required): hex SHA-256 of the body → else `400 {error:"invalid_sha256"}`. R2 verifies it; a mismatch → `400 {error:"checksum_mismatch"}` and nothing is stored.
   - Optional: `X-OpenScribe-Created-At` (ISO-8601, default now), `X-OpenScribe-Duration` (seconds, default 0), `X-OpenScribe-Caption` (percent-encoded UTF-8, truncated to 500 characters). Invalid values → `400 {error:"invalid_request"}`.
@@ -92,7 +95,7 @@ All endpoints under `/api/v1`, JSON, `Authorization: Bearer <app token>` except 
 
 ## Privacy
 
-Sync is off by default and per-user opt-in from the app. The remote MCP only returns the signed-in user's documents. The local MCP is read-only and offline.
+Sync is off by default and per-user opt-in from the app. The remote MCP only returns the signed-in user's documents. The local MCP is read-only and offline. Citations point to `/documents/<base64url-id>` and require a fresh Google sign-in. They contain no access token. The callback reads only a non-deleted document from the authenticated account. A separate sample route serves the synthetic review account.
 
 ## Remote server implementation
 

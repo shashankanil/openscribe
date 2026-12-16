@@ -374,8 +374,10 @@ struct AppSettings: Codable, Equatable {
     /// A self-hosted OpenScribe Cloud. Empty uses the hosted service.
     var cloudServerURL = ""
     /// Also upload screenshots and meeting recordings (stored in Cloudflare R2) when syncing.
-    var cloudSyncScreenshots = true
-    var cloudSyncRecordings = true
+    var cloudSyncScreenshots = false
+    var cloudSyncRecordings = false
+    /// Legacy builds enabled media by default. Pause uploads and removal until the user reviews it.
+    var cloudMediaReviewPending = false
     /// Accept paired Android phones on the local network (docs/PHONE-LINK.md).
     var phoneLinkEnabled = false
     /// Send text copied on the Mac to connected phones.
@@ -398,7 +400,7 @@ struct AppSettings: Codable, Equatable {
         case showOverlayWhenIdle, showDictationPreview, shortcutDisplay, shortcutKeyCode, shortcutModifiers, overlayPosition
         case dictationMode, theme, interactionSounds, snippets, appWritingTones, microphoneDeviceUID
         case shortcuts, shortcutBindings, flowbarPlacement, meetingMicrophone, meetingSystemAudio, meetingSummarize
-        case cloudSyncEnabled, cloudServerURL, cloudSyncScreenshots, cloudSyncRecordings
+        case cloudSyncEnabled, cloudServerURL, cloudSyncScreenshots, cloudSyncRecordings, cloudMediaReviewPending
         case phoneLinkEnabled, phoneClipboardToPhone, phoneClipboardFromPhone, phoneTranscribesLocally
         case intelligence
     }
@@ -473,8 +475,12 @@ struct AppSettings: Codable, Equatable {
         meetingSummarize = try container.decodeIfPresent(Bool.self, forKey: .meetingSummarize) ?? true
         cloudSyncEnabled = try container.decodeIfPresent(Bool.self, forKey: .cloudSyncEnabled) ?? false
         cloudServerURL = try container.decodeIfPresent(String.self, forKey: .cloudServerURL) ?? ""
-        cloudSyncScreenshots = try container.decodeIfPresent(Bool.self, forKey: .cloudSyncScreenshots) ?? true
-        cloudSyncRecordings = try container.decodeIfPresent(Bool.self, forKey: .cloudSyncRecordings) ?? true
+        let pending = try container.decodeIfPresent(Bool.self, forKey: .cloudMediaReviewPending)
+        cloudMediaReviewPending = pending ?? cloudSyncEnabled
+        if pending != nil {
+            cloudSyncScreenshots = try container.decodeIfPresent(Bool.self, forKey: .cloudSyncScreenshots) ?? false
+            cloudSyncRecordings = try container.decodeIfPresent(Bool.self, forKey: .cloudSyncRecordings) ?? false
+        }
         phoneLinkEnabled = try container.decodeIfPresent(Bool.self, forKey: .phoneLinkEnabled) ?? false
         phoneClipboardToPhone = try container.decodeIfPresent(Bool.self, forKey: .phoneClipboardToPhone) ?? true
         phoneClipboardFromPhone = try container.decodeIfPresent(Bool.self, forKey: .phoneClipboardFromPhone) ?? true
