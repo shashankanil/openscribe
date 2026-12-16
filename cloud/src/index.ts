@@ -18,8 +18,7 @@ export { LinkRelay } from "./link-relay";
 
 export interface McpProps extends Record<string, unknown> {
   userId: string;
-  email: string;
-  name: string;
+  allowMedia?: boolean;
 }
 
 const DAY = 86_400;
@@ -31,7 +30,7 @@ const mcpApiHandler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const props = (ctx as ExecutionContext & { props?: McpProps }).props;
     if (!props?.userId) return new Response("Unauthorized", { status: 401 });
-    const handler = createMcpHandler(() => createOpenScribeServer(env, props.userId), {
+    const handler = createMcpHandler(() => createOpenScribeServer(env, props.userId, props.allowMedia === true), {
       route: "/mcp",
       allowedOriginHostnames: [new URL(env.PUBLIC_URL).hostname, "localhost", "127.0.0.1", ...BROWSER_CLIENT_HOSTS],
     });
@@ -62,7 +61,17 @@ export function oauthOptions(env: Env): OAuthProviderOptions<Env> {
 let cached: { origin: string; provider: OAuthProvider<Env> } | undefined;
 
 export default {
-  fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const path = new URL(request.url).pathname;
+    const endpoint = path.startsWith("/documents/") || path.startsWith("/sample/documents/") ? "/documents" : path;
+    if (["/register", "/authorize", "/documents", "/app/login"].includes(endpoint)) {
+      const ip = request.headers.get("CF-Connecting-IP") ?? "local";
+      if (!(await env.AUTH_LIMIT.limit({ key: `${endpoint}:${ip}` })).success) {
+        return new Response("Too many sign-in attempts. Try again in one minute.", {
+          status: 429, headers: { "Retry-After": "60", "Cache-Control": "no-store" },
+        });
+      }
+    }
     if (cached?.origin !== env.PUBLIC_URL) cached = { origin: env.PUBLIC_URL, provider: new OAuthProvider<Env>(oauthOptions(env)) };
     return cached.provider.fetch(request, env, ctx);
   },

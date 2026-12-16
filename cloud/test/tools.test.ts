@@ -7,6 +7,7 @@ import {
   getMeeting,
   listActionItems,
   listRecent,
+  meetingHistory,
   search,
   TRANSCRIPT_CHAR_LIMIT,
 } from "../src/tools";
@@ -149,5 +150,19 @@ describe("list_action_items", () => {
     ]);
     expect((await listActionItems(env.DB, A, { days: 60 })).structured.actionItems.map((a) => a.text)).toContain("Book venue");
     expect((await listActionItems(env.DB, B, {})).structured.actionItems.map((a) => a.text)).toEqual(["B: private task"]);
+  });
+});
+
+describe("meeting recall and decisions", () => {
+  it("keeps scope, dates and headings, without mistaking action items for decisions", async () => {
+    const meeting = makeDoc({ kind: "meeting", title: "Indigo review", summary: "## Decisions\n- Use blue\n## Action items\n- Print swatches" });
+    await upsertDocuments(env.DB, A, [meeting, { ...meeting, id: "gone", deleted: true },
+      { ...meeting, id: "old", createdAt: daysAgo(30) }]);
+    const args = { query: "Indigo", days: 7, limit: 5 };
+    const decisions = await meetingHistory(env.DB, A, args, true);
+    expect(decisions.structured.meetings).toMatchObject([{ id: meeting.id, decisions: ["Use blue"] }]);
+    for (const mode of [true, false]) {
+      expect((await meetingHistory(env.DB, B, args, mode)).structured.meetings).toEqual([]);
+    }
   });
 });

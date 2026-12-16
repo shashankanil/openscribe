@@ -1,0 +1,11 @@
+{
+  "name": "openscribe",
+  "version": "0.3.0",
+  "description": "Search synced OpenScribe notes, recall meeting decisions and find follow-ups with read-only access.",
+  "author": { "name": "OpenScribe", "url": "https://github.com/shashankanil/openscribe" },
+  "homepage": "https://openscribe-cloud.shashankmay6.workers.dev",
+  "privacyPolicyUrl": "https://openscribe-cloud.shashankmay6.workers.dev/privacy",
+  "repository": "https://github.com/shashankanil/openscribe",
+  "license": "MIT",
+  "keywords": ["meeting-notes", "transcripts", "decisions", "action-items"]
+}

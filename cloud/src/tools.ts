@@ -94,7 +94,7 @@ export async function search(db: D1Database, userId: string, args: SearchArgs): 
 // ---------------------------------------------------------------------------------------------
 // shared helpers
 
-async function getDocument(db: D1Database, userId: string, id: string): Promise<OpenScribeDocument | null> {
+export async function getDocument(db: D1Database, userId: string, id: string): Promise<OpenScribeDocument | null> {
   const row = await db
     .prepare(`SELECT ${DOCUMENT_COLUMNS} FROM documents WHERE user_id = ?1 AND id = ?2 AND deleted = 0`)
     .bind(userId, id)
@@ -138,11 +138,9 @@ export interface AttachmentInfo {
   createdAt: string;
   durationSeconds: number;
   caption: string;
-  /** Signed media URL, valid for one hour. */
-  url: string;
 }
 
-async function toAttachmentInfo(row: AttachmentRow, media: MediaAccess): Promise<AttachmentInfo> {
+function toAttachmentInfo(row: AttachmentRow): AttachmentInfo {
   return {
     id: row.id,
     kind: row.kind,
@@ -151,12 +149,11 @@ async function toAttachmentInfo(row: AttachmentRow, media: MediaAccess): Promise
     createdAt: new Date(row.created_at).toISOString(),
     durationSeconds: row.duration_seconds,
     caption: row.caption,
-    url: await media.url(row.document_id, row.id),
   };
 }
 
-async function documentAttachments(db: D1Database, userId: string, documentId: string, media: MediaAccess): Promise<AttachmentInfo[]> {
-  return Promise.all((await listAttachmentRows(db, userId, documentId)).map((row) => toAttachmentInfo(row, media)));
+async function documentAttachments(db: D1Database, userId: string, documentId: string, media?: MediaAccess): Promise<AttachmentInfo[]> {
+  return media ? (await listAttachmentRows(db, userId, documentId)).map(toAttachmentInfo) : [];
 }
 
 function describeAttachment(a: AttachmentInfo): string {
@@ -171,9 +168,9 @@ function attachmentsMarkdown(documentId: string, attachments: AttachmentInfo[]):
   return [
     "## Attachments",
     "",
-    ...attachments.map((a) => `- ${describeAttachment(a)}: ${a.url}`),
+    ...attachments.map((a) => `- ${describeAttachment(a)}`),
     "",
-    `Call get_attachment with documentId "${documentId}" and an attachment id to view it. URLs expire in one hour.`,
+    `Call get_attachment with documentId "${documentId}" and an attachment id to view it when requested.`,
     "",
   ];
 }
@@ -205,7 +202,7 @@ export async function fetchDocument(
   db: D1Database,
   userId: string,
   args: { id: string },
-  media: MediaAccess,
+  media?: MediaAccess,
 ): Promise<ToolResult<FetchedDocument>> {
   const doc = await getDocument(db, userId, args.id);
   if (!doc) throw new ToolError(`No document with id "${args.id}".`);
@@ -223,34 +220,32 @@ export interface ListRecentArgs {
   limit?: number;
 }
 
-export type DocumentWithoutTranscript = Omit<OpenScribeDocument, "transcript">;
+type DocumentPreview = Pick<OpenScribeDocument, "id" | "kind" | "title" | "updatedAt" | "createdAt"> & { preview: string };
 
 export async function listRecent(
   db: D1Database,
   userId: string,
   args: ListRecentArgs,
   now = Date.now(),
-): Promise<ToolResult<{ documents: DocumentWithoutTranscript[] }>> {
+): Promise<ToolResult<{ documents: DocumentPreview[] }>> {
   const days = clamp(args.days, 7, 1, 3650);
   const limit = clamp(args.limit, 20, 1, 100);
   const params: unknown[] = [userId, now - days * DAY_MS, limit];
   if (args.kind) params.push(args.kind);
   const res = await db
     .prepare(
-      `SELECT ${DOCUMENT_COLUMNS} FROM documents
-       WHERE user_id = ?1 AND deleted = 0 AND updated_at >= ?2 ${args.kind ? "AND kind = ?4" : ""}
+      `SELECT id, kind, title, created_at, updated_at, substr(coalesce(nullif(summary, ''), body), 1, 300) AS preview
+       FROM documents WHERE user_id = ?1 AND deleted = 0 AND updated_at >= ?2 ${args.kind ? "AND kind = ?4" : ""}
        ORDER BY updated_at DESC LIMIT ?3`,
     )
     .bind(...params)
-    .all<DocumentRow>();
-  const documents = res.results.map((row) => {
-    const { transcript: _omit, ...rest } = rowToDocument(row);
-    return rest;
-  });
+    .all<Pick<DocumentRow, "id" | "kind" | "title" | "created_at" | "updated_at"> & { preview: string }>();
+  const documents = res.results.map(row => ({
+    id: row.id, kind: row.kind, title: row.title, preview: row.preview,
+    createdAt: new Date(row.created_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString(),
+  }));
   const text = documents.length
-    ? documents
-        .map((d) => documentToMarkdown({ ...d, transcript: null }, { includeTranscript: false }))
-        .join("\n---\n\n")
+    ? documents.map(d => `${d.updatedAt.slice(0, 10)} · ${d.title || "Untitled"} (${d.id})\n${d.preview}`).join("\n\n")
     : `No ${args.kind ? `${args.kind}s` : "documents"} updated in the last ${days} days.`;
   return { text, structured: { documents } };
 }
@@ -276,7 +271,7 @@ export async function getMeeting(
   db: D1Database,
   userId: string,
   args: { id: string; includeTranscript?: boolean },
-  media: MediaAccess,
+  media?: MediaAccess,
 ): Promise<ToolResult<MeetingResult>> {
   const doc = await getDocument(db, userId, args.id);
   if (!doc || doc.kind !== "meeting") throw new ToolError(`No meeting with id "${args.id}".`);
@@ -349,11 +344,11 @@ export async function getAttachment(
   userId: string,
   args: { documentId: string; id: string },
   media: MediaAccess,
-): Promise<ToolResult<{ documentId: string; documentTitle: string; attachment: AttachmentInfo }>> {
+): Promise<ToolResult<{ documentId: string; documentTitle: string; attachment: AttachmentInfo & { url: string } }>> {
   const doc = await getDocument(db, userId, args.documentId);
   const row = doc ? await getAttachmentRow(db, userId, args.documentId, args.id) : null;
   if (!doc || !row) throw new ToolError(`No attachment "${args.id}" on document "${args.documentId}".`);
-  const attachment = await toAttachmentInfo(row, media);
+  const attachment = { ...toAttachmentInfo(row), url: await media.url(doc.id, row.id) };
   const structured = { documentId: doc.id, documentTitle: doc.title, attachment };
   const label = `${describeAttachment(attachment)} from ${doc.kind} "${doc.title || "Untitled"}" (${doc.id})`;
 
@@ -388,4 +383,47 @@ export async function getAttachment(
       },
     ],
   };
+}
+
+// Use only material the user already synced. Never upload the private Mac memory
+// index or Obsidian vault. Keep the source and date attached to every result.
+export async function meetingHistory(
+  db: D1Database, userId: string, args: { query?: string; days: number; limit: number },
+  decisionsOnly: boolean, now = Date.now(),
+) {
+  const query = args.query ? buildFtsQuery(args.query, "and") : null;
+  if (args.query && !query) throw new ToolError("Enter a topic containing words or numbers.");
+  const params: (string | number)[] = [userId, now - args.days * DAY_MS];
+  if (query) params.push(query);
+  const rows = await db.prepare(`
+    SELECT d.id, d.title, d.created_at, substr(d.summary, 1, 32000) AS summary, d.action_items
+    FROM documents d ${query ? "JOIN documents_fts ON documents_fts.rowid = d.pk" : ""}
+    WHERE d.user_id = ?1 AND d.kind = 'meeting' AND d.deleted = 0 AND d.created_at >= ?2
+    ${query ? "AND documents_fts MATCH ?3" : ""}
+    ${decisionsOnly ? "AND lower(d.summary) LIKE '%decision%'" : ""}
+    ORDER BY d.created_at DESC, d.id LIMIT 100`).bind(...params)
+    .all<Pick<DocumentRow, "id" | "title" | "created_at" | "summary" | "action_items">>();
+  const meetings = [];
+  for (const row of rows.results) {
+    const source = { id: row.id, title: row.title, date: new Date(row.created_at).toISOString() };
+    const summary = row.summary ?? "";
+    if (decisionsOnly) {
+      const decisions: string[] = [];
+      let inSection = false;
+      for (const line of summary.split(/\r?\n/)) {
+        if (/^#{1,6}\s/.test(line)) {
+          inSection = /^#{1,6}\s+(?:key\s+)?decisions?(?: made)?\s*:?\s*$/i.test(line);
+        } else if (inSection && /^\s*[-*+]\s+\S/.test(line)) {
+          decisions.push(line.replace(/^\s*[-*+]\s+/, "").slice(0, 500));
+          if (decisions.length === 10) break;
+        }
+      }
+      if (decisions.length) meetings.push({ ...source, decisions });
+    } else {
+      meetings.push({ ...source, summary: summary.slice(0, 1000),
+        actionItems: (JSON.parse(row.action_items) as string[]).slice(0, 5).map(item => item.slice(0, 300)) });
+    }
+    if (meetings.length === args.limit) break;
+  }
+  return { text: JSON.stringify({ meetings }), structured: { meetings } };
 }

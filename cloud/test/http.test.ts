@@ -1,6 +1,8 @@
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { pkceChallenge, randomToken } from "../src/crypto";
+import { citationUrl } from "../src/citations";
+import { REVIEW_LOGIN, REVIEW_KEY } from "../src/review";
+import { pkceChallenge, randomToken, sha256Hex } from "../src/crypto";
 import { GOOGLE_TOKEN_URL } from "../src/google";
 import { BASE, makeDoc, resetDb, seedUserWithToken } from "./helpers";
 
@@ -48,6 +50,26 @@ describe("landing page", () => {
     const html = await res.text();
     expect(html).toContain("https://cloud.test/mcp");
     expect(html).not.toMatch(/<script|<link|https?:\/\/fonts/);
+  });
+});
+
+describe("directory setup", () => {
+  it("serves an exact OpenAI challenge only when configured", async () => {
+    const path = "/.well-known/openai-apps-challenge";
+    expect((await call(path)).status).toBe(404);
+    await env.OAUTH_KV.put("publishing:openai-challenge", "challenge-token");
+    const res = await call(path);
+    expect(await res.text()).toBe("challenge-token");
+    expect(res.headers.get("Content-Type")).toContain("text/plain");
+    await env.OAUTH_KV.delete("publishing:openai-challenge");
+  });
+
+  it("describes file links, storage and removal publicly", async () => {
+    const html = await (await call("/privacy")).text();
+    expect(html).toContain("private R2");
+    expect(html).toContain("signed media link");
+    expect(html).toContain("Delete cloud data");
+    expect(html).not.toContain("never leave your Mac");
   });
 });
 
@@ -171,7 +193,7 @@ describe("sync API documents", () => {
 
 describe("remote MCP over OAuth", () => {
   /** Register a client and walk the real browser flow (consent → Google → callback → token). */
-  async function connect(sub: string) {
+  async function connect(sub: string, media = false, samplePassword?: string) {
     const redirectUri = "https://client.example/callback";
     const reg = await call("/register", {
       method: "POST",
@@ -200,22 +222,29 @@ describe("remote MCP over OAuth", () => {
     expect(consent.headers.get("X-Frame-Options") ?? consent.headers.get("Content-Security-Policy")).toBeTruthy();
     const html = await consent.text();
     expect(html).toContain("Test Client");
+    expect(html).toContain("screenshots and meeting recordings");
+    expect(html).toContain('href="/privacy"');
+    expect(html).not.toContain("checked");
+    if (samplePassword) expect(html).toContain("Connect sample library");
     const handle = /name="handle" value="([^"]+)"/.exec(html)![1]!;
 
     const approve = await call("/authorize", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: cookiesFrom(consent) },
-      body: new URLSearchParams({ handle, decision: "approve" }),
+      body: new URLSearchParams({ handle, media: media ? "yes" : "no", decision: samplePassword ? "sample" : "approve", login: REVIEW_LOGIN, password: samplePassword ?? "" }),
     });
     expect(approve.status).toBe(302);
-    const google = new URL(approve.headers.get("Location")!);
-    expect(google.origin).toBe("https://accounts.google.com");
+    let cb = approve;
+    if (!samplePassword) {
+      const google = new URL(approve.headers.get("Location")!);
+      expect(google.origin).toBe("https://accounts.google.com");
 
-    mockGoogle(sub);
-    const cb = await call(`/callback?code=g&state=${encodeURIComponent(google.searchParams.get("state")!)}`, {
-      headers: { Cookie: cookiesFrom(approve) },
-    });
-    expect(cb.status).toBe(302);
+      mockGoogle(sub);
+      cb = await call(`/callback?code=g&state=${encodeURIComponent(google.searchParams.get("state")!)}`, {
+        headers: { Cookie: cookiesFrom(approve) },
+      });
+      expect(cb.status).toBe(302);
+    }
     const back = new URL(cb.headers.get("Location")!);
     expect(back.origin + back.pathname).toBe(redirectUri);
     expect(back.searchParams.get("state")).toBe("client-state");
@@ -260,6 +289,56 @@ describe("remote MCP over OAuth", () => {
     return JSON.parse(text);
   }
 
+  it("supports a separate sample account and citable search and fetch responses", async () => {
+    const password = randomToken();
+    await env.OAUTH_KV.put(REVIEW_KEY, await sha256Hex(password));
+    const token = await connect("sample", true, password);
+    const invoke = async (name: string, args: object) => (await rpcJson(token, {
+      jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args },
+    })).result;
+    const hits = await invoke("search", { query: "activation" });
+    expect(JSON.parse(hits.content[0].text)).toEqual(hits.structuredContent);
+    const hit = hits.structuredContent.results[0];
+    const doc = await invoke("fetch", { id: hit.id });
+    expect(JSON.parse(doc.content[0].text)).toEqual(doc.structuredContent);
+    expect(doc.structuredContent).toMatchObject({ url: hit.url, id: hit.id, text: expect.stringContaining("80%") });
+    const path = new URL(hit.url).pathname;
+    const sample = (value: string) => call(path, { method: "POST", body: new URLSearchParams({ login: REVIEW_LOGIN, password: value }) });
+    expect((await sample(randomToken())).status).toBe(403);
+    expect(await (await sample(password)).text()).toContain("80%");
+    expect((await invoke("list_decisions", { query: "Atlas" })).structuredContent.meetings[0].decisions).toContain("Remove the billing step from onboarding.");
+    expect((await invoke("recall_meetings", { query: "Mira" })).structuredContent.meetings).toHaveLength(2);
+    expect((await invoke("get_attachment", { documentId: "atlas-note", id: "sample" })).content[0].type).toBe("image");
+    await env.OAUTH_KV.delete(REVIEW_KEY);
+    expect((await sample(password)).status).toBe(403);
+  });
+
+  it("requires Google and the original browser for private citations, and escapes document text", async () => {
+    const token = await seedUserWithToken(env.DB, "owner");
+    const id = "../?é/中文";
+    await call("/api/v1/documents/batch", bearer(token, { method: "POST", body: JSON.stringify({
+      documents: [makeDoc({ id, body: "<script>private</script>" })],
+    }) }));
+    const path = new URL(citationUrl(BASE, id)).pathname;
+    for (const sub of ["other", "owner"]) {
+      const start = await call(path);
+      expect(start.status).toBe(302);
+      const state = new URL(start.headers.get("Location")!).searchParams.get("state");
+      const callback = "/callback?code=ok&state=" + state;
+      expect((await call(callback)).status).toBe(403);
+      mockGoogle(sub);
+      const headers = { Cookie: cookiesFrom(start) };
+      const page = await call(callback, { headers });
+      expect(page.status).toBe(sub === "owner" ? 200 : 404);
+      expect(page.headers.get("Cache-Control")).toContain("no-store");
+      const body = await page.text();
+      if (sub === "owner") expect(body).toContain("&lt;script&gt;private");
+      else expect(body).not.toContain("private");
+      expect((await call(callback, { headers })).status).toBe(403);
+      vi.restoreAllMocks();
+    }
+  });
+
   it("rejects unauthenticated requests with a discoverable challenge", async () => {
     const res = await call("/mcp", { method: "POST", body: "{}" });
     expect(res.status).toBe(401);
@@ -278,7 +357,7 @@ describe("remote MCP over OAuth", () => {
       body: JSON.stringify({ documents: [makeDoc({ id: "mine", title: "Pelican migration notes" })] }),
     }));
     await seedUserWithToken(env.DB, "sub-b");
-    const tokenA = await connect("sub-a");
+    const tokenA = await connect("sub-a", true);
     const tokenB = await connect("sub-b");
 
     const init = await rpcJson(tokenA, {
@@ -291,7 +370,7 @@ describe("remote MCP over OAuth", () => {
 
     const list = await rpcJson(tokenA, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
     const tools = list.result.tools as { name: string; annotations: { readOnlyHint: boolean } }[];
-    expect(tools.map((t) => t.name).sort()).toEqual(["fetch", "get_attachment", "get_meeting", "list_action_items", "list_recent", "search"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["fetch", "get_attachment", "get_meeting", "list_action_items", "list_decisions", "list_recent", "recall_meetings", "search"]);
     expect(tools.every((t) => t.annotations.readOnlyHint)).toBe(true);
 
     const searchCall = { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "search", arguments: { query: "pelican" } } };
@@ -308,13 +387,18 @@ describe("remote MCP over OAuth", () => {
       const put = await call(`/api/v1/attachments/mine/${id}`, bearer(appToken, {
         method: "PUT",
         body: bytes,
-        headers: { "Content-Type": type, "Content-Length": String(bytes.byteLength), "X-OpenScribe-Kind": kind, "X-OpenScribe-Sha256": digest },
+        headers: { "Content-Type": type, "Content-Length": String(bytes.byteLength), "X-OpenScribe-Kind": kind, "X-OpenScribe-Media-Opt-In": "1", "X-OpenScribe-Sha256": digest },
       }));
       expect(put.status).toBe(201);
     }
     const attCall = (name: string, args: unknown) => ({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name, arguments: args } });
     const fetched = await rpcJson(tokenA, attCall("fetch", { id: "mine" }));
     expect(fetched.result.structuredContent.attachments.map((x: { id: string }) => x.id).sort()).toEqual(["rec", "shot"]);
+    expect(JSON.stringify(fetched)).not.toContain("/media/");
+    const plain = await connect("sub-a");
+    const restricted = await rpcJson(plain, attCall("fetch", { id: "mine" }));
+    expect(restricted.result.structuredContent.attachments).toEqual([]);
+    expect((await rpcJson(plain, attCall("get_attachment", { documentId: "mine", id: "shot" }))).result.isError).toBe(true);
     const image = await rpcJson(tokenA, attCall("get_attachment", { documentId: "mine", id: "shot" }));
     expect(image.result.content[0]).toMatchObject({ type: "image", mimeType: "image/png", data: btoa(String.fromCharCode(...png)) });
     const link = await rpcJson(tokenA, attCall("get_attachment", { documentId: "mine", id: "rec" }));
@@ -322,7 +406,7 @@ describe("remote MCP over OAuth", () => {
     const media = await call(new URL(link.result.content[1].uri).pathname);
     expect(media.status).toBe(200);
     expect((await media.arrayBuffer()).byteLength).toBe(2048);
-    const denied = await rpcJson(tokenB, attCall("get_attachment", { documentId: "mine", id: "shot" }));
+    const denied = await rpcJson(await connect("sub-b", true), attCall("get_attachment", { documentId: "mine", id: "shot" }));
     expect(denied.result.isError).toBe(true);
 
     // DELETE /account wipes documents and tokens and revokes OAuth grants.

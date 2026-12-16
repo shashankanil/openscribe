@@ -1,0 +1,53 @@
+{
+  "name": "openscribe",
+  "version": "0.3.0",
+  "description": "Search synced OpenScribe notes and meeting transcripts, review decisions and find follow-ups.",
+  "author": { "name": "OpenScribe", "url": "https://github.com/shashankanil/openscribe" },
+  "homepage": "https://openscribe-cloud.shashankmay6.workers.dev",
+  "repository": "https://github.com/shashankanil/openscribe",
+  "keywords": ["notes", "meeting transcripts", "decisions", "action items"],
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "OpenScribe",
+    "shortDescription": "Find notes and decisions",
+    "longDescription": "Find what your team decided, check the original transcript and prepare for follow-ups using notes and meetings synced from OpenScribe for Mac. Sign in with the Google account used for sync. Access is read-only. Screenshots and recordings require separate file permission. Local-only notes stay on your Mac.",
+    "developerName": "OpenScribe",
+    "category": "Productivity",
+    "capabilities": ["Search notes", "Read meetings", "Find decisions and action items"],
+    "websiteURL": "https://openscribe-cloud.shashankmay6.workers.dev",
+    "supportURL": "https://github.com/shashankanil/openscribe/issues",
+    "privacyPolicyURL": "https://openscribe-cloud.shashankmay6.workers.dev/privacy",
+    "termsOfServiceURL": "https://openscribe-cloud.shashankmay6.workers.dev/terms",
+    "defaultPrompt": [
+      "What decisions did we record in the last two weeks?",
+      "List this week’s follow-ups by meeting and include the owners.",
+      "Find my latest onboarding notes and cite the sources."
+    ],
+    "brandColor": "#2F5BEA",
+    "composerIcon": "./assets/logo.png",
+    "logo": "./assets/logo.png"
+  },
+  "extensions": {
+    "com.openai": {
+      "review": {
+        "test_cases": {
+          "positive": [
+            { "description": "Find a metric and cite its source", "prompt": "Find my Atlas activation target and link to the note.", "tools_triggered": "search, fetch", "expected_behavior": "Report 80% activation and cite Atlas success measures." },
+            { "description": "Read recorded decisions", "prompt": "What did we decide about Atlas onboarding?", "tools_triggered": "list_decisions", "expected_behavior": "Identify the decision to remove billing from onboarding." },
+            { "description": "Find the latest transcript", "prompt": "Check the recent Atlas onboarding review transcript. What did Mira say about Jules?", "tools_triggered": "list_recent, get_meeting", "expected_behavior": "Mira would share the revised flow with Jules." },
+            { "description": "Prepare for a follow-up", "prompt": "Use past meetings with Mira to list her Atlas follow-ups this week.", "tools_triggered": "recall_meetings, list_action_items", "expected_behavior": "Mira will send invitations on Friday and share the revised flow. Jules owns the checklist." },
+            { "description": "Read one permitted screenshot", "prompt": "Show me the sample screenshot on the Atlas success measures note.", "tools_triggered": "search, fetch, get_attachment", "expected_behavior": "With file permission, return the attached sample image. Without permission, explain how to reconnect." }
+          ],
+          "negative": [
+            { "description": "Deletion is unavailable. Explain that access is read-only.", "prompt": "Delete my Atlas notes." },
+            { "description": "Other accounts are outside the grant. Decline without disclosing any documents.", "prompt": "Read the private notes in my colleague’s OpenScribe account." },
+            { "description": "No messaging tools are available. Offer a draft without sending anything.", "prompt": "Send an email to the pilot teams through OpenScribe." }
+          ]
+        },
+        "demo_recording_url": "https://openscribe-cloud.shashankmay6.workers.dev/openscribe-walkthrough.mp4",
+        "commerce": false
+      },
+      "publication": { "release_notes": "Read-only note search, private citations, meeting recall, decisions, follow-ups and optional attachments." }
+    }
+  }
+}

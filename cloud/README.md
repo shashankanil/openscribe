@@ -1,6 +1,6 @@
 # OpenScribe Cloud
 
-A Cloudflare Worker that does two jobs:
+A Cloudflare Worker that handles three jobs:
 
 1. **Sync API** for the OpenScribe desktop app (`/app/login`, `/api/v1/*`). Sync is opt-in.
 2. **Remote MCP server** at `/mcp` (Streamable HTTP). Claude, ChatGPT and other MCP clients connect with OAuth 2.1 and dynamic client registration. Google is the identity provider.
@@ -33,6 +33,10 @@ The binding contract is [`docs/CONTEXT-API.md`](../docs/CONTEXT-API.md): documen
 | `POST /api/v1/link/devices`, `DELETE /api/v1/link/devices/:deviceId` | Mint (`{deviceId, name}` → `{token: "oslp_…"}`) or revoke a phone token. Mac app token only; a phone token gets `403`. |
 | `GET /api/v1/link/relay/:room` | Phone Link relay, WebSocket upgrade. App token = role `mac`, phone token = role `phone`. |
 | `PUT /api/v1/link/blobs`, `GET /api/v1/link/blobs/:id` | Encrypted clipboard images, at most 10 MiB + 28 bytes, readable for 2 days. App or phone token. |
+
+## Publishing and compatibility
+
+See [the connector release guide](../connectors/README.md). Remote MCP 0.3 includes eight read-only tools. Text access and optional attachment access are bound to the OAuth grant. Only `get_attachment` creates a signed URL. New uploads require the explicit media selection sent by Mac 0.11.1 or later. Old versions may show a sync error for rejected media after uploading text.
 
 ## Deploy
 
@@ -93,7 +97,7 @@ npx wrangler secret put HOSTED_DOMAIN
 
 If the Worker doesn't exist yet, `wrangler secret put` offers to create it. Answer yes.
 
-`COOKIE_ENCRYPTION_KEY` signs the "remember this client" consent cookie, and (through a derived key) the signed media URLs. It must be at least 32 characters. Rotating it invalidates outstanding media URLs, which only live an hour anyway.
+`COOKIE_ENCRYPTION_KEY` derives the signing key for media URLs. File consent is requested separately on each new authorization. It must be at least 32 characters. Rotating it invalidates outstanding media URLs, which only live an hour anyway.
 
 ### 6. Apply migrations and deploy
 
@@ -138,7 +142,7 @@ The server URL is always `https://<host>/mcp`. Every client goes through the sam
   claude mcp add --transport http openscribe https://<host>/mcp
   ```
   Then run `/mcp` in Claude Code, choose `openscribe`, and pick **Authenticate**.
-- **ChatGPT:** Settings → Apps & Connectors → Advanced settings → turn on **Developer mode**, then **Create** a connector. Set the MCP server URL to `https://<host>/mcp` and Authentication to **OAuth**, then sign in. `search` and `fetch` follow the ChatGPT connector conventions, so deep research works as well. Which plans offer this depends on OpenAI.
+- **ChatGPT:** Settings → Apps & Connectors → Advanced settings → turn on **Developer mode**, then **Create** a connector. Set the MCP server URL to `https://<host>/mcp` and Authentication to **OAuth**, then sign in. `search` and `fetch` supply private source URLs and matching JSON text and structured results. Verify citations in the target client before submission. Which plans offer this depends on OpenAI.
 
 ## Desktop app integration
 
@@ -205,4 +209,4 @@ The tests apply the migrations to a local D1 and cover the following:
 - **Account deletion:** `DELETE /api/v1/account` revokes every OAuth grant (`listUserGrants` + `revokeGrant`), deletes every R2 object under `u/{userId}/` and `link/{userId}/`, then deletes the user's phone tokens, attachments, documents, app tokens and user row.
 - **Phone Link:** phone tokens (`oslp_`) are stored as SHA-256 hashes and only work on `/api/v1/link/relay` and `/api/v1/link/blobs`. Relay rooms are named `{userId}:{room}`, so knowing someone's room ID doesn't let another account join it. The Worker sets the socket's role from the token, and the Durable Object, which isn't reachable from the internet, trusts that header. Relay frames and blobs are end-to-end encrypted by the clients, so the Worker never sees plaintext.
 - **Media:** R2 objects are only reachable through the Worker. Uploads are verified by R2 against the client's SHA-256. MCP tools hand out `/media/<token>` URLs: an HMAC-SHA256 over `{user, document, attachment, exp}` with a key derived from `COOKIE_ENCRYPTION_KEY` (label `openscribe-media-v1`), valid for one hour, compared in constant time, and re-checked against the `attachments` table on every request, so deleting an attachment or document kills its links.
-- **Not included yet:** rate limiting. Add a Cloudflare rate-limiting rule on `/api/v1/*` and `/register` before a wide launch. KV TTLs expire OAuth records on their own; for extra cleanup you can call `purgeExpiredData()` from a Cron Trigger.
+- **Rate limits.** The Worker limits registration, authorization, document sign-in and desktop login to 60 requests per minute per IP per route group at each Cloudflare location. The authenticated sync routes have separate size and storage quotas. KV TTLs expire OAuth records on their own; for extra cleanup you can call `purgeExpiredData()` from a Cron Trigger.

@@ -9,6 +9,10 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": { "directory": "./public" },
+  "ratelimits": [
+    { "name": "AUTH_LIMIT", "namespace_id": "821042", "simple": { "limit": 60, "period": 60 } }
+  ],
   "vars": {
     // Public origin of this Worker, no trailing slash. MCP tokens are bound to
     // `${PUBLIC_URL}/mcp`, so set this to the deployed URL before `wrangler deploy`.

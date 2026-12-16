@@ -92,7 +92,7 @@ export async function serveMedia(env: Env, request: Request, token: string): Pro
   if (!payload) return mediaError(403, "forbidden");
   const row = await env.DB.prepare(
     `SELECT a.id, a.content_type, a.bytes, a.r2_key, COALESCE(d.title, '') AS title FROM attachments a
-     LEFT JOIN documents d ON d.user_id = a.user_id AND d.id = a.document_id
+     JOIN documents d ON d.user_id = a.user_id AND d.id = a.document_id AND d.deleted = 0
      WHERE a.user_id = ?1 AND a.document_id = ?2 AND a.id = ?3`,
   )
     .bind(payload.u, payload.d, payload.a)
@@ -104,7 +104,7 @@ export async function serveMedia(env: Env, request: Request, token: string): Pro
     "Accept-Ranges": "bytes",
     "Content-Type": row.content_type,
     "Content-Disposition": `inline; filename="${attachmentFilename(row.title, row)}"`,
-    "Cache-Control": "private, max-age=3600",
+    "Cache-Control": "private, no-store",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
   });
