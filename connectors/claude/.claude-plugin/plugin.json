@@ -6,5 +6,6 @@
   "homepage": "https://openscribe-cloud.shashankmay6.workers.dev",
   "privacyPolicyUrl": "https://openscribe-cloud.shashankmay6.workers.dev/privacy",
   "repository": "https://github.com/shashankanil/openscribe",
+  "license": "MIT",
   "keywords": ["meeting-notes", "transcripts", "decisions", "action-items"]
 }
