@@ -475,6 +475,8 @@ final class MeetingController: ObservableObject {
         try Task.checkCancellation()
         // The same dictionary fixes as dictation; spoken-correction checks are for dictation only.
         segment.text = DictionaryPass.correct(segment.text, using: currentSettings?() ?? record.settings)
+        segment.text = await cleanedSection(segment.text, record: record)
+        try Task.checkCancellation()
         guard var latest = store.record(id) else { return }
         if !latest.segments.contains(where: { $0.id == segment.id }) { latest.segments.append(segment) }
         latest.segments.sort { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
@@ -483,6 +485,18 @@ final class MeetingController: ObservableObject {
         latest.duration = max(latest.duration, segment.start + segment.duration)
         try store.save(latest)
         streamingPartials[url] = nil
+    }
+
+    /// Optional writing-model correction of one section (Settings → Writing cleanup). Any failure keeps the transcribed text.
+    private func cleanedSection(_ text: String, record: MeetingRecord) async -> String {
+        let original = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (currentSettings?() ?? record.settings).meetingTranscriptCleanup, !original.isEmpty else { return text }
+        let settings = summarySettings(for: record)
+        let key = languageKey?() ?? CredentialStore.read(for: .languageModel, settings: settings, rootURL: credentialRootURL) ?? ""
+        guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let cleaned = try? await provider.cleanMeetingTranscript(original, settings: settings, apiKey: key)
+                .trimmingCharacters(in: .whitespacesAndNewlines) else { return text }
+        return MeetingCleanup.accept(cleaned, original: original) ? cleaned : text
     }
 
     private func startLiveTranscription(_ id: UUID) {

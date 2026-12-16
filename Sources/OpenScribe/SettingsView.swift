@@ -208,6 +208,15 @@ struct SettingsView: View {
                     FlowSettingsRow(title: "Live transcription", detail: "Start transcribing before the recording ends.", symbol: "waveform") {
                         Toggle("Live transcription", isOn: settingBinding(\.dictationLiveTranscription)).labelsHidden().toggleStyle(.switch)
                     }
+                    if controller.settings.speechProvider == .deepgram {
+                        FlowRowDivider()
+                        FlowSettingsRow(title: "English", detail: DeepgramLanguage.detail(for: controller.settings), symbol: "globe") {
+                            Picker("English", selection: settingBinding(\.speechEnglishVariant)) {
+                                Text(DeepgramLanguage.automaticTitle()).tag("")
+                                ForEach(EnglishVariant.allCases) { Text($0.title).tag($0.rawValue) }
+                            }.labelsHidden().fixedSize()
+                        }
+                    }
                 }
                 .id(SettingsTopic.live)
                 SettingsDetails(topic: .cleanup, symbol: "text.badge.checkmark",
@@ -239,8 +248,12 @@ struct SettingsView: View {
                         ForEach(WritingTone.allCases) { Text($0.title).tag($0) }
                     }.labelsHidden().fixedSize()
                 }.disabled(!controller.settings.cleanupEnabled)
+                FlowRowDivider()
+                FlowSettingsRow(title: "Clean up meeting transcripts", detail: "Fix misheard words, punctuation and fillers in each section. Wording otherwise stays as spoken.", symbol: "person.2.wave.2") {
+                    Toggle("Clean up meeting transcripts", isOn: settingBinding(\.meetingTranscriptCleanup)).labelsHidden().toggleStyle(.switch)
+                }
             }
-            if controller.settings.cleanupEnabled && controller.credential(for: .languageModel).isEmpty {
+            if (controller.settings.cleanupEnabled || controller.settings.meetingTranscriptCleanup) && controller.credential(for: .languageModel).isEmpty {
                 Label("Add a writing key to enable cleanup and meeting summaries.", systemImage: "key")
                     .font(.system(size: 11.5)).foregroundStyle(FlowTheme.warning).padding(.horizontal, 4)
             }

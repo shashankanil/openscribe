@@ -11,6 +11,8 @@ struct StreamingCapability: Equatable {
     let fallbackModel: String
     /// Dictionary words sent as spelling hints, where the realtime API takes them.
     var terms: [String] = []
+    /// Deepgram `language`; nil uses the provider default (see `DeepgramLanguage`).
+    var language: String? = nil
 
     static func models(for provider: SpeechProvider) -> [String] {
         switch provider {
@@ -33,6 +35,7 @@ struct StreamingCapability: Equatable {
         var endpoint: String
         var fallback = model
         var rate = 16000.0
+        var language: String?
         switch settings.speechProvider {
         case .mistral where host == "api.mistral.ai" && path == "v1":
             guard models(for: settings.speechProvider).contains(model) else { return nil }
@@ -49,6 +52,7 @@ struct StreamingCapability: Equatable {
             guard models(for: settings.speechProvider).contains(model) else { return nil }
             transport = .deepgram
             endpoint = "wss://api.deepgram.com/v1/listen"
+            language = DeepgramLanguage.code(model: model, preference: settings.speechEnglishVariant)
         case .assemblyAI where host == "api.assemblyai.com" && path == "v2":
             guard models(for: settings.speechProvider).contains(model) else { return nil }
             transport = .assemblyAI
@@ -57,7 +61,7 @@ struct StreamingCapability: Equatable {
         default: return nil
         }
         return Self(transport: transport, model: model, endpoint: URL(string: endpoint)!, sampleRate: rate, fallbackModel: fallback,
-                    terms: SpeechHints.terms(settings, limit: 50))
+                    terms: SpeechHints.terms(settings, limit: 50), language: language)
     }
 
     static func description(for settings: AppSettings) -> String {
@@ -76,6 +80,7 @@ struct StreamingCapability: Equatable {
         case .mistral: parts.queryItems = [.init(name: "model", value: model)]
         case .deepgram:
             parts.queryItems = ["model": model, "encoding": "linear16", "sample_rate": "16000", "channels": "1", "interim_results": "true", "smart_format": "true"].map { .init(name: $0.key, value: $0.value) }
+            if let language { parts.queryItems!.append(.init(name: "language", value: language)) }
             parts.queryItems! += terms.map { .init(name: model.hasPrefix("nova-3") ? "keyterm" : "keywords", value: $0) }
         case .assemblyAI:
             parts.queryItems = ["speech_model": model, "sample_rate": "16000", "encoding": "pcm_s16le", "format_turns": "true"].map { .init(name: $0.key, value: $0.value) }

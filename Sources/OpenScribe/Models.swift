@@ -337,6 +337,10 @@ struct AppSettings: Codable, Equatable {
     var automaticStreaming = true
     var dictationLiveTranscription = true
     var meetingLiveTranscription = true
+    /// Deepgram English variant (`EnglishVariant` raw value). Empty follows the Mac's time zone.
+    var speechEnglishVariant = ""
+    /// Correct each meeting transcript section with the writing model after transcription.
+    var meetingTranscriptCleanup = false
     var calendarEnabled = false
     var calendarIDs: [String] = []
     var calendarExcludedTitles: [String] = []
@@ -392,7 +396,7 @@ struct AppSettings: Codable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case speechProvider, speechBaseURL, speechModel
         case languageModelProvider, languageModelBaseURL, languageModel
-        case dictationLiveTranscription, meetingLiveTranscription, automaticStreaming
+        case dictationLiveTranscription, meetingLiveTranscription, automaticStreaming, speechEnglishVariant, meetingTranscriptCleanup
         case calendarEnabled, calendarIDs, calendarExcludedTitles, calendarAutoStart, calendarMeetingsOnly, calendarSummarize
         case writingTone, customVocabulary, correctionRules, cleanupStrength
         case speechHints, spokenCorrections, learnSpelledWords, correctionModel
@@ -447,6 +451,8 @@ struct AppSettings: Codable, Equatable {
         automaticStreaming = try container.decodeIfPresent(Bool.self, forKey: .automaticStreaming) ?? true
         dictationLiveTranscription = try container.decodeIfPresent(Bool.self, forKey: .dictationLiveTranscription) ?? true
         meetingLiveTranscription = try container.decodeIfPresent(Bool.self, forKey: .meetingLiveTranscription) ?? true
+        speechEnglishVariant = try container.decodeIfPresent(String.self, forKey: .speechEnglishVariant) ?? ""
+        meetingTranscriptCleanup = try container.decodeIfPresent(Bool.self, forKey: .meetingTranscriptCleanup) ?? false
         calendarEnabled = try container.decodeIfPresent(Bool.self, forKey: .calendarEnabled) ?? false
         calendarIDs = try container.decodeIfPresent([String].self, forKey: .calendarIDs) ?? []
         calendarExcludedTitles = try container.decodeIfPresent([String].self, forKey: .calendarExcludedTitles) ?? []
