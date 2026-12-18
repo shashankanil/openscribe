@@ -32,17 +32,21 @@ enum FlowbarMode: Equatable {
     /// Length along the pill.
     var width: CGFloat {
         switch self {
-        case .idle: return 36
+        case .idle: return 38
         case .idleExpanded: return 110
-        case .dictating: return 78
-        case .processing, .meetingSaving: return 52
+        case .dictating: return 88
+        case .processing: return 64
+        case .meetingSaving: return 52
         case .confirmation: return 52
-        case let .meeting(_, expanded): return expanded ? Self.meetingExpanded : Self.meetingCollapsed
+        case let .meeting(paused, expanded):
+            return expanded ? Self.meetingExpanded : paused ? Self.meetingCollapsed + Self.meetingSlot : Self.meetingCollapsed
         }
     }
 
-    static let meetingCollapsed: CGFloat = 74
-    static let meetingExpanded: CGFloat = meetingCollapsed + 3 * 32
+    /// The live line and stop. Paused adds play; hovering adds pause or play and the "more" list.
+    static let meetingCollapsed: CGFloat = 96
+    static let meetingSlot: CGFloat = 30
+    static let meetingExpanded: CGFloat = meetingCollapsed + 2 * meetingSlot
 
     /// A meeting pill grows from its far end only, so the stop button never moves under the pointer.
     var growsFromTrailingEnd: Bool {
@@ -53,11 +57,63 @@ enum FlowbarMode: Equatable {
     /// How far the pill extends past its resting, centred position toward its leading end.
     var leadingGrowth: CGFloat { growsFromTrailingEnd ? width - Self.meetingCollapsed : 0 }
 
-    /// Thickness of the pill. Keep the resting mic large enough to click.
-    var height: CGFloat { self == .idle ? 28 : FlowbarLayout.pillHeight }
+    /// Only the visible handle shrinks. The panel keeps its full hover and drag area.
+    var height: CGFloat { self == .idle ? 5 : FlowbarLayout.pillHeight }
 }
 
 enum FlowbarDock: String { case none, left, right }
+
+extension FlowLineColor {
+    var edge: Color { let (r, g, b) = edgeRGB; return Color(red: r, green: g, blue: b) }
+    var core: Color { let (r, g, b) = coreRGB; return Color(red: r, green: g, blue: b) }
+
+    /// `#RRGGBB` for a colour chosen in a colour picker.
+    static func hex(_ color: Color) -> String? {
+        guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return nil }
+        let value = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent].map { Int((min(1, max(0, $0)) * 255).rounded()) }
+        return String(format: "#%02X%02X%02X", value[0], value[1], value[2])
+    }
+}
+
+/// A live preview of the line in a dark pill, for choosing its colour.
+struct FlowLinePreview: View {
+    let line: FlowLineColor
+    var body: some View {
+        FlowSquiggle(level: 0.5, color: line.core, motion: .glow, edge: line.edge)
+            .frame(width: 58, height: 20)
+            .padding(.horizontal, 14).frame(height: FlowbarLayout.pillHeight)
+            .background(Capsule().fill(FlowbarLayout.ink))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.095), lineWidth: 1))
+            .environment(\.colorScheme, .dark)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Colour swatches for one line, plus a picker for any colour.
+struct FlowLineColorPicker: View {
+    @Binding var line: FlowLineColor
+    var body: some View {
+        HStack(spacing: 7) {
+            ForEach(FlowLineColor.Preset.allCases.filter { $0 != .custom }) { preset in
+                let swatch = FlowLineColor(preset: preset)
+                Button { line.preset = preset } label: {
+                    Circle().fill(LinearGradient(colors: [swatch.core, swatch.edge], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: 18, height: 18)
+                        .overlay(Circle().strokeBorder(Color.primary.opacity(line.preset == preset ? 0.85 : 0.12), lineWidth: line.preset == preset ? 2 : 1).padding(-3))
+                }
+                .buttonStyle(.plain).help(preset.title).accessibilityLabel(preset.title)
+                .accessibilityAddTraits(line.preset == preset ? .isSelected : [])
+            }
+            ColorPicker("Custom colour", selection: Binding(
+                get: { FlowLineColor(preset: .custom, custom: line.custom).edge },
+                set: { color in if let hex = FlowLineColor.hex(color) { line = FlowLineColor(preset: .custom, custom: hex) } }
+            ), supportsOpacity: false)
+            .labelsHidden()
+            .overlay(Circle().strokeBorder(Color.primary.opacity(line.preset == .custom ? 0.85 : 0), lineWidth: 2).padding(-3).allowsHitTesting(false))
+            .help("Custom colour")
+        }
+    }
+}
 
 enum FlowbarLayout {
     static let pillHeight: CGFloat = 32
@@ -76,7 +132,12 @@ enum FlowbarLayout {
     static let trailingClearance = FlowbarMode.idleExpanded.width / 2 + edgeMargin
     /// A brief cue that dictation is hands-free.
     static let lockTint = Color(red: 0.55, green: 0.85, blue: 0.65)
+    /// The glow and fading ends of the hands-free line.
+    static let lockEdge = Color(red: 0.43, green: 0.75, blue: 0.78)
+    /// The warm red glow of a recording meeting's line.
+    static let coral = Color(red: 1.0, green: 0.50, blue: 0.44)
     static let ink = Color(red: 0.08, green: 0.09, blue: 0.12)
+    static let handle = Color(white: 0.43, opacity: 0.52)
     static let cream = Color(red: 1.0, green: 0.98, blue: 0.90)
     static let amber = Color(red: 0.94, green: 0.72, blue: 0.39)
     static let red = Color(red: 1.0, green: 0.39, blue: 0.40)
@@ -640,13 +701,7 @@ struct NoticeBubbleView: View {
             if let id = meetings.shortMeeting {
                 shortMeeting(id)
             } else if controller.showsLiveDictation {
-                Text(String(controller.currentTranscript.suffix(400)))
-                    .font(.system(size: 18, weight: .medium)).lineSpacing(4)
-                    .foregroundStyle(FlowbarLayout.cream)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(width: 330, alignment: .leading)
-                    .frame(maxHeight: 98, alignment: .bottom).clipped()
-                    .modifier(BubbleChrome())
+                LiveDictationText(text: controller.currentTranscript)
             } else {
                 notice
             }
@@ -745,7 +800,21 @@ struct NoticeBubbleView: View {
 }
 
 /// Shared look for bubbles beside the Flowbar.
-private struct BubbleChrome: ViewModifier {
+/// The words so far while dictating, in a bubble beside the Flowbar. Only the latest lines show.
+struct LiveDictationText: View {
+    let text: String
+    var body: some View {
+        Text(String(text.suffix(400)))
+            .font(.system(size: 18, weight: .medium)).lineSpacing(4)
+            .foregroundStyle(FlowbarLayout.cream)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: 330, alignment: .leading)
+            .frame(maxHeight: 98, alignment: .bottom).clipped()
+            .modifier(BubbleChrome())
+    }
+}
+
+struct BubbleChrome: ViewModifier {
     func body(content: Content) -> some View {
         content
             .padding(.leading, 12).padding(.trailing, 9).padding(.vertical, 11)
@@ -783,13 +852,13 @@ struct FlowbarView: View {
             .padding(.horizontal, idle ? 6 : 11)
             // Content stays pinned to the stop button while the pill animates its width.
             .frame(width: mode.width, height: mode.height, alignment: mode.growsFromTrailingEnd ? .trailing : .center)
-            .background(Capsule().fill(FlowbarLayout.ink))
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.095), lineWidth: 1))
+            .background(Capsule().fill(idle ? FlowbarLayout.handle : FlowbarLayout.ink))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(idle ? 0 : 0.095), lineWidth: 1))
             .clipShape(Capsule())
             .environment(\.flowbarUpright, .degrees(vertical ? -90 : 0))
             .rotationEffect(.degrees(vertical ? 90 : 0))
             .frame(width: vertical ? mode.height : mode.width, height: vertical ? mode.width : mode.height)
-            .shadow(color: .black.opacity(idle ? 0.18 : 0.26), radius: idle ? 3 : 6, y: 2)
+            .shadow(color: .black.opacity(idle ? 0 : 0.26), radius: 6, y: 2)
             // Docked, every state hugs the screen edge instead of floating at the window's center.
             .padding(model.dock == .left ? .leading : .trailing, model.dock == .none ? 0 : FlowbarLayout.inset)
             // A meeting pill is pinned at its stop-button end while it grows and shrinks.
@@ -815,33 +884,44 @@ struct FlowbarView: View {
 
     @ViewBuilder private func content(_ mode: FlowbarMode) -> some View {
         switch mode {
-        case .idle, .idleExpanded:
-            // Keep the mic under the pointer as the other two actions slide into view.
-            if mode == .idleExpanded {
-                FlowbarButton(symbol: "person.2.wave.2.fill", help: hint("Start meeting", .meeting)) { controller.startMeeting() }
-                    .disabled(!controller.canStartMeeting)
-            }
-            dictateButton
-            if mode == .idleExpanded {
-                ScreenshotMenu(controller: controller, help: hint("Screenshot to today’s note · hold for more", .screenshotArea),
-                               hint: hint)
-            }
-        case .dictating:
-            Button { controller.finishCapture() } label: {
-                HStack(spacing: 7) {
-                    if controller.isDictatingDuringMeeting {
-                        Upright { Image(systemName: "person.2.fill").font(.system(size: 10)) }
-                    }
-                    Upright {
-                        Image(systemName: controller.handsFree ? "lock.fill" : "mic.fill")
-                            .foregroundStyle(controller.handsFree ? FlowbarLayout.lockTint : FlowbarLayout.cream)
-                    }
-                    Image(systemName: "stop.circle.fill").foregroundStyle(FlowbarLayout.red)
-                }.font(.system(size: 15)).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+        case .idle:
+            Button { controller.toggleCaptureFromQuickPanel() } label: {
+                Color.clear.contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(help(mode))
-        case .processing, .meetingSaving:
+            .accessibilityLabel(hint("Dictate", .dictate))
+            .disabled(!controller.canStartDictation)
+        case .idleExpanded:
+            FlowbarButton(symbol: "person.2.wave.2.fill", help: hint("Start meeting", .meeting)) { controller.startMeeting() }
+                .disabled(!controller.canStartMeeting)
+            dictateButton
+            ScreenshotMenu(controller: controller, help: hint("Screenshot to today’s note · hold for more", .screenshotArea),
+                           hint: hint)
+        case .dictating:
+            // The line is the whole control: click it to finish, Escape to cancel. Hands-free turns it green.
+            Button { controller.finishCapture() } label: {
+                HStack(spacing: 5) {
+                    if controller.isDictatingDuringMeeting {
+                        Upright {
+                            Image(systemName: "person.2.fill").font(.system(size: 9)).foregroundStyle(FlowbarLayout.cream.opacity(0.6))
+                        }
+                    }
+                    RecorderSquiggle(recorder: controller.recorder,
+                                     color: controller.handsFree ? FlowbarLayout.lockTint : controller.settings.dictationLine.core,
+                                     motion: .glow,
+                                     edge: controller.handsFree ? FlowbarLayout.lockEdge : controller.settings.dictationLine.edge)
+                        .frame(maxWidth: .infinity).frame(height: 22)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(controller.handsFree ? "Hands-free dictation. Click or press the key again to finish."
+                                                     : "Listening. Click to finish, or press Escape to cancel.")
+        case .processing:
+            FlowSquiggle(color: FlowbarLayout.amber, motion: .flowing)
+                .frame(maxWidth: .infinity).frame(height: 16)
+                .accessibilityLabel(help(mode))
+        case .meetingSaving:
             ProgressView().controlSize(.small).accessibilityLabel(help(mode))
         case let .confirmation(message):
             Upright {
@@ -850,20 +930,34 @@ struct FlowbarView: View {
             .frame(maxWidth: .infinity)
             .accessibilityLabel(message)
         case let .meeting(paused, expanded):
-            // Grow away from the transcript and stop buttons so neither can move under a click.
+            // Only pause/play and "more" join on hover; everything else is in the labelled list. The line
+            // and stop button never move, because the pill grows away from them.
             if expanded {
-                Group {
-                    dictateButton
-                    FlowbarButton(symbol: "note.text", help: "Meeting notes") { controller.showMeetingNotes() }
-                    ScreenshotMenu(controller: controller, help: hint("Screenshot into this meeting · hold for more", .screenshotArea),
-                                   hint: hint)
+                MeetingMoreMenu(controller: controller, hint: hint)
+                    .transition(.opacity.combined(with: .scale(scale: 0.7)))
+            }
+            if expanded || paused {
+                FlowbarButton(symbol: paused ? "play.fill" : "pause.fill",
+                              help: paused ? "Resume recording" : "Pause recording",
+                              tint: paused ? FlowbarLayout.amber : .white.opacity(0.75)) {
+                    if paused { controller.meetings.resume() } else { controller.meetings.userPause() }
                 }
+                .disabled(controller.meetings.isBusy)
                 .transition(.opacity.combined(with: .scale(scale: 0.7)))
             }
-            FlowbarButton(symbol: paused ? "pause.fill" : "text.quote",
-                          help: paused ? "Meeting paused · Open transcript" : "Open live transcript") {
-                controller.showMeetingNotes(transcript: true)
+            Button { controller.showMeetingNotes(transcript: true) } label: {
+                Group {
+                    if paused {
+                        FlowSquiggle(color: .white.opacity(0.4), motion: .still, lineWidth: 1.5).frame(height: 9)
+                    } else {
+                        RecorderSquiggle(recorder: controller.meetings.microphone, color: controller.settings.meetingLine.core,
+                                         motion: .glow, edge: controller.settings.meetingLine.edge).frame(height: 22)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .help(paused ? "Meeting paused · open the transcript" : "Open the live transcript")
             MeetingStopButton(paused: paused, busy: controller.meetings.isBusy) { controller.meetings.finish() }
         }
     }
@@ -882,15 +976,18 @@ struct FlowbarView: View {
         case let .processing(label): return label + "…"
         case .meetingSaving: return "Saving meeting…"
         case let .confirmation(message): return message
-        case .meeting:
+        case let .meeting(paused, _):
             let stop = controller.settings.shortcut(for: .meeting).map { " · \($0.display) to stop" } ?? ""
-            return "Meeting · \(FlowFormat.duration(controller.meetings.elapsed)) · click for transcript or notes\(stop)"
+            return "Meeting\(paused ? " paused" : "") · \(FlowFormat.duration(controller.meetings.elapsed))\(stop)"
         }
     }
 
     @ViewBuilder private var menu: some View {
         Button("Today’s note") { controller.openDayNote() }
         Button("Open OpenScribe") { controller.openWorkspace() }
+        if let meeting = controller.continuableMeeting, !controller.isDictationBusy {
+            Button("Continue “\(meeting.title)”") { controller.continueMeeting(meeting.id) }
+        }
         Divider()
         Menu("Position") {
             ForEach([("Right edge", "right"), ("Left edge", "left"), ("Bottom center", "bottom-center"), ("Bottom left", "bottom-left"), ("Bottom right", "bottom-right"),
@@ -966,6 +1063,42 @@ private struct ScreenshotMenu: View {
     }
 }
 
+/// Everything a running meeting offers beyond pause and stop, as one labelled list.
+private struct MeetingMoreMenu: View {
+    @ObservedObject var controller: AppController
+    let hint: (String, ShortcutAction) -> String
+    @State private var hovering = false
+    @Environment(\.flowbarUpright) private var angle
+
+    var body: some View {
+        Menu {
+            Button { controller.showMeetingNotes(transcript: true) } label: { Label("Live transcript", systemImage: "text.quote") }
+            Button { controller.showMeetingNotes() } label: { Label("Meeting notes", systemImage: "note.text") }
+            Button { controller.openMeeting(controller.meetings.activeID) } label: { Label("Open in OpenScribe", systemImage: "macwindow") }
+            Divider()
+            Menu {
+                ForEach(ScreenshotKind.allCases, id: \.self) { kind in
+                    Button(hint(kind.title, kind.action)) { controller.takeScreenshot(kind) }
+                }
+            } label: { Label("Screenshot", systemImage: "camera.viewfinder") }
+            Button { controller.toggleCaptureFromQuickPanel() } label: { Label(hint("Dictate", .dictate), systemImage: "mic") }
+                .disabled(!controller.canStartDictation)
+            Divider()
+            Button { controller.meetings.finish() } label: { Label("Stop and save", systemImage: "stop.circle") }
+                .disabled(controller.meetings.isBusy)
+        } label: {
+            Image(systemName: "ellipsis").font(.system(size: 12, weight: .bold))
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .rotationEffect(angle)
+        .frame(width: 24, height: 24).foregroundStyle(.white.opacity(0.75))
+        .background(FlowbarLayout.amber.opacity(hovering ? 0.13 : 0), in: Circle())
+        .onHover { hovering = $0 }
+        .help("More: transcript, notes, screenshot, dictate")
+        .accessibilityLabel("More meeting actions")
+    }
+}
+
 /// A small red stop square: the recording indicator and the way to end the meeting in one.
 private struct MeetingStopButton: View {
     let paused: Bool
@@ -1028,12 +1161,14 @@ private struct RecordingDot: View {
 /// The OpenScribe mark as a single line. Still, it is the logo's wave; live, it follows the voice;
 /// flowing, a bright stroke traces the logo while work is in progress.
 struct FlowSquiggle: View {
-    enum Motion { case still, live, flowing }
+    enum Motion { case still, live, flowing, glow }
 
     var level: CGFloat = 0
     var color: Color
     var motion: Motion
     var lineWidth: CGFloat = 2
+    /// The glow and the fading ends of a `.glow` line.
+    var edge: Color = FlowbarLayout.amber
     @State private var voice = VoiceFollower()
 
     var body: some View {
@@ -1056,6 +1191,49 @@ struct FlowSquiggle: View {
                     Self.trace(in: &graphics, size: size, time: context.date.timeIntervalSinceReferenceDate,
                                color: color, lineWidth: lineWidth)
                 }
+            }
+        case .glow:
+            TimelineView(.animation(minimumInterval: 1 / 60)) { context in
+                Canvas { graphics, size in
+                    let time = context.date.timeIntervalSinceReferenceDate
+                    voice.step(to: level, at: time)
+                    Self.glow(in: &graphics, size: size, time: time, voice: voice, color: color, edge: edge)
+                }
+            }
+        }
+    }
+
+    /// Dictation's line: the logo wave tapered to fine points, warm at the ends and bright in the middle,
+    /// with a glow that brightens as you speak. Quiet, it breathes slowly instead of lying dead flat.
+    static func glow(in graphics: inout GraphicsContext, size: CGSize, time: TimeInterval, voice: VoiceFollower,
+                     color: Color, edge: Color) {
+        let half = max(1, size.height / 2 - 3)
+        let breath = CGFloat(0.13 + 0.05 * sin(time * 1.8))
+        let steps = max(24, Int(size.width / 1.4))
+        var points: [(point: CGPoint, envelope: Double)] = []
+        points.reserveCapacity(steps + 1)
+        for step in 0...steps {
+            let x = Double(step) / Double(steps)
+            let envelope = pow(sin(.pi * x), 1.35)
+            let level = max(breath, voice.level(delay: abs(x - 0.5) * 2 * VoiceFollower.ripple))
+            let y = size.height / 2 - half * min(1, level) * CGFloat(envelope * sin(2 * .pi * 3.5 * x - voice.phase * 1.15))
+            points.append((CGPoint(x: CGFloat(x) * size.width, y: y), envelope))
+        }
+        let gradient = Gradient(stops: [
+            .init(color: edge.opacity(0), location: 0), .init(color: edge.opacity(0.95), location: 0.22),
+            .init(color: color, location: 0.5),
+            .init(color: edge.opacity(0.95), location: 0.78), .init(color: edge.opacity(0), location: 1),
+        ])
+        let shading = GraphicsContext.Shading.linearGradient(gradient, startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0))
+        let loud = Double(voice.current)
+        graphics.drawLayer { layer in
+            layer.addFilter(.shadow(color: edge.opacity(0.55 + 0.4 * loud), radius: 1.5 + 3.5 * loud))
+            // Short segments let the stroke swell in the middle and taper to a point at each end.
+            for index in 1..<points.count {
+                var segment = Path()
+                segment.move(to: points[index - 1].point)
+                segment.addLine(to: points[index].point)
+                layer.stroke(segment, with: shading, style: StrokeStyle(lineWidth: 0.6 + 1.9 * points[index].envelope, lineCap: .round))
             }
         }
     }
@@ -1110,9 +1288,10 @@ struct RecorderSquiggle: View {
     @ObservedObject var recorder: AudioRecorder
     var color: Color
     var motion: FlowSquiggle.Motion = .live
+    var edge: Color = FlowbarLayout.amber
 
     var body: some View {
-        FlowSquiggle(level: CGFloat(recorder.inputLevel), color: color, motion: motion)
+        FlowSquiggle(level: CGFloat(recorder.inputLevel), color: color, motion: motion, edge: edge)
     }
 }
 
@@ -1122,7 +1301,7 @@ final class VoiceFollower {
     /// Seconds a syllable takes to travel from the center to the ends of the line.
     static let ripple = 0.28
     private(set) var phase: Double = 0
-    private var current: CGFloat = 0
+    private(set) var current: CGFloat = 0
     private var last: TimeInterval?
     private var history: [(time: TimeInterval, level: CGFloat)] = []
 

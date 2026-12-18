@@ -12,6 +12,7 @@ import OAuthProvider, { type OAuthProviderOptions } from "@cloudflare/workers-oa
 import { createMcpHandler } from "agents/mcp/server";
 import { app, READ_SCOPE, SCOPES_SUPPORTED } from "./app";
 import { createOpenScribeServer } from "./mcp";
+import { cleanUpShares } from "./shares";
 
 /** Durable Object classes must be exported from the main module (see wrangler.jsonc). */
 export { LinkRelay } from "./link-relay";
@@ -62,7 +63,7 @@ let cached: { origin: string; provider: OAuthProvider<Env> } | undefined;
 
 export default {
   async scheduled(_event: ScheduledController, env: Env) {
-    await env.DB.prepare("DELETE FROM meeting_shares WHERE expires_at <= ?1").bind(Date.now()).run();
+    await cleanUpShares(env);
   },
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const path = new URL(request.url).pathname;

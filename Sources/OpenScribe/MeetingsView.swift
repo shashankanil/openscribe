@@ -342,6 +342,11 @@ struct MeetingDetailView: View {
             }
         }
         .foregroundStyle(FlowTheme.ink)
+        // Meetings summarized before titles were generated get one when they're opened.
+        .task(id: record.id) { if !isActive, let latest = meetings.store.record(record.id) { intelligence.titleIfNeeded(latest) } }
+        .onChange(of: intelligence.insightsRevision) { _, _ in
+            if !isActive, let latest = meetings.store.record(record.id) { intelligence.titleIfNeeded(latest) }
+        }
         .onDisappear { player?.stop(); stopMeetingPlayback(); saveNotes() }
         .onChange(of: isActive) { _, active in if !active { saveNotes() } }
         .onChange(of: isVisible) { _, visible in
@@ -381,6 +386,12 @@ struct MeetingDetailView: View {
             if isActive {
                 FlowIconButton(symbol: "macwindow.on.rectangle", help: "Open floating meeting window") { controller.showMeetingNotes(transcript: showingTranscript) }
             }
+            if !isActive, MeetingController.canContinue(currentRecord) {
+                Button { controller.continueMeeting(record.id) } label: { Label("Continue", systemImage: "record.circle") }
+                    .buttonStyle(.flow(.secondary, size: .small))
+                    .disabled(meetings.activeID != nil || meetings.isBusy)
+                    .help(meetings.activeID != nil ? "Stop the current meeting to continue this one" : "Record more into this meeting")
+            }
             Button { showingTranscript.toggle() } label: {
                 Label(showingTranscript ? "Notes" : "Transcript", systemImage: showingTranscript ? "note.text" : "text.quote")
             }.buttonStyle(.flow(.secondary, size: .small))
@@ -396,6 +407,13 @@ struct MeetingDetailView: View {
                     }
                     Divider()
                 }
+                if !isActive, MeetingIntelligence.titleSourceText(currentRecord) != nil {
+                    Button(intelligence.titling.contains(record.id) ? "Writing a title…" : "Regenerate title") {
+                        titleDraft = nil
+                        intelligence.regenerateTitle(record.id)
+                    }
+                    .disabled(intelligence.titling.contains(record.id))
+                }
                 if !isActive && record.hasSpeech {
                     Button("Generate full summary again") { regenerate() }
                         .disabled(meetings.isBusy || meetings.activeID != nil)
@@ -406,6 +424,10 @@ struct MeetingDetailView: View {
                         Button("Restore generated summary…") { restoreSummary = true }
                     }
                     Divider()
+                }
+                if !isActive, MeetingController.canContinue(currentRecord) {
+                    Button("Continue recording") { controller.continueMeeting(record.id) }
+                        .disabled(meetings.activeID != nil || meetings.isBusy)
                 }
                 Button("Export as Markdown…") { export() }
                 Button("Audio & track names…") { showAudio = true }
@@ -432,6 +454,14 @@ struct MeetingDetailView: View {
                 if !isActive && record.status != .ready {
                     Text("·")
                     Text(record.status.label).foregroundStyle(record.status.color)
+                }
+                if intelligence.titling.contains(record.id) {
+                    Text("·")
+                    ProgressView().controlSize(.mini)
+                    Text("Writing a title…")
+                } else if let error = intelligence.titleErrors[record.id], !isActive {
+                    Text("·")
+                    Text(error).foregroundStyle(FlowTheme.warning).lineLimit(1).help(error)
                 }
             }
             .font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted)

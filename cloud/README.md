@@ -24,7 +24,9 @@ The binding contract is [`docs/CONTEXT-API.md`](../docs/CONTEXT-API.md): documen
 | Route | Purpose |
 |---|---|
 | `PUT` or `DELETE /api/v1/shares/:id` | Create, replace or revoke the signed-in account’s link for a meeting UUID. Requires an app token. |
+| `PUT /api/v1/shares/:id/audio` | Optional audio for the meeting’s current link, sealed with the same key (`application/octet-stream`). Requires an app token. |
 | `GET /share/:slug` | Public viewer for an unexpired snapshot. The key stays in the URL fragment. |
+| `GET /share/:slug/audio` | The link’s encrypted audio, decrypted by the viewer in the browser. |
 | `GET /` | Landing page that explains how to connect |
 | `POST /mcp` | Remote MCP endpoint. Needs an OAuth bearer token. |
 | `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server` | OAuth discovery |
@@ -111,6 +113,7 @@ npx wrangler deploy
 ```
 
 Meeting links require migration `0004_meeting_shares.sql` and the hourly cleanup trigger in the Worker configuration. The API enforces expiration even if cleanup is delayed. Each account may have 50 active links. A PUT accepts at most 1,500,000 bytes of standard base64 containing the CryptoKit AES-GCM combined box. It returns a random slug and expiry in Unix milliseconds. The Mac app appends the base64url-encoded 256-bit key in the URL fragment. Replacing a link rotates both the slug and the key. Keep full links out of logs.
+Audio is optional: after creating the link, the app PUTs the audio file sealed with the same key as a CryptoKit combined box (29 bytes to 95 MiB) and gets back `{ bytes }`. It is stored in `MEDIA` at `shares/<slug>` and deleted when the link is replaced or revoked, by the hourly cleanup once it expires, and with the account. A new link has no audio until it is uploaded again. The viewer fetches `<link path>/audio` only when someone presses play, a timestamp or a topic, then decrypts it and plays it from a blob URL.
 
 Upgrading an existing deployment to attachments: create the bucket (step 2), then run the same two commands. `migrations apply` only runs the new `0002_attachments.sql`.
 

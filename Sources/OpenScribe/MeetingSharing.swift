@@ -2,33 +2,111 @@ import AppKit
 import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
+import OpenScribeContext
+import OpenScribeInsights
 
-/// A share is an explicit snapshot. Never encode the record, source audio, raw text or invitees.
+/// A share is an explicit snapshot. Never encode the record, raw text, removed passages or invitees.
+/// Version 2 adds what the hosted page needs to look like the app: topics, talk time, action items,
+/// decisions, speaker-labelled passages and, when chosen, an encrypted copy of the audio.
 struct MeetingShare: Codable, Equatable {
+    var version: Int? = 2
     let title: String
     let date: String
     let duration: String
+    var durationSeconds: Double?
     let summary: String?
     let notes: String?
+    /// Plain text for Markdown, email and older viewers.
     let transcript: String?
+    var passages: [Passage]?
+    var topics: [Topic]?
+    var talkTime: [Talk]?
+    var talkTimeEstimated: Bool?
+    var actionItems: [Action]?
+    var decisions: [Decision]?
+    var openQuestions: [Open]?
+    var parkingLot: [Open]?
+    var keyQuote: Quote?
+    /// Set when the link also carries the audio, encrypted with the same key.
+    var audio: Audio?
+
+    struct Passage: Codable, Equatable { var start: Double; var speaker: String; var text: String }
+    struct Topic: Codable, Equatable { var title: String; var start: Double; var end: Double; var sentiment: String; var summary: String? }
+    struct Talk: Codable, Equatable { var name: String; var seconds: Double; var share: Double; var you: Bool? }
+    struct Action: Codable, Equatable { var text: String; var owner: String?; var due: String?; var at: Double?; var done: Bool? }
+    struct Decision: Codable, Equatable { var text: String; var by: [String]?; var at: Double? }
+    struct Open: Codable, Equatable { var text: String; var by: String?; var at: Double? }
+    struct Quote: Codable, Equatable { var text: String; var speaker: String?; var at: Double? }
+    struct Audio: Codable, Equatable { var type: String; var bytes: Int }
 
     struct Selection: Equatable {
         var summary = true
         var notes = false
-        var transcript = false
+        var transcript = true
+        var audio = false
     }
 
-    init(_ record: MeetingRecord, selection: Selection) {
+    /// - Parameters:
+    ///   - insights: the agent's structured summary, shared with the summary.
+    ///   - speakers: diarized voice per segment id (e.g. "S2"), so passages name people instead of audio sources.
+    ///   - completed: ids of action items ticked off in the app.
+    init(_ record: MeetingRecord, insights: MeetingInsights? = nil, speakers: [String: String] = [:],
+         completed: Set<String> = [], selection: Selection) {
         title = record.title
         date = record.createdAt.formatted(date: .long, time: .shortened)
         duration = FlowFormat.duration(record.duration)
+        durationSeconds = record.duration > 0 ? record.duration : nil
         func trimmed(_ value: String?) -> String? {
             guard let text = value?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
             return text
         }
-        summary = selection.summary ? trimmed(record.editedSummary ?? record.generatedSummary) : nil
+        summary = selection.summary ? trimmed(record.editedSummary ?? record.agentSummary ?? record.generatedSummary) : nil
         notes = selection.notes ? trimmed(record.userNotes) : nil
-        transcript = selection.transcript ? trimmed(record.transcript) : nil
+        let people = MeetingPeople(record: record, insights: insights)
+        if selection.transcript, record.hasSpeech {
+            let passages = Self.passages(record, label: { segment in
+                speakers[segment.id].map(people.name) ?? (segment.track == "microphone" ? record.microphoneLabel : record.systemLabel)
+            })
+            self.passages = passages
+            transcript = passages.map { "[\(MeetingSegment.timestamp($0.start))] \($0.speaker)\n\($0.text)" }.joined(separator: "\n\n")
+        } else {
+            transcript = nil
+        }
+        guard selection.summary, summary != nil, let insights else { return }
+        topics = insights.topics.map { .init(title: $0.title, start: $0.start, end: $0.end, sentiment: $0.sentiment.rawValue,
+                                             summary: trimmed($0.summary)) }
+        let participation = MeetingParticipation(record: record, insights: insights)
+        talkTime = participation.rows.map { .init(name: participation.label($0), seconds: $0.seconds, share: $0.share,
+                                                  you: $0.speakerId == participation.userID ? true : nil) }
+        talkTimeEstimated = participation.estimated
+        actionItems = insights.actionItems.map {
+            .init(text: $0.text, owner: $0.owner.map(people.name), due: $0.due.flatMap(DueDate.short) ?? $0.dueText,
+                  at: $0.at, done: completed.contains($0.id) ? true : nil)
+        }
+        decisions = insights.decisions.map { .init(text: $0.text, by: $0.madeBy.isEmpty ? nil : people.names($0.madeBy), at: $0.at) }
+        openQuestions = insights.openQuestions.map { .init(text: $0.text, by: $0.raisedBy.map(people.name), at: $0.at) }
+        parkingLot = insights.parkingLot.map { .init(text: $0.text, by: $0.raisedBy.map(people.name), at: $0.at) }
+        keyQuote = insights.keyQuote.map { .init(text: $0.text, speaker: $0.speaker.map(people.name), at: $0.at) }
+    }
+
+    /// Consecutive speech by the same person, as in the app's transcript. Removed passages are skipped.
+    static func passages(_ record: MeetingRecord, label: (MeetingSegment) -> String) -> [Passage] {
+        let spoken = record.segments.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
+        var result: [Passage] = []
+        var lastEnd: Double = -.infinity
+        for segment in spoken {
+            let speaker = label(segment)
+            let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if var last = result.last, last.speaker == speaker, segment.start - lastEnd <= 3, segment.start - last.start < 90 {
+                last.text += " " + text
+                result[result.count - 1] = last
+            } else {
+                result.append(.init(start: segment.start, speaker: speaker, text: text))
+            }
+            lastEnd = max(lastEnd, segment.start + segment.duration)
+        }
+        return result
     }
 
     var isEmpty: Bool { summary == nil && notes == nil && transcript == nil }
@@ -41,16 +119,39 @@ struct MeetingShare: Codable, Equatable {
         return sections.joined(separator: "\n\n")
     }
 
-    func seal() throws -> (body: Data, fragment: String) {
-        let key = SymmetricKey(size: .bits256)
+    /// Encrypts the snapshot. The same key also encrypts the audio, so one link fragment opens both.
+    func seal(key: SymmetricKey = SymmetricKey(size: .bits256)) throws -> (body: Data, fragment: String) {
         let box = try AES.GCM.seal(JSONEncoder().encode(self), using: key)
         guard let body = box.combined?.base64EncodedData(), body.count <= 1_500_000 else {
             throw CloudSyncController.CloudError.server(413, "Too long for a link. Choose fewer sections or save a file.")
         }
-        let fragment = key.withUnsafeBytes { Data($0).base64EncodedString() }
+        return (body, Self.fragment(for: key))
+    }
+
+    static func fragment(for key: SymmetricKey) -> String {
+        key.withUnsafeBytes { Data($0).base64EncodedString() }
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
-        return (body, fragment)
+    }
+}
+
+enum MeetingShareAudio {
+    /// Both tracks mixed to mono AAC, like cloud recordings. Passages the user removed from the
+    /// transcript are left out of the audio as silence, so a link never plays what was deleted.
+    static func export(_ record: MeetingRecord, directory: URL) async throws -> URL {
+        let base = directory.standardizedFileURL.resolvingSymlinksInPath()
+        var seen = Set<String>()
+        let parts = record.segments.filter { !($0.edited == true && $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
+            .compactMap { segment -> ContextAttachment.Part? in
+                let url = base.appendingPathComponent(segment.id).standardizedFileURL
+                guard seen.insert(segment.id).inserted, url.path.hasPrefix(base.path + "/"),
+                      FileManager.default.fileExists(atPath: url.path) else { return nil }
+                return .init(url: url, track: segment.track, start: segment.start)
+            }
+        guard !parts.isEmpty else { throw MeetingPlaybackError.noAudio }
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("OpenScribe-share-\(UUID().uuidString).m4a")
+        try await CloudMedia.mixdown(parts, to: output)
+        return output
     }
 }
 
@@ -64,40 +165,66 @@ struct MeetingShareSheet: View {
     @State private var busy = false
     @State private var status: String?
     @State private var confirmRevoke = false
+    private let insights: MeetingInsights?
+    private let speakers: [String: String]
+    private let completed: Set<String>
 
     init(record: MeetingRecord, controller: AppController, cloud: CloudSyncController) {
         self.record = record
         self.controller = controller
         self.cloud = cloud
-        _selection = State(initialValue: .init(summary: !MeetingShare(record, selection: .init()).isEmpty))
+        let intelligence = controller.intelligence
+        insights = intelligence.insights(for: record.id)
+        // Diarized voices per section, so a shared transcript names people rather than audio sources.
+        let saved = try? JSONDecoder().decode(InsightsTranscript.self,
+                                               from: Data(contentsOf: intelligence.workspace(for: record.id).transcriptJSON))
+        speakers = Dictionary((saved?.entries ?? []).compactMap { entry in entry.speakerId.map { (entry.id, $0) } },
+                              uniquingKeysWith: { first, _ in first })
+        let prefix = record.id.uuidString + "/"
+        completed = Set(intelligence.memoryStore.load().items.filter { $0.ref.hasPrefix(prefix) && $0.status == .resolved }
+            .map { String($0.ref.dropFirst(prefix.count)) })
+        let hasSummary = !((record.editedSummary ?? record.agentSummary ?? record.generatedSummary) ?? "").isEmpty
+        _selection = State(initialValue: .init(summary: hasSummary, transcript: record.hasSpeech))
     }
 
+    private func snapshot(_ selection: MeetingShare.Selection) -> MeetingShare {
+        MeetingShare(record, insights: insights, speakers: speakers, completed: completed, selection: selection)
+    }
+
+    private var hasAudio: Bool { !record.segments.isEmpty && record.status != .recording }
+
     var body: some View {
-        let share = MeetingShare(record, selection: selection)
+        let share = snapshot(selection)
         VStack(alignment: .leading, spacing: 16) {
             Text("Share meeting").font(.title2.bold())
             Text(record.title).lineLimit(2).foregroundStyle(.secondary)
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
-                    Toggle("Summary", isOn: $selection.summary)
-                        .disabled((record.editedSummary ?? record.generatedSummary ?? "").isEmpty)
+                    Toggle(insights == nil ? "Summary" : "Summary, timeline, talk time and action items", isOn: $selection.summary)
+                        .disabled((record.editedSummary ?? record.agentSummary ?? record.generatedSummary ?? "").isEmpty)
                     Toggle("Transcript", isOn: $selection.transcript).disabled(!record.hasSpeech)
+                    Toggle("Audio recording", isOn: $selection.audio).disabled(!hasAudio)
                     Toggle("My notes", isOn: $selection.notes).disabled((record.userNotes ?? "").isEmpty)
+                    if selection.audio {
+                        Text("Both sides of the call, mixed. Passages you removed from the transcript are silent.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
             }
-            if share.isEmpty {
+            if share.isEmpty && !selection.audio {
                 Text("Select at least one section to share.").font(.callout).foregroundStyle(.secondary)
             }
             HStack {
                 Button("Save Markdown…") {
                     NoteExporter.save(share.markdown, suggestedName: share.title,
                                       type: UTType(filenameExtension: "md") ?? .plainText, controller: controller)
-                }
-                Button("Draft email…") { email(share.markdown) }
-            }.disabled(share.isEmpty)
+                }.disabled(share.isEmpty)
+                Button("Draft email…") { email(share.markdown) }.disabled(share.isEmpty)
+                if selection.audio { Button("Save audio…") { saveAudio() } }
+            }
             Divider()
             Text("Web link").font(.headline)
-            Text("Anyone with the link can read the selected sections for 7 days. Creating a link replaces the previous one. Later edits and local deletion won’t change this copy.")
+            Text("Anyone with the link can open the selected sections\(selection.audio ? " and audio" : "") for 7 days. It is encrypted on this Mac; the key is in the link. Creating a link replaces the previous one. Later edits and local deletion won’t change this copy.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if cloud.signedIn {
                 HStack {
@@ -106,7 +233,7 @@ struct MeetingShareSheet: View {
                         Link("Open", destination: link)
                         Button("Email link…") { email(link.absoluteString) }
                     } else {
-                        Button("Create link") { publish(share) }.disabled(share.isEmpty)
+                        Button("Create link") { publish() }.disabled(share.isEmpty)
                     }
                     Spacer()
                     if busy { ProgressView().controlSize(.small) }
@@ -121,7 +248,7 @@ struct MeetingShareSheet: View {
             if let status { Text(status).font(.callout).textSelection(.enabled) }
             HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }
         }
-        .padding(24).frame(width: 450).disabled(busy).interactiveDismissDisabled(busy)
+        .padding(24).frame(width: 470).disabled(busy).interactiveDismissDisabled(busy)
         .onChange(of: selection) { _, _ in link = nil; status = nil }
         .onChange(of: cloud.account) { _, _ in link = nil; status = nil }
         .confirmationDialog("Revoke the current link for this meeting?", isPresented: $confirmRevoke) {
@@ -129,14 +256,42 @@ struct MeetingShareSheet: View {
         }
     }
 
-    private func publish(_ share: MeetingShare) {
+    private func exportAudio() async throws -> URL {
+        status = "Preparing audio…"
+        return try await MeetingShareAudio.export(record, directory: controller.meetings.store.directory(for: record.id))
+    }
+
+    private func publish() {
         busy = true
         status = nil
+        let share = snapshot(selection)
+        let withAudio = selection.audio
+        Task { @MainActor in
+            defer { busy = false }
+            var audio: URL?
+            defer { if let audio { try? FileManager.default.removeItem(at: audio) } }
+            do {
+                if withAudio { audio = try await exportAudio() }
+                status = withAudio ? "Uploading…" : nil
+                link = try await cloud.shareMeeting(record.id, snapshot: share, audio: audio)
+                status = "Link ready. Copy it before closing."
+            } catch { status = error.localizedDescription }
+        }
+    }
+
+    private func saveAudio() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "m4a") ?? .audio]
+        panel.nameFieldStringValue = record.title.replacingOccurrences(of: "/", with: "-") + ".m4a"
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        busy = true
         Task { @MainActor in
             defer { busy = false }
             do {
-                link = try await cloud.shareMeeting(record.id, snapshot: share)
-                status = "Link ready. Copy it before closing."
+                let audio = try await exportAudio()
+                if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
+                try FileManager.default.moveItem(at: audio, to: destination)
+                status = "Audio saved."
             } catch { status = error.localizedDescription }
         }
     }

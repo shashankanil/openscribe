@@ -535,15 +535,38 @@ final class CloudSyncController: ObservableObject {
         return try await request("api/v1/link/blobs/\(Self.pathComponent(id))", token: token)
     }
 
-    func shareMeeting(_ id: UUID, snapshot: MeetingShare) async throws -> URL {
+    /// Uploads the encrypted snapshot and, when given, the audio encrypted with the same key.
+    func shareMeeting(_ id: UUID, snapshot: MeetingShare, audio: URL? = nil) async throws -> URL {
         guard !snapshot.isEmpty, server.scheme == "https" else {
             throw CloudError.server(400, "Select content and use an HTTPS server to share.")
         }
         guard let token else { throw CloudError.unauthorized }
         let origin = server
-        let envelope = try snapshot.seal()
+        let key = SymmetricKey(size: .bits256)
+        var snapshot = snapshot
+        var sealedAudio: Data?
+        if let audio {
+            let plain = try Data(contentsOf: audio)
+            guard let box = try AES.GCM.seal(plain, using: key).combined else { throw URLError(.cannotCreateFile) }
+            guard box.count <= CloudMedia.maximumUploadBytes else {
+                throw CloudError.server(413, "The audio is too long for a link. Save the audio file instead.")
+            }
+            sealedAudio = box
+            snapshot.audio = .init(type: "audio/mp4", bytes: box.count)
+        }
+        let envelope = try snapshot.seal(key: key)
         let data = try await request("api/v1/shares/\(id.uuidString)", method: "PUT", token: token,
                                      body: envelope.body, contentType: "text/plain")
+        if let sealedAudio {
+            do {
+                _ = try await request("api/v1/shares/\(id.uuidString)/audio", method: "PUT", token: token,
+                                      body: sealedAudio, contentType: "application/octet-stream", timeout: 900)
+            } catch {
+                // Don't leave a link that promises audio it can't play.
+                try? await revokeMeetingLink(id)
+                throw error
+            }
+        }
         struct Reply: Decodable { let slug: String }
         let slug = try JSONDecoder().decode(Reply.self, from: data).slug
         guard slug.range(of: #"^[A-Za-z0-9_-]{43}$"#, options: .regularExpression) != nil,
@@ -560,10 +583,10 @@ final class CloudSyncController: ObservableObject {
     }
 
     private func request(_ path: String, method: String = "GET", token: String, body: Data? = nil,
-                         contentType: String = "application/json") async throws -> Data {
+                         contentType: String = "application/json", timeout: TimeInterval = 60) async throws -> Data {
         var request = URLRequest(url: server.appendingPathComponent(path))
         request.httpMethod = method
-        request.timeoutInterval = 60
+        request.timeoutInterval = timeout
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         if let body {
             request.httpBody = body

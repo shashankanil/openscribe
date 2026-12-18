@@ -238,11 +238,49 @@ final class MeetingController: ObservableObject {
         record.includesMicrophone = microphone
         record.includesSystemAudio = systemAudio
         do { try store.save(record) } catch { self.error = error.localizedDescription; return }
+        prepareStreaming(record, settings: settings)
+        activeID = record.id
+        beganAt = Date()
+        origin = CMClockGetTime(CMClockGetHostTimeClock()).seconds
+        startSources(record)
+    }
+
+    /// Whether more can be recorded into a stopped meeting: it isn't being worked on and recorded from a source.
+    nonisolated static func canContinue(_ record: MeetingRecord) -> Bool {
+        [.saved, .ready, .interrupted, .failed].contains(record.status)
+            && (record.includesMicrophone || record.includesSystemAudio)
+    }
+
+    /// Records more into a meeting that was stopped. New audio continues the same timeline after what
+    /// was already recorded, and the transcript and AI summary are rebuilt from everything when it stops.
+    func continueRecording(_ id: UUID, settings: AppSettings) {
+        guard !isShuttingDown, !isBusy, activeID == nil, var record = store.record(id), Self.canContinue(record) else { return }
+        error = nil
+        liveError = nil
+        liveProgress = ""
+        // The summary no longer covers the whole meeting. Drop it now so the page doesn't show a stale one.
+        record.summary = nil
+        record.lastError = nil
+        record.status = .paused
+        do { try store.save(record) } catch { self.error = error.localizedDescription; return }
+        onTranscriptEdited?(id)
+        prepareStreaming(record, settings: settings)
+        activeID = id
+        // It rejoins as a paused meeting being resumed, so a source that won't start leaves it paused
+        // with everything kept (Resume to try again, Stop to save) instead of failing the meeting.
+        isPaused = true
+        let recorded = max(0, record.duration)
+        beganAt = Date().addingTimeInterval(-recorded)
+        origin = CMClockGetTime(CMClockGetHostTimeClock()).seconds - recorded
+        startSources(record)
+    }
+
+    private func prepareStreaming(_ record: MeetingRecord, settings: AppSettings) {
         streaming?.cancel()
         streaming = nil
         streamingID = record.id
         streamingPartials = [:]
-        if liveTranscription, settings.automaticStreaming, let capability = StreamingCapability.resolve(settings) {
+        if record.liveTranscription == true, settings.automaticStreaming, let capability = StreamingCapability.resolve(settings) {
             let recordingID = record.id
             streaming = LiveAudioPipeline(capability: capability, apiKey: speechKey?() ?? CredentialStore.read(for: .speech, settings: settings, rootURL: credentialRootURL) ?? "", onPartial: { [weak self] url, text in
                 Task { @MainActor in
@@ -259,10 +297,6 @@ final class MeetingController: ObservableObject {
                 }
             })
         }
-        activeID = record.id
-        beganAt = Date()
-        origin = CMClockGetTime(CMClockGetHostTimeClock()).seconds
-        startSources(record)
     }
 
     private func startSources(_ record: MeetingRecord) {
@@ -313,7 +347,14 @@ final class MeetingController: ObservableObject {
                 liveID = nil
                 liveTask?.cancel()
                 await liveTask?.value
-                fail(error, id: record.id)
+                // A meeting that never recorded anything isn't worth keeping as a "failed" entry:
+                // say why on screen and leave the library as it was.
+                if let latest = store.record(record.id), latest.segments.isEmpty, latest.status != .recording,
+                   (try? store.delete(record.id)) != nil {
+                    self.error = "Recording didn’t start: \(error.localizedDescription)"
+                } else {
+                    fail(error, id: record.id)
+                }
                 activeID = nil
                 isPaused = false
             }
@@ -672,6 +713,14 @@ final class MeetingController: ObservableObject {
     }
 
     /// The meeting's settings with the current language model swapped in.
+    /// One short request to the language model from Settings, used when the meeting agent isn't available.
+    func suggestTitle(_ text: String, system: String) async throws -> String {
+        guard var settings = currentSettings?() else { throw ProviderClient.ClientError.missingAPIKey }
+        settings.languageModel = settings.languageModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = languageKey?() ?? CredentialStore.read(for: .languageModel, settings: settings, rootURL: credentialRootURL) ?? ""
+        return try await provider.generate(text, system: system, settings: settings, apiKey: key)
+    }
+
     func summarySettings(for record: MeetingRecord) -> AppSettings {
         var settings = record.settings
         if let current = currentSettings?() {

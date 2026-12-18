@@ -17,6 +17,10 @@ final class MeetingStore: ObservableObject {
                 do {
                     var record = try JSONDecoder().decode(MeetingRecord.self, from: Data(contentsOf: directory.appendingPathComponent("meeting.json")))
                     guard record.id.uuidString == directory.lastPathComponent else { continue }
+                    if Self.isEmptyFailedStart(record, directory: directory) {
+                        try? FileManager.default.removeItem(at: directory)
+                        continue
+                    }
                     if [.recording, .paused, .transcribing, .summarizing].contains(record.status) {
                         record.status = .interrupted
                         record.lastError = "Interrupted session. Saved audio and completed transcript sections are available for recovery."
@@ -26,6 +30,16 @@ final class MeetingStore: ObservableObject {
             }
             meetings.sort { $0.createdAt > $1.createdAt }
         } catch { storageError = error.localizedDescription }
+    }
+
+    /// A start that failed before any audio existed (for example, screen recording was refused): the folder
+    /// holds only meeting.json and the record has nothing a person wrote or recorded.
+    nonisolated static func isEmptyFailedStart(_ record: MeetingRecord, directory: URL) -> Bool {
+        guard record.status == .failed, record.segments.isEmpty, record.duration == 0,
+              (record.userNotes ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              record.summary == nil, record.agentSummary == nil, record.editedSummary == nil,
+              let contents = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return false }
+        return contents.allSatisfy { $0 == "meeting.json" || $0 == ".DS_Store" }
     }
 
     func directory(for id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }

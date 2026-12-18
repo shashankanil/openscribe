@@ -372,6 +372,10 @@ struct AppSettings: Codable, Equatable {
     }
     var dictationMode: DictationMode = .toggle
     var theme: FlowThemeVariant = .system
+    /// Colour of the Flowbar's line while dictating (hands-free stays green so the mode is clear).
+    var dictationLine = FlowLineColor(preset: .ember)
+    /// Colour of the Flowbar's line while a meeting records.
+    var meetingLine = FlowLineColor(preset: .coral)
     /// First shortcut of each action, kept for older builds. `shortcutBindings` is the source of truth.
     var shortcuts: [String: KeyShortcut] = Dictionary(uniqueKeysWithValues: ShortcutDefaults.bindings.map { ($0.key.rawValue, $0.value) })
     /// Every shortcut for each action. An action can have several.
@@ -410,7 +414,7 @@ struct AppSettings: Codable, Equatable {
         case speechHints, spokenCorrections, learnSpelledWords, correctionModel
         case cleanupEnabled, pasteIntoFocusedApp, saveRawAudio
         case showOverlayWhenIdle, showDictationPreview, shortcutDisplay, shortcutKeyCode, shortcutModifiers, overlayPosition
-        case dictationMode, theme, interactionSounds, snippets, appWritingTones, microphoneDeviceUID
+        case dictationMode, theme, dictationLine, meetingLine, interactionSounds, snippets, appWritingTones, microphoneDeviceUID
         case shortcuts, shortcutBindings, flowbarPlacement, meetingMicrophone, meetingSystemAudio, meetingSummarize
         case cloudSyncEnabled, cloudServerURL, cloudSyncScreenshots, cloudSyncRecordings, cloudMediaReviewPending
         case phoneLinkEnabled, phoneClipboardToPhone, phoneClipboardFromPhone, phoneTranscribesLocally
@@ -459,6 +463,8 @@ struct AppSettings: Codable, Equatable {
         overlayPosition = try container.decodeIfPresent(String.self, forKey: .overlayPosition) ?? "right"
         showDictationPreview = try container.decodeIfPresent(Bool.self, forKey: .showDictationPreview) ?? true
         dictationMode = try container.decodeIfPresent(DictationMode.self, forKey: .dictationMode) ?? .toggle
+        dictationLine = (try? container.decodeIfPresent(FlowLineColor.self, forKey: .dictationLine)) ?? FlowLineColor(preset: .ember)
+        meetingLine = (try? container.decodeIfPresent(FlowLineColor.self, forKey: .meetingLine)) ?? FlowLineColor(preset: .coral)
         automaticStreaming = try container.decodeIfPresent(Bool.self, forKey: .automaticStreaming) ?? true
         dictationLiveTranscription = try container.decodeIfPresent(Bool.self, forKey: .dictationLiveTranscription) ?? true
         meetingLiveTranscription = try container.decodeIfPresent(Bool.self, forKey: .meetingLiveTranscription) ?? true
@@ -728,5 +734,61 @@ struct VoiceSnippet: Identifiable, Codable, Equatable {
     private static func normalized(_ text: String) -> String {
         text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
             .split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+    }
+}
+
+
+/// A colour for the Flowbar's live line: a preset, or any colour as `#RRGGBB`.
+struct FlowLineColor: Codable, Equatable {
+    enum Preset: String, Codable, CaseIterable, Identifiable {
+        case ember, coral, ocean, mint, violet, mono, custom
+        var id: String { rawValue }
+        var title: String { self == .custom ? "Custom" : rawValue.capitalized }
+    }
+
+    var preset: Preset
+    /// Used when `preset` is `.custom`.
+    var custom: String = "#F0B863"
+
+    init(preset: Preset, custom: String = "#F0B863") {
+        self.preset = preset
+        self.custom = custom
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        // An unknown preset from a newer build falls back to the default instead of resetting every setting.
+        preset = (try? container.decode(Preset.self, forKey: .preset)) ?? .ember
+        let hex = (try? container.decodeIfPresent(String.self, forKey: .custom)) ?? nil
+        custom = hex.flatMap(Self.normalizedHex) ?? "#F0B863"
+    }
+
+    /// `#RRGGBB` in upper case, or nil when the text isn't a six-digit hex colour.
+    static func normalizedHex(_ text: String) -> String? {
+        var hex = text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if hex.hasPrefix("#") { hex.removeFirst() }
+        guard hex.count == 6, hex.allSatisfy(\.isHexDigit) else { return nil }
+        return "#" + hex
+    }
+
+    /// Red, green and blue, 0…1, of the edge (glow) colour.
+    var edgeRGB: (Double, Double, Double) {
+        switch preset {
+        case .ember: return (0.94, 0.72, 0.39)
+        case .coral: return (1.0, 0.50, 0.44)
+        case .ocean: return (0.38, 0.66, 1.0)
+        case .mint: return (0.36, 0.86, 0.70)
+        case .violet: return (0.68, 0.52, 1.0)
+        case .mono: return (0.78, 0.80, 0.84)
+        case .custom:
+            let value = Int(Self.normalizedHex(custom)?.dropFirst() ?? "F0B863", radix: 16) ?? 0xF0B863
+            return (Double((value >> 16) & 0xFF) / 255, Double((value >> 8) & 0xFF) / 255, Double(value & 0xFF) / 255)
+        }
+    }
+
+    /// The bright middle of the line: the edge colour washed toward white.
+    var coreRGB: (Double, Double, Double) {
+        let (r, g, b) = edgeRGB
+        return (r + (1 - r) * 0.8, g + (1 - g) * 0.8, b + (1 - b) * 0.8)
     }
 }
