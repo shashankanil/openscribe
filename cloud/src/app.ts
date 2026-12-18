@@ -54,7 +54,20 @@ import {
 } from "./link";
 import { LINK_ROLE_HEADER } from "./link-relay";
 import { checkReviewer, prepareSample, REVIEW_KEY, REVIEW_LOGIN, REVIEW_USER } from "./review";
-import { createShare, maxShareBytes, meetingId, serveShare } from "./shares";
+import {
+  activeShareSlug,
+  createShare,
+  maxShareAudioBytes,
+  maxShareBytes,
+  meetingId,
+  minShareAudioBytes,
+  purgeUserShareAudio,
+  putShareAudio,
+  revokeShare,
+  serveShare,
+  serveShareAudio,
+  shareAudioKey,
+} from "./shares";
 import { serveMedia } from "./media";
 
 export type Bindings = Env & { OAUTH_PROVIDER: OAuthHelpers };
@@ -161,6 +174,7 @@ app.post("/sample/documents/:key", async (c) => {
 });
 
 app.get("/share/:slug", (c) => serveShare(c.env.DB, c.req.param("slug")));
+app.get("/share/:slug/audio", (c) => serveShareAudio(c.env, c.req.param("slug")));
 
 app.get("/healthz", (c) => c.json({ ok: true }));
 
@@ -307,15 +321,42 @@ api.put("/shares/:id", async (c) => {
   if (!(await c.env.AUTH_LIMIT.limit({ key: "share:" + user })).success) return jsonError(429, "too_many_shares");
   const body = await readBodyLimited(c.req.raw, maxShareBytes);
   if (body === null) return jsonError(413, "meeting_too_large");
-  const result = await createShare(c.env.DB, user, id, body);
+  const result = await createShare(c.env, user, id, body);
   return result ? c.json(result) : jsonError(400, "invalid_share_or_limit_reached");
+});
+
+/** Optional audio for the meeting's current link, sealed with the same key as the snapshot. */
+api.put("/shares/:id/audio", async (c) => {
+  const id = c.req.param("id");
+  if (!meetingId.test(id)) return jsonError(400, "invalid_meeting");
+  const user = c.get("principal").userId;
+  if (!(await c.env.AUTH_LIMIT.limit({ key: "share-audio:" + user })).success) return jsonError(429, "too_many_requests");
+  const contentType = (c.req.header("Content-Type") ?? "").split(";")[0]!.trim().toLowerCase();
+  if (contentType !== "application/octet-stream") return jsonError(415, "unsupported_media_type", "Expected application/octet-stream");
+  const lengthHeader = c.req.header("Content-Length");
+  if (lengthHeader !== undefined && !/^\d+$/.test(lengthHeader)) return jsonError(400, "invalid_audio");
+  const declared = lengthHeader === undefined ? null : Number(lengthHeader);
+  const tooLarge = () => jsonError(413, "audio_too_large", `At most ${maxShareAudioBytes} bytes`);
+  const tooSmall = () => jsonError(400, "invalid_audio", "Expected an AES-GCM combined box");
+  if (declared !== null && declared > maxShareAudioBytes) return tooLarge();
+  if ((declared !== null && declared < minShareAudioBytes) || !c.req.raw.body) return tooSmall();
+  const slug = await activeShareSlug(c.env.DB, user, id);
+  if (!slug) return jsonError(404, "no_active_share");
+  const bytes = await putShareAudio(c.env.MEDIA, slug, c.req.raw.body, declared);
+  if (bytes === "too_large") return tooLarge();
+  if (bytes === "too_small") return tooSmall();
+  // A link replaced or revoked during the upload must not keep this copy.
+  if (await activeShareSlug(c.env.DB, user, id) !== slug) {
+    await c.env.MEDIA.delete(shareAudioKey(slug));
+    return jsonError(404, "no_active_share");
+  }
+  return c.json({ bytes });
 });
 
 api.delete("/shares/:id", async (c) => {
   const id = c.req.param("id");
   if (!meetingId.test(id)) return jsonError(400, "invalid_meeting");
-  await c.env.DB.prepare("DELETE FROM meeting_shares WHERE user_id=?1 AND meeting_id=?2")
-    .bind(c.get("principal").userId, id.toLowerCase()).run();
+  await revokeShare(c.env, c.get("principal").userId, id);
   return c.json({ revoked: true });
 });
 
@@ -387,6 +428,7 @@ api.delete("/account", async (c) => {
   } while (cursor);
   await purgeUserMedia(c.env.MEDIA, userId);
   await purgePrefix(c.env.MEDIA, linkPrefix(userId));
+  await purgeUserShareAudio(c.env, userId);
   await c.env.DB.batch([
     c.env.DB.prepare("DELETE FROM meeting_shares WHERE user_id = ?1").bind(userId),
     c.env.DB.prepare("DELETE FROM link_devices WHERE user_id = ?1").bind(userId),

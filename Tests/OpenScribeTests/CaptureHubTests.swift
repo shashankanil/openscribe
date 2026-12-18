@@ -154,13 +154,13 @@ final class CaptureHubTests: XCTestCase {
 
     // MARK: - Flowbar
 
-    func testActiveFlowbarStatesStayLineOnly() {
-        // Active states are compact: no buttons, just the line (meetings add a stop button).
+    func testFlowbarStaysCompactWithASlimIdleHandle() {
         for mode in [FlowbarMode.dictating, .processing("Transcribing"), .meetingSaving] {
             XCTAssertLessThanOrEqual(mode.width, 100)
         }
         XCTAssertLessThanOrEqual(FlowbarMode.meeting(paused: false).width, 130)
-        // The resting mic should be compact but remain clickable.
+        XCTAssertLessThanOrEqual(FlowbarMode.idle.height, 6)
+        XCTAssertGreaterThanOrEqual(FlowbarMode.idle.width, FlowbarMode.idle.height * 6)
         for mode in [FlowbarMode.idleExpanded, .dictating, .confirmation("Saved"), .meeting(paused: false)] {
             XCTAssertLessThan(FlowbarMode.idle.width, mode.width)
             XCTAssertLessThan(FlowbarMode.idle.height, mode.height)
@@ -198,16 +198,18 @@ final class CaptureHubTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let app = AppController(rootURL: root)
         let states: [(String, FlowbarMode, FlowbarDock)] = [
-            ("idle", .idle, .none), ("actions", .idleExpanded, .none), ("vertical", .idleExpanded, .right),
+            ("idle", .idle, .none), ("idle-right", .idle, .right), ("idle-left", .idle, .left),
+            ("actions", .idleExpanded, .none), ("vertical", .idleExpanded, .right),
             ("listening", .dictating, .none), ("processing", .processing("Transcribing"), .none),
-            ("meeting", .meeting(paused: false), .none), ("meeting-vertical", .meeting(paused: false, expanded: true), .left),
-            ("paused", .meeting(paused: true, expanded: true), .none)
+            ("meeting", .meeting(paused: false), .none), ("meeting-expanded", .meeting(paused: false, expanded: true), .none),
+            ("meeting-vertical", .meeting(paused: false, expanded: true), .left),
+            ("paused", .meeting(paused: true), .none), ("paused-expanded", .meeting(paused: true, expanded: true), .none)
         ]
         for (name, mode, dock) in states {
             let model = FlowbarModel()
             model.dock = dock
             let view = FlowbarView(controller: app, model: model).pill(mode)
-            let host = NSHostingView(rootView: view.background(Color(white: 0.85)))
+            let host = NSHostingView(rootView: view.background(Color(white: dock == .right ? 0.055 : 0.85)))
             let length = mode.width + FlowbarLayout.inset * 2
             host.frame = model.vertical ? NSRect(x: 0, y: 0, width: 52, height: length) : NSRect(x: 0, y: 0, width: length, height: 52)
             host.layoutSubtreeIfNeeded()
@@ -216,6 +218,27 @@ final class CaptureHubTests: XCTestCase {
             let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
             try png.write(to: URL(fileURLWithPath: "/tmp/openscribe-flowbar-\(name).png"))
             XCTAssertGreaterThan(png.count, 500)
+        }
+        // The dictation line mid-word, driven through the same follower as a live voice.
+        for (name, color, edge) in [("voice", FlowbarLayout.cream, FlowbarLayout.amber),
+                                    ("voice-handsfree", FlowbarLayout.lockTint, FlowbarLayout.lockEdge)] {
+            let voice = VoiceFollower()
+            for frame in 0..<40 { voice.step(to: frame < 30 ? 0.55 : 0.8, at: Double(frame) / 60) }
+            let line = Canvas { graphics, size in
+                FlowSquiggle.glow(in: &graphics, size: size, time: 1, voice: voice, color: color, edge: edge)
+            }
+            .frame(width: FlowbarMode.dictating.width - 22, height: 22)
+            .frame(width: FlowbarMode.dictating.width, height: FlowbarLayout.pillHeight)
+            .background(Capsule().fill(FlowbarLayout.ink))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.095), lineWidth: 1))
+            .padding(10)
+            .background(Color(white: 0.85))
+            let host = NSHostingView(rootView: line)
+            host.frame = NSRect(x: 0, y: 0, width: FlowbarMode.dictating.width + 20, height: 52)
+            host.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: "/tmp/openscribe-flowbar-\(name).png"))
         }
     }
 
@@ -256,5 +279,53 @@ final class SpeechUploadTests: XCTestCase {
         let after = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: compact.path)[.size] as? Int)
         XCTAssertLessThan(after * 5, before, "Upload is several times smaller")
         XCTAssertNil(SpeechUpload.compact(compact), "Already-compact files are sent as is")
+    }
+
+    /// Press and hold, as it looks while you talk, after you let go, and in each line colour.
+    func testRenderPressAndHoldAndLineColours() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppController(rootURL: root)
+        func speaking(_ line: FlowLineColor, handsFree: Bool = false) -> some View {
+            let voice = VoiceFollower()
+            for frame in 0..<40 { voice.step(to: frame < 30 ? 0.55 : 0.8, at: Double(frame) / 60) }
+            let core = handsFree ? FlowbarLayout.lockTint : line.core, edge = handsFree ? FlowbarLayout.lockEdge : line.edge
+            return Canvas { graphics, size in FlowSquiggle.glow(in: &graphics, size: size, time: 1, voice: voice, color: core, edge: edge) }
+                .frame(width: FlowbarMode.dictating.width - 22, height: 22)
+                .frame(width: FlowbarMode.dictating.width, height: FlowbarLayout.pillHeight)
+                .background(Capsule().fill(FlowbarLayout.ink))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.095), lineWidth: 1))
+                .shadow(color: .black.opacity(0.26), radius: 6, y: 2)
+        }
+        func write<V: View>(_ view: V, _ name: String, size: NSSize) throws {
+            let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height).background(Color(white: 0.85)))
+            host.frame = NSRect(origin: .zero, size: size)
+            host.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            try png.write(to: URL(fileURLWithPath: "/tmp/openscribe-hold-\(name).png"))
+            XCTAssertGreaterThan(png.count, 500)
+        }
+        let words = "So the plan for Friday is to ship the offline read access first and keep editing for the next release"
+        try write(VStack(spacing: 10) { LiveDictationText(text: words); speaking(FlowLineColor(preset: .ember)) }
+            .environment(\.colorScheme, .dark), "talking", size: NSSize(width: 380, height: 190))
+        try write(VStack(spacing: 10) { LiveDictationText(text: words); speaking(.init(preset: .ember), handsFree: true) }
+            .environment(\.colorScheme, .dark), "handsfree", size: NSSize(width: 380, height: 190))
+        let view = FlowbarView(controller: app, model: FlowbarModel())
+        try write(view.pill(.processing("Transcribing")), "released", size: NSSize(width: 100, height: 52))
+        try write(view.pill(.confirmation("Saved")), "saved", size: NSSize(width: 100, height: 52))
+        for preset in FlowLineColor.Preset.allCases {
+            let line = preset == .custom ? FlowLineColor(preset: .custom, custom: "#FF4FA3") : FlowLineColor(preset: preset)
+            try write(speaking(line), "colour-\(preset.rawValue)", size: NSSize(width: 108, height: 52))
+        }
+        var line = FlowLineColor(preset: .ocean)
+        let row = FlowSettingsRow(title: "Dictation line", symbol: "mic") {
+            HStack(spacing: 14) {
+                FlowLineColorPicker(line: Binding(get: { line }, set: { line = $0 }))
+                FlowLinePreview(line: line)
+            }
+        }.padding(12).background(FlowTheme.surface)
+        try write(row, "settings", size: NSSize(width: 620, height: 70))
     }
 }

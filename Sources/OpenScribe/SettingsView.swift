@@ -148,6 +148,11 @@ struct SettingsView: View {
                             }.labelsHidden().fixedSize()
                         }
                     }
+                    FlowSettingsGroup(footer: "The line follows your voice. Hands-free dictation stays green so you can tell it’s locked on.") {
+                        lineColorRow("Dictation line", symbol: "mic", key: \.dictationLine)
+                        FlowRowDivider()
+                        lineColorRow("Meeting line", symbol: "person.2.wave.2", key: \.meetingLine)
+                    }
                 }
                 SettingsDetails(topic: .appearance, symbol: "circle.lefthalf.filled", summary: controller.settings.theme.title) {
                     FlowSettingsGroup {
@@ -477,6 +482,15 @@ struct SettingsView: View {
     }
 
     // MARK: - Helpers
+
+    private func lineColorRow(_ title: String, symbol: String, key: WritableKeyPath<AppSettings, FlowLineColor>) -> some View {
+        FlowSettingsRow(title: title, symbol: symbol) {
+            HStack(spacing: 14) {
+                FlowLineColorPicker(line: settingBinding(key))
+                FlowLinePreview(line: controller.settings[keyPath: key])
+            }
+        }
+    }
 
     private func settingBinding<T>(_ keyPath: WritableKeyPath<AppSettings, T>) -> Binding<T> {
         Binding(

@@ -7,7 +7,7 @@ struct AudioChunkDescriptor: Codable, Equatable {
     var duration: TimeInterval
 }
 
-enum MeetingStatus: String, Codable {
+enum MeetingStatus: String, Codable, CaseIterable {
     case recording, paused, saved, transcribing, summarizing, ready, interrupted, failed
     var title: String { rawValue.capitalized }
 }
@@ -281,6 +281,19 @@ extension MeetingRecord {
         guard let suggestion = MeetingTitleSuggestion.clean(raw) else { return false }
         titleSuggestion = suggestion
         guard acceptsAutomaticTitle, suggestion != title else { return false }
+        title = suggestion
+        autoTitle = suggestion
+        titleSource = .suggested
+        return true
+    }
+
+    /// The user asked for a new title. It replaces whatever is there and stays replaceable by later
+    /// summaries until the user edits it.
+    @discardableResult
+    mutating func useGeneratedTitle(_ raw: String?) -> Bool {
+        guard let suggestion = MeetingTitleSuggestion.clean(raw) else { return false }
+        titleSuggestion = suggestion
+        guard suggestion != title || titleSource != .suggested else { return false }
         title = suggestion
         autoTitle = suggestion
         titleSource = .suggested

@@ -100,4 +100,56 @@ final class MeetingTitlePolicyTests: XCTestCase {
         let future = try JSONDecoder().decode(MeetingRecord.self, from: JSONSerialization.data(withJSONObject: object))
         XCTAssertEqual(future.titleSource, .manual)
     }
+
+    func testRegeneratingATitleReplacesEvenAManualOneAndIgnoresJunk() {
+        var meeting = record("Atlas launch review")
+        meeting.titleSource = .manual
+        XCTAssertFalse(meeting.useGeneratedTitle("   "))
+        XCTAssertEqual(meeting.title, "Atlas launch review")
+        XCTAssertTrue(meeting.useGeneratedTitle("\"Interview with Lakshay.\""))
+        XCTAssertEqual(meeting.title, "Interview with Lakshay")
+        XCTAssertEqual(meeting.effectiveTitleSource, .suggested)
+        XCTAssertFalse(meeting.useGeneratedTitle("Interview with Lakshay"), "The same title again changes nothing")
+    }
+
+    func testTitleIsWrittenFromTheBestTextAvailable() {
+        var meeting = record("Meeting")
+        XCTAssertNil(MeetingIntelligence.titleSourceText(meeting))
+        meeting.segments = [MeetingSegment(id: "a", track: "system", start: 0, duration: 1, text: "We talked budgets.")]
+        XCTAssertEqual(MeetingIntelligence.titleSourceText(meeting)?.contains("budgets"), true)
+        meeting.editedSummary = "Hiring plan for Q1."
+        XCTAssertEqual(MeetingIntelligence.titleSourceText(meeting), "Hiring plan for Q1.")
+        meeting.editedSummary = String(repeating: "x", count: 20_000)
+        XCTAssertLessThanOrEqual(MeetingIntelligence.titleSourceText(meeting)?.count ?? 0, 12_000)
+    }
+
+    func testOnlyStoppedMeetingsWithASourceCanContinue() {
+        var meeting = record("Standup")
+        meeting.includesMicrophone = true
+        for status in MeetingStatus.allCases {
+            meeting.status = status
+            XCTAssertEqual(MeetingController.canContinue(meeting), [.saved, .ready, .interrupted, .failed].contains(status), status.rawValue)
+        }
+        meeting.status = .ready
+        meeting.includesMicrophone = false
+        meeting.includesSystemAudio = false
+        XCTAssertFalse(MeetingController.canContinue(meeting))
+    }
+
+    func testOnlyEmptyFailedStartsAreCleanedUp() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data("{}".utf8).write(to: folder.appendingPathComponent("meeting.json"))
+        var meeting = record("Meeting")
+        meeting.status = .failed
+        XCTAssertTrue(MeetingStore.isEmptyFailedStart(meeting, directory: folder))
+        meeting.userNotes = "Agenda"
+        XCTAssertFalse(MeetingStore.isEmptyFailedStart(meeting, directory: folder), "Notes are worth keeping")
+        meeting.userNotes = nil
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("part"), withIntermediateDirectories: true)
+        XCTAssertFalse(MeetingStore.isEmptyFailedStart(meeting, directory: folder), "Audio folders are never deleted")
+        meeting.status = .ready
+        XCTAssertFalse(MeetingStore.isEmptyFailedStart(meeting, directory: folder))
+    }
 }

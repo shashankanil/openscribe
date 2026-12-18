@@ -230,7 +230,6 @@ final class AppController: ObservableObject {
         startHotkeyIfAllowed()
         captureHint = idleHint
         refreshOverlay()
-        if settings.showOverlayWhenIdle { overlayPanel?.model.reveal() }
         // After setup, something missing is a notice and a workspace banner, never the full flow again.
         if hasCompletedSetup && !forced, let missing = setupReadiness.missingRequirement {
             notify(Self.setupNotice(for: missing))
@@ -1391,6 +1390,23 @@ final class AppController: ObservableObject {
                        systemAudio: settings.meetingSystemAudio, settings: settings,
                        summarizeOnStop: settings.meetingSummarize, liveTranscription: settings.meetingLiveTranscription)
         if meetings.activeID != nil, settings.interactionSounds, capturePhase != .recording { sounds.play(.start) }
+    }
+
+    /// Records more into a stopped meeting, e.g. when a call picks up again after you pressed stop.
+    func continueMeeting(_ id: UUID) {
+        guard meetings.activeID == nil, !meetings.isBusy, let record = meetings.store.record(id),
+              MeetingController.canContinue(record) else { return }
+        permissions.refresh()
+        if playback.meetingID == id { playback.stop() }
+        meetings.continueRecording(id, settings: settings)
+        if meetings.activeID != nil, settings.interactionSounds, capturePhase != .recording { sounds.play(.start) }
+    }
+
+    /// The most recent meeting from today that can still be continued, for the Flowbar and menu bar.
+    var continuableMeeting: MeetingRecord? {
+        guard meetings.activeID == nil, !meetings.isBusy else { return nil }
+        return meetings.meetings.filter { Calendar.current.isDateInToday($0.createdAt) && MeetingController.canContinue($0) }
+            .max { $0.createdAt < $1.createdAt }
     }
 
     // MARK: - Meeting notes window

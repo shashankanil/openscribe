@@ -5,6 +5,10 @@ import { REVIEW_LOGIN, REVIEW_KEY } from "../src/review";
 import { pkceChallenge, randomToken, sha256Hex } from "../src/crypto";
 import { GOOGLE_TOKEN_URL } from "../src/google";
 import { BASE, makeDoc, resetDb, seedUserWithToken } from "./helpers";
+import { createScheduledController } from "cloudflare:test";
+import handler from "../src/index";
+import { viewer } from "../src/share-viewer";
+import { maxShareAudioBytes, readChunksLimited, shareAudioKey } from "../src/shares";
 
 const worker = exports.default;
 const call = (path: string, init?: RequestInit) => worker.fetch(new Request(`${BASE}${path}`, { redirect: "manual", ...init }));
@@ -459,5 +463,170 @@ describe("encrypted meeting links", () => {
     expect((await call(next)).status).toBe(200);
     await env.DB.prepare("UPDATE meeting_shares SET expires_at=0").run();
     expect((await call(next)).status).toBe(404);
+  });
+
+  it("serves a viewer whose CSP allows only same-origin audio fetches and blob playback", async () => {
+    const a = await seedUserWithToken(env.DB, "a");
+    const { slug } = await (await call(path, bearer(a, put))).json<{ slug: string }>();
+    const csp = (await call("/share/" + slug)).headers.get("Content-Security-Policy") ?? "";
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("connect-src 'self'");
+    expect(csp).toContain("media-src blob:");
+    expect(csp).not.toMatch(/unsafe-inline|unsafe-eval|https?:|\*/);
+  });
+});
+
+describe("share viewer page", () => {
+  it("embeds only the ciphertext and builds the meeting with DOM APIs", () => {
+    const one = viewer("AAAAbbbb+/==", 1_800_000_000_000, "n0nce");
+    const two = viewer("ZZZZyyyy", 1_800_000_000_000, "n0nce");
+    expect(one).toContain('BOX="AAAAbbbb+/=="');
+    // Apart from the box the page is identical for every snapshot: no payload-derived HTML.
+    expect(one.replace("AAAAbbbb+/==", "")).toBe(two.replace("ZZZZyyyy", ""));
+    const hostile = viewer('"</script><img src=x onerror=alert(1)>', 0, "n");
+    expect(hostile).toContain('BOX="/scriptimgsrc=xonerror=alert1"');
+    expect(hostile).not.toContain("<img");
+    const script = one.slice(one.indexOf('<script nonce="n0nce">'));
+    expect(script).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function|srcdoc/);
+    expect(script).toContain("location.hash");
+    expect(script).toContain('"/audio"');
+    // Audio is fetched only by the on-demand loader, after a press of play, a timestamp or a topic.
+    expect(script.match(/fetch\(/g)).toHaveLength(1);
+    expect(script).toContain('"Play recording"');
+    expect(one).not.toMatch(/<link|@import|url\(|https?:\/\/(?!www\.w3\.org\/2000\/svg)/);
+  });
+});
+
+describe("encrypted meeting audio", () => {
+  const audioFor = (meeting: string) => `/api/v1/shares/${meeting}/audio`;
+  const sealed = (n: number) => crypto.getRandomValues(new Uint8Array(n));
+  const upload = (token: string | null, meeting: string, body: BodyInit, headers: Record<string, string> = {}) =>
+    call(audioFor(meeting), {
+      method: "PUT",
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        "Content-Type": "application/octet-stream",
+        ...(body instanceof Uint8Array ? { "Content-Length": String(body.byteLength) } : {}),
+        ...headers,
+      },
+      body,
+    });
+  const share = async (token: string, meeting: string) => {
+    const res = await call(`/api/v1/shares/${meeting}`, bearer(token, { method: "PUT", body: btoa("stand-in for a sealed meeting snapshot") }));
+    expect(res.status).toBe(200);
+    return (await res.json<{ slug: string }>()).slug;
+  };
+  const stream = (...chunks: Uint8Array[]) =>
+    new ReadableStream<Uint8Array>({ start(c) { for (const chunk of chunks) c.enqueue(chunk); c.close(); } });
+
+  it("requires a token and an active link, checks size, and serves the exact bytes privately", async () => {
+    const a = await seedUserWithToken(env.DB, "a");
+    const b = await seedUserWithToken(env.DB, "b");
+    const meeting = crypto.randomUUID();
+    const bytes = sealed(4096);
+    expect((await upload(null, meeting, bytes)).status).toBe(401);
+    expect((await upload(a, "not-a-meeting", bytes)).status).toBe(400);
+    const none = await upload(a, meeting, bytes);
+    expect(none.status).toBe(404);
+    expect(await none.json()).toMatchObject({ error: "no_active_share" });
+
+    const slug = await share(a, meeting);
+    const tooLarge = await upload(a, meeting, sealed(16), { "Content-Length": String(maxShareAudioBytes + 1) });
+    expect(tooLarge.status).toBe(413);
+    expect(await tooLarge.json()).toMatchObject({ error: "audio_too_large" });
+    expect((await upload(a, meeting, sealed(28))).status).toBe(400);
+    expect((await upload(a, meeting, stream(sealed(10), sealed(18)))).status).toBe(400);
+    expect((await upload(a, meeting, bytes, { "Content-Type": "audio/mp4" })).status).toBe(415);
+    expect((await call(`/share/${slug}/audio`)).status).toBe(404);
+
+    const ok = await upload(a, meeting, bytes);
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ bytes: 4096 });
+    expect((await env.MEDIA.head(shareAudioKey(slug)))?.httpMetadata?.contentType).toBe("application/octet-stream");
+    const res = await call(`/share/${slug}/audio`);
+    expect(res.status).toBe(200);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
+    expect(Object.fromEntries(res.headers)).toMatchObject({
+      "content-type": "application/octet-stream",
+      "content-length": "4096",
+      "cache-control": "private, no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "cross-origin-resource-policy": "same-origin",
+    });
+    expect(res.headers.get("X-Robots-Tag")).toContain("noindex");
+    expect((await call("/share/not-a-slug/audio")).status).toBe(404);
+
+    // A body without Content-Length is read up to the limit and stored the same way.
+    const streamed = await upload(a, meeting, stream(bytes.slice(0, 1000), bytes.slice(1000)));
+    expect(streamed.status).toBe(200);
+    expect(await streamed.json()).toEqual({ bytes: 4096 });
+    expect(new Uint8Array(await (await call(`/share/${slug}/audio`)).arrayBuffer())).toEqual(bytes);
+
+    // Another account can't reach this link: its upload needs its own link, which has its own slug.
+    expect((await upload(b, meeting, sealed(64))).status).toBe(404);
+    const theirs = await share(b, meeting);
+    expect((await upload(b, meeting, sealed(64))).status).toBe(200);
+    expect(new Uint8Array(await (await call(`/share/${slug}/audio`)).arrayBuffer())).toEqual(bytes);
+    expect((await (await call(`/share/${theirs}/audio`)).arrayBuffer()).byteLength).toBe(64);
+    expect((await call(`/api/v1/shares/${meeting}`, bearer(b, { method: "DELETE" }))).status).toBe(200);
+    expect((await call(`/share/${theirs}/audio`)).status).toBe(404);
+    expect((await call(`/share/${slug}/audio`)).status).toBe(200);
+  });
+
+  it("deletes the audio when the link is replaced or revoked", async () => {
+    const a = await seedUserWithToken(env.DB, "a");
+    const meeting = crypto.randomUUID();
+    const first = await share(a, meeting);
+    expect((await upload(a, meeting, sealed(256))).status).toBe(200);
+    const second = await share(a, meeting);
+    expect((await call(`/share/${first}/audio`)).status).toBe(404);
+    expect(await env.MEDIA.head(shareAudioKey(first))).toBeNull();
+    expect((await call(`/share/${second}/audio`)).status).toBe(404);
+    expect((await upload(a, meeting, sealed(256))).status).toBe(200);
+    expect((await call(`/share/${second}/audio`)).status).toBe(200);
+    expect((await call(`/api/v1/shares/${meeting}`, bearer(a, { method: "DELETE" }))).status).toBe(200);
+    expect((await call(`/share/${second}/audio`)).status).toBe(404);
+    expect(await env.MEDIA.head(shareAudioKey(second))).toBeNull();
+    expect((await upload(a, meeting, sealed(256))).status).toBe(404);
+  });
+
+  it("hides expired audio and the hourly cleanup removes it and orphans", async () => {
+    const a = await seedUserWithToken(env.DB, "a");
+    const b = await seedUserWithToken(env.DB, "b");
+    const meeting = crypto.randomUUID();
+    const expired = await share(a, meeting);
+    expect((await upload(a, meeting, sealed(128))).status).toBe(200);
+    const kept = await share(b, meeting);
+    expect((await upload(b, meeting, sealed(128))).status).toBe(200);
+    const orphan = shareAudioKey("o".repeat(43));
+    await env.MEDIA.put(orphan, sealed(64));
+
+    await env.DB.prepare("UPDATE meeting_shares SET expires_at=1 WHERE slug=?1").bind(expired).run();
+    expect((await call(`/share/${expired}/audio`)).status).toBe(404);
+    expect((await upload(a, meeting, sealed(128))).status).toBe(404);
+    expect(await env.MEDIA.head(shareAudioKey(expired))).not.toBeNull();
+
+    await handler.scheduled(createScheduledController(), env);
+    expect(await env.MEDIA.head(shareAudioKey(expired))).toBeNull();
+    expect(await env.MEDIA.head(orphan)).toBeNull();
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM meeting_shares WHERE slug=?1").bind(expired).first()).toEqual({ n: 0 });
+    expect((await call(`/share/${kept}/audio`)).status).toBe(200);
+  });
+
+  it("is removed with the account", async () => {
+    const a = await seedUserWithToken(env.DB, "a");
+    const meeting = crypto.randomUUID();
+    const slug = await share(a, meeting);
+    expect((await upload(a, meeting, sealed(128))).status).toBe(200);
+    expect((await call("/api/v1/account", bearer(a, { method: "DELETE" }))).status).toBe(200);
+    expect(await env.MEDIA.head(shareAudioKey(slug))).toBeNull();
+    expect((await call(`/share/${slug}/audio`)).status).toBe(404);
+  });
+
+  it("stops reading a body without a length once it passes the limit", async () => {
+    const chunk = new Uint8Array(10);
+    expect(await readChunksLimited(stream(chunk, chunk, chunk), 25)).toBeNull();
+    expect((await readChunksLimited(stream(chunk, chunk, chunk), 30))?.length).toBe(3);
   });
 });
