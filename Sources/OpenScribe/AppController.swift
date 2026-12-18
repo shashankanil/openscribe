@@ -216,6 +216,7 @@ final class AppController: ObservableObject {
         calendar.boot(app: self)
         cloud.boot(app: self)
         intelligence.boot()
+        meetings.refreshEchoCleanup()
         phoneLink.talkHandler = self
         phoneLink.speechConfig = { [weak self] in self?.phoneSpeechMessage() ?? PhoneLinkMessage(t: "speech") }
         phoneLink.attachCloud(cloud)

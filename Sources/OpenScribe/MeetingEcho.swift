@@ -9,13 +9,17 @@ import Foundation
 /// microphone section. A section that was nothing but echo ends up empty and drops out of the transcript.
 ///
 /// Matching words alone aren't proof: people repeat each other ("by the end of next week?" "Sure, by the
-/// end of next week"), and with headphones there is no echo at all. So a section is only cleaned when the
-/// conversation around it shows real echo: a good share of what the other side said nearby reappears on
-/// the microphone. Short remarks ("Thank you", "Bye bye") are never touched.
+/// end of next week"), and with headphones there is no echo at all. When the recorded audio shows the
+/// microphone hearing the speakers (`SpeakerBleed`), everything the other side said nearby that reappears
+/// is echo, even a short question. Without that, a section is only cleaned when the conversation around it
+/// shows real echo: a good share of what the other side said nearby reappears on the microphone. Short
+/// remarks ("Thank you", "Bye bye") are never touched.
 ///
 /// The microphone's original text is kept in `rawText`, so cleaning is repeatable as more sections
 /// arrive and nothing the recognizer heard is lost.
 enum MeetingEcho {
+    /// Raised when cleaning improves, so meetings cleaned by an earlier version are cleaned once more.
+    static let revision = 1
     /// System audio within this many seconds of a microphone section can be its echo. Sections are cut
     /// independently per track, so their boundaries don't line up.
     static let slack: TimeInterval = 2
@@ -29,26 +33,33 @@ enum MeetingEcho {
     /// five and keeps only about (4/5)^4 ≈ 40% of its 4-word runs; a repeat-back amid a conversation
     /// keeps a few percent.
     static let evidenceThreshold = 0.2
-    /// Below this many word runs from the other side (about 20 seconds of them talking) there isn't
-    /// enough to judge, so nothing is removed: one repeated question must not look like echo.
-    static let evidenceMinimum = 60
+    /// Runs of the other side's speech that must reappear on the microphone nearby before the threshold
+    /// applies: one repeated question (a few runs) must not look like echo, while a short meeting on
+    /// speakers reproduces dozens.
+    static let evidenceMinimum = 12
     /// Runs of the other side's speech from a section's own time that the section must reproduce (about
-    /// eleven words): echo of fifteen seconds of talk reproduces many, repeating a phrase back only a few.
+    /// nine words): echo of fifteen seconds of talk reproduces many, repeating a phrase back only a few.
     /// The window can show echo while this section has none, e.g. after switching to headphones.
-    static let localMinimum = 8
+    static let localMinimum = 6
     /// And at least this share of what the other side said during the section's own time (each system
     /// section weighted by how much of it overlaps). Real echo reproduces ~40% even with one word in five
     /// heard differently; repeating a sentence back reproduces a fraction of a fifteen-second turn.
     static let localShare = 0.3
-    /// Runs the other side must have spoken during a section (about nine seconds of talk) before it is
-    /// cleaned: repeating back a short remark reproduces nearly all of it, so a short turn proves nothing.
-    static let localSpeechMinimum = 24.0
+    /// Runs the other side must have spoken during a section (about five seconds of talk) before it is
+    /// cleaned on text alone: repeating back a short remark reproduces nearly all of it, so a short turn
+    /// proves nothing unless the audio shows the microphone hearing the speakers.
+    static let localSpeechMinimum = 12.0
+    /// Runs a section must share with the other side's nearby speech when the microphone audibly hears the
+    /// speakers (five words in a row): below that, a common phrase said by both is as likely as echo.
+    static let audibleMinimum = 2
     /// Unmatched words between two echoed runs that are still echo, heard differently by the two tracks.
     static let bridgedGap = 3
 
     /// Cleans the microphone sections. With `around`, only sections whose result that newly transcribed
-    /// section can change are recomputed; the rest are returned as they are.
-    static func clean(_ segments: [MeetingSegment], around changed: MeetingSegment? = nil) -> [MeetingSegment] {
+    /// section can change are recomputed; the rest are returned as they are. `bleed` gives a microphone
+    /// section's `SpeakerBleed` score when its audio could be measured.
+    static func clean(_ segments: [MeetingSegment], around changed: MeetingSegment? = nil,
+                      bleed: (MeetingSegment) -> Double? = { _ in nil }) -> [MeetingSegment] {
         let runs = Dictionary(segments.map { ($0.id, wordRuns(keys(for: $0.rawText ?? $0.text))) }, uniquingKeysWith: { first, _ in first })
         let system = segments.filter { $0.track == "system" && !$0.text.isEmpty }
         let microphone = segments.filter { $0.track == "microphone" }
@@ -90,8 +101,11 @@ enum MeetingEcho {
             if covered > 0, covered < segment.duration {
                 expected = min(Double(local.count), expected * segment.duration / covered)
             }
-            guard echoes(reference: reference, heard: heard), matched >= localMinimum,
-                  expected >= localSpeechMinimum, Double(matched) / expected >= localShare else {
+            let echoed = (bleed(segment) ?? 0) >= SpeakerBleed.audible
+                ? matched >= audibleMinimum
+                : echoes(reference: reference, heard: heard) && matched >= localMinimum
+                    && expected >= localSpeechMinimum && Double(matched) / expected >= localShare
+            guard echoed else {
                 cleaned.text = original
                 cleaned.rawText = nil
                 return cleaned
@@ -105,8 +119,8 @@ enum MeetingEcho {
 
     /// Whether the microphone reproduces enough of what the other side said: the mark of speaker echo.
     static func echoes(reference: Set<[String]>, heard: Set<[String]>) -> Bool {
-        guard reference.count >= evidenceMinimum else { return false }
-        return Double(reference.intersection(heard).count) / Double(reference.count) >= evidenceThreshold
+        let shared = reference.intersection(heard).count
+        return shared >= evidenceMinimum && Double(shared) / Double(reference.count) >= evidenceThreshold
     }
 
     /// `text` without the word runs it shares with `reference`.
