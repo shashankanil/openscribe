@@ -29,7 +29,8 @@ public enum ContextTools {
     /// Bodies longer than this are cut in `list_recent` (use `fetch` for the full text).
     public static let listBodyLimit = 2_000
 
-    public static let names = ["search", "fetch", "list_recent", "get_meeting", "list_action_items", "get_attachment"]
+    public static let names = ["search", "fetch", "list_recent", "get_meeting", "list_action_items", "get_attachment",
+                               "list_meetings", "list_decisions", "get_transcript"]
 
     /// Screenshots up to this size are returned inline as images.
     public static let inlineImageLimit = 5_000_000
@@ -94,7 +95,7 @@ public enum ContextTools {
             [
                 "name": "get_meeting",
                 "title": "Get a meeting",
-                "description": "Get a meeting's title, date, duration, summary, action items and the user's notes; set `includeTranscript` for the transcript (truncated at 60,000 characters).",
+                "description": "Get a meeting's title, date, duration, the user's notes, its summary, and the summary's structure: overview, topics, decisions, action items (owner, due date, open/done, ticket) and open questions. Set `includeTranscript` for the transcript (truncated at 60,000 characters), or use `get_transcript` to search or page through it.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -109,29 +110,22 @@ public enum ContextTools {
             [
                 "name": "list_action_items",
                 "title": "List action items",
-                "description": "List action items from meeting summaries in the last `days` days, newest meeting first, with the meeting id, title and date.",
+                "description": "List action items from meeting summaries in the last `days` days, newest meeting first, with the meeting id, title and date, and where the summary has them the owner, due date, status (open, resolved, dropped) and ticket. Filter by `status`, `owner`, `meetingId` or words in `query`.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
-                        "days": ["type": "integer", "minimum": 1, "default": 14, "description": "Look-back window in days."],
+                        "days": ["type": "integer", "minimum": 1, "default": 14, "description": "Look-back window in days (ignored with `meetingId`)."],
+                        "status": ["type": "string", "enum": ["open", "resolved", "dropped", "all"], "default": "all", "description": "Only items with this status."],
+                        "owner": ["type": "string", "description": "Only items whose owner contains this name."],
+                        "meetingId": ["type": "string", "description": "Only this meeting."],
+                        "query": ["type": "string", "description": "Only items matching all these words."],
+                        "limit": ["type": "integer", "minimum": 1, "maximum": 500, "default": 200, "description": "Maximum items."],
                     ],
                 ],
                 "outputSchema": [
                     "type": "object",
                     "properties": [
-                        "actionItems": [
-                            "type": "array",
-                            "items": [
-                                "type": "object",
-                                "properties": [
-                                    "text": ["type": "string"],
-                                    "meetingId": ["type": "string"],
-                                    "meetingTitle": ["type": "string"],
-                                    "meetingDate": ["type": "string", "format": "date-time"],
-                                ],
-                                "required": ["text", "meetingId", "meetingTitle", "meetingDate"],
-                            ],
-                        ],
+                        "actionItems": ["type": "array", "items": actionItemSchema],
                     ],
                     "required": ["actionItems"],
                 ],
@@ -166,7 +160,7 @@ public enum ContextTools {
                 ],
                 "annotations": readOnly,
             ],
-        ]
+        ] + meetingToolDefinitions
     }
 
     static let nullableString: JSONValue = ["type": ["string", "null"]]
@@ -208,6 +202,10 @@ public enum ContextTools {
         ]
     }
 
+    static var openItemSchema: JSONValue {
+        ["type": "object", "properties": ["text": ["type": "string"], "raisedBy": nullableString, "timestamp": nullableString], "required": ["text"]]
+    }
+
     static var meetingSchema: JSONValue {
         [
             "type": "object",
@@ -223,6 +221,18 @@ public enum ContextTools {
                 "notes": ["type": "string"],
                 "transcript": nullableString,
                 "transcriptTruncated": ["type": "boolean"],
+                "hasTranscript": ["type": "boolean"],
+                "summarySource": ["type": "string", "enum": ["agent", "summary", "edited", "none"]],
+                "overview": nullableString,
+                "topics": ["type": "array", "items": [
+                    "type": "object",
+                    "properties": ["title": ["type": "string"], "summary": ["type": "string"], "start": nullableString, "end": nullableString],
+                    "required": ["title", "summary"],
+                ]],
+                "decisions": ["type": "array", "items": decisionItemSchema],
+                "actionItemDetails": ["type": "array", "items": actionItemSchema],
+                "openQuestions": ["type": "array", "items": openItemSchema],
+                "deferred": ["type": "array", "items": openItemSchema],
             ],
             "required": ["id", "title", "createdAt", "updatedAt", "durationSeconds", "status", "summary", "actionItems", "notes", "transcript", "transcriptTruncated"],
         ]
@@ -241,11 +251,14 @@ public enum ContextTools {
         case "get_meeting": return getMeeting(arguments, library: library)
         case "list_action_items": return listActionItems(arguments, library: library, now: now)
         case "get_attachment": return getAttachment(arguments, library: library)
+        case "list_meetings": return listMeetings(arguments, library: library, now: now)
+        case "list_decisions": return listDecisions(arguments, library: library, now: now)
+        case "get_transcript": return getTranscript(arguments, library: library)
         default: throw CallError.unknownTool(name)
         }
     }
 
-    private enum ArgumentError: Error { case message(String) }
+    enum ArgumentError: Error { case message(String) }
 
     private static func kind(_ arguments: [String: JSONValue]) throws -> ContextDocument.Kind? {
         guard let value = arguments["kind"], !value.isNull else { return nil }
@@ -257,20 +270,20 @@ public enum ContextTools {
         return kind
     }
 
-    private static func integer(_ arguments: [String: JSONValue], _ key: String, default value: Int, range: ClosedRange<Int>) throws -> Int {
+    static func integer(_ arguments: [String: JSONValue], _ key: String, default value: Int, range: ClosedRange<Int>) throws -> Int {
         guard let raw = arguments[key], !raw.isNull else { return value }
         guard let number = raw.intValue else { throw ArgumentError.message("`\(key)` must be an integer.") }
         return min(max(number, range.lowerBound), range.upperBound)
     }
 
-    private static func requiredString(_ arguments: [String: JSONValue], _ key: String) throws -> String {
+    static func requiredString(_ arguments: [String: JSONValue], _ key: String) throws -> String {
         guard let value = arguments[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
             throw ArgumentError.message("`\(key)` is required and must be a non-empty string.")
         }
         return value
     }
 
-    private static func guarded(_ body: () throws -> Result) -> Result {
+    static func guarded(_ body: () throws -> Result) -> Result {
         do { return try body() }
         catch ArgumentError.message(let message) { return .error(message) }
         catch { return .error(error.localizedDescription) }
@@ -346,13 +359,10 @@ public enum ContextTools {
 
     static func getMeeting(_ arguments: [String: JSONValue], library: ContextLibrary) -> Result {
         guarded {
-            let id = try requiredString(arguments, "id")
+            let document = try meeting(arguments, library: library)
             let includeTranscript = arguments["includeTranscript"]?.boolValue ?? false
-            guard let document = library.document(id: id), document.kind == .meeting else {
-                if library.document(id: id) != nil { throw ArgumentError.message("\(id) is a note, not a meeting. Use `fetch` instead.") }
-                throw ArgumentError.message("No meeting with id \(id). Use `search` with kind \"meeting\" or `list_recent` to find ids.")
-            }
-            let status = library.meetingInfo[document.id]?.status ?? "saved"
+            let info = library.meetingInfo[document.id]
+            let status = info?.status ?? "saved"
             var transcript: String?
             var truncated = false
             if includeTranscript, let full = document.transcript {
@@ -360,7 +370,7 @@ public enum ContextTools {
                 transcript = cut.text
                 truncated = cut.truncated
             }
-            let structured: JSONValue = [
+            var object: [String: JSONValue] = [
                 "id": .string(document.id),
                 "title": .string(document.title),
                 "createdAt": .string(ContextDate.string(document.createdAt)),
@@ -372,36 +382,78 @@ public enum ContextTools {
                 "notes": .string(document.body),
                 "transcript": transcript.map(JSONValue.string) ?? .null,
                 "transcriptTruncated": .bool(truncated),
+                "hasTranscript": .bool(document.transcript != nil),
                 "attachments": .array((library.attachments[document.id] ?? []).map(attachmentJSON)),
             ]
+            for (key, value) in highlightsJSON(info?.highlights, meeting: document, library: library) { object[key] = value }
             var shown = document
             shown.transcript = transcript
-            var text = markdown(shown, status: status) + attachmentsMarkdown(library.attachments[document.id] ?? [])
-            if !includeTranscript && document.transcript != nil {
-                text += "\n\n(Transcript available: call `get_meeting` with includeTranscript: true.)"
+            var text = markdown(shown, status: status)
+            // The summary text of a Claude Code summary already lists action items, but without status; add a checklist
+            // when there is something the text doesn't say.
+            let items = actionItems(for: document, library: library)
+            if items.contains(where: { $0.status != "open" || $0.ticket != nil }) || (document.summary == nil && !items.isEmpty) {
+                text += "\n\n## Action item status\n\n" + items.map(actionItemLine).joined(separator: "\n")
             }
-            return Result(text: text, structured: structured, isError: false)
+            if info?.summaryEdited == true, info?.highlights?.source == .agent {
+                text += "\n\n(The user edited this summary by hand; structured fields come from the original AI summary.)"
+            }
+            text += attachmentsMarkdown(library.attachments[document.id] ?? [])
+            if !includeTranscript && document.transcript != nil {
+                text += "\n\n(Transcript available: call `get_transcript` to search or page through it, or `get_meeting` with includeTranscript: true.)"
+            }
+            return Result(text: text, structured: .object(object), isError: false)
         }
     }
 
     static func listActionItems(_ arguments: [String: JSONValue], library: ContextLibrary, now: Date) -> Result {
         guarded {
-            let days = try integer(arguments, "days", default: 14, range: 1...36_500)
-            let cutoff = now.addingTimeInterval(-Double(days) * 86_400)
-            let meetings = library.documents
-                .filter { !$0.deleted && $0.kind == .meeting && $0.createdAt >= cutoff && !$0.actionItems.isEmpty }
-                .sorted { $0.createdAt > $1.createdAt }
+            let query = try optionalQuery(arguments)
+            let limit = try integer(arguments, "limit", default: 200, range: 1...500)
+            let status: String?
+            switch arguments["status"] {
+            case nil, .some(.null): status = nil
+            case .some(let value):
+                guard let raw = value.stringValue?.trimmingCharacters(in: .whitespaces).lowercased(),
+                      ["open", "resolved", "dropped", "all", "done", ""].contains(raw) else {
+                    throw ArgumentError.message("`status` must be \"open\", \"resolved\", \"dropped\" or \"all\".")
+                }
+                status = raw == "all" || raw.isEmpty ? nil : (raw == "done" ? "resolved" : raw)
+            }
+            let owner = arguments["owner"]?.stringValue.map(words) ?? []
+            let meetings: [ContextDocument]
+            var scope: String
+            if let raw = arguments["meetingId"], !raw.isNull {
+                let meeting = try meeting(arguments, library: library, key: "meetingId")
+                meetings = [meeting]
+                scope = "in \(meeting.title)"
+            } else {
+                let days = try integer(arguments, "days", default: 14, range: 1...36_500)
+                let cutoff = now.addingTimeInterval(-Double(days) * 86_400)
+                meetings = library.documents
+                    .filter { !$0.deleted && $0.kind == .meeting && $0.createdAt >= cutoff }
+                    .sorted { $0.createdAt > $1.createdAt }
+                scope = "in the last \(days) day\(days == 1 ? "" : "s")"
+            }
             var items: [JSONValue] = []
             var lines: [String] = []
-            for meeting in meetings {
+            var meetingCount = 0
+            for meeting in meetings where items.count < limit {
+                let matching = actionItems(for: meeting, library: library).filter { item in
+                    (status == nil || item.status == status)
+                        && (owner.isEmpty || matchesAll(owner, in: item.owner ?? ""))
+                        && matchesAll(query, in: [item.text, item.owner ?? "", item.topic ?? "", meeting.title].joined(separator: "\n"))
+                }
+                guard !matching.isEmpty else { continue }
+                meetingCount += 1
                 lines.append("\n## \(meeting.title) (\(readable(meeting.createdAt)), id: \(meeting.id))\n")
-                for item in meeting.actionItems {
-                    items.append(["text": .string(item), "meetingId": .string(meeting.id), "meetingTitle": .string(meeting.title),
-                                  "meetingDate": .string(ContextDate.string(meeting.createdAt))])
-                    lines.append("- \(item)")
+                for item in matching.prefix(limit - items.count) {
+                    items.append(actionItemJSON(item, meeting: meeting))
+                    lines.append(actionItemLine(item))
                 }
             }
-            let header = "\(items.count) action item\(items.count == 1 ? "" : "s") from \(meetings.count) meeting\(meetings.count == 1 ? "" : "s") in the last \(days) day\(days == 1 ? "" : "s")."
+            let kind = status.map { "\($0) " } ?? ""
+            let header = "\(items.count) \(kind)action item\(items.count == 1 ? "" : "s") from \(meetingCount) meeting\(meetingCount == 1 ? "" : "s") \(scope)."
             return Result(text: ([header] + lines).joined(separator: "\n"), structured: ["actionItems": .array(items)], isError: false)
         }
     }

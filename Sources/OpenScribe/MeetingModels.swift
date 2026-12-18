@@ -154,6 +154,14 @@ struct MeetingRecord: Codable, Identifiable {
     /// The calendar event this recording belongs to, and who was invited (for attendance and briefs).
     var calendarEventID: String?
     var invitees: [Invitee]?
+    /// Where the title came from, when its creator said so. A manual, calendar or imported title is never
+    /// replaced by a suggestion. Nil on meetings started before this existed; see `effectiveTitleSource`.
+    var titleSource: MeetingTitleSource?
+    /// The latest title Claude Code suggested with its summary, kept even when it wasn't applied so it can be offered.
+    var titleSuggestion: String?
+    /// The suggestion OpenScribe put in place of a default title. While `title` still equals it, a later
+    /// summary may refresh it; once the user renames the meeting, their title stays.
+    var autoTitle: String?
 
     var wordCount: Int { segments.reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count } }
 
@@ -189,6 +197,7 @@ extension MeetingRecord {
         case includesMicrophone, includesSystemAudio, settings, segments, summary
         case recoveryNotice, lastError, microphoneLabel, systemLabel, userNotes, summaryNeedsConfirmation
         case calendarEventID, invitees, editedSummary, agentSummary
+        case titleSource, titleSuggestion, autoTitle
     }
 
     init(from decoder: Decoder) throws {
@@ -215,6 +224,83 @@ extension MeetingRecord {
         summaryNeedsConfirmation = try values.decodeIfPresent(Bool.self, forKey: .summaryNeedsConfirmation)
         calendarEventID = try values.decodeIfPresent(String.self, forKey: .calendarEventID)
         invitees = try? values.decodeIfPresent([Invitee].self, forKey: .invitees)
+        // An unknown source written by a newer version is treated as manual: never overwrite what we can't read.
+        if values.contains(.titleSource) {
+            titleSource = (try? values.decodeIfPresent(MeetingTitleSource.self, forKey: .titleSource)) ?? .manual
+        }
+        titleSuggestion = try? values.decodeIfPresent(String.self, forKey: .titleSuggestion)
+        autoTitle = try? values.decodeIfPresent(String.self, forKey: .autoTitle)
+    }
+}
+
+/// Who chose a meeting's title. Only `.placeholder` and `.suggested` titles may be replaced automatically.
+enum MeetingTitleSource: String, Codable, Equatable {
+    /// "Meeting Dec 19, 2026 at 10:00 AM", or blank: nobody named it yet.
+    case placeholder
+    /// A Claude Code suggestion OpenScribe applied in place of a placeholder.
+    case suggested
+    /// Typed by the user, when starting or by renaming.
+    case manual
+    /// The calendar event's title.
+    case calendar
+    /// Carried over from an imported recording or file.
+    case imported
+}
+
+extension MeetingRecord {
+    /// The default title `MeetingController.start` gives a meeting started without a name.
+    static func placeholderTitle(for date: Date) -> String { "Meeting \(date.formatted(date: .abbreviated, time: .shortened))" }
+
+    /// Whether `title` is a default nobody chose: blank, a bare "Meeting"/"Untitled", or "Meeting <start time>".
+    /// The start-time form is matched against the meeting's own start (± 2 minutes), so a title the user
+    /// typed that merely contains a date isn't mistaken for a default.
+    static func isPlaceholderTitle(_ title: String, createdAt: Date) -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || ["meeting", "untitled", "untitled meeting", "new meeting"].contains(trimmed.lowercased()) { return true }
+        guard trimmed.hasPrefix("Meeting ") else { return false }
+        return stride(from: -120.0, through: 120.0, by: 60).contains { placeholderTitle(for: createdAt.addingTimeInterval($0)) == trimmed }
+    }
+
+    /// The recorded source, or the best inference for meetings saved before sources were recorded.
+    var effectiveTitleSource: MeetingTitleSource {
+        // A suggestion stays "suggested" only while the title is still exactly what OpenScribe put there.
+        if let autoTitle, title == autoTitle, titleSource == nil || titleSource == .suggested || titleSource == .placeholder { return .suggested }
+        if let titleSource, titleSource != .suggested { return titleSource == .placeholder && !Self.isPlaceholderTitle(title, createdAt: createdAt) ? .manual : titleSource }
+        if calendarEventID != nil { return .calendar }
+        return Self.isPlaceholderTitle(title, createdAt: createdAt) ? .placeholder : .manual
+    }
+
+    /// True when a suggestion may replace the title without asking.
+    var acceptsAutomaticTitle: Bool { [.placeholder, .suggested].contains(effectiveTitleSource) }
+
+    /// Records a suggestion and applies it when the title is still a default (or an earlier suggestion).
+    /// Returns whether the title changed. Manual, calendar and imported titles are left alone; the
+    /// suggestion is still kept in `titleSuggestion` for the UI to offer.
+    @discardableResult
+    mutating func receiveTitleSuggestion(_ raw: String?) -> Bool {
+        guard let suggestion = MeetingTitleSuggestion.clean(raw) else { return false }
+        titleSuggestion = suggestion
+        guard acceptsAutomaticTitle, suggestion != title else { return false }
+        title = suggestion
+        autoTitle = suggestion
+        titleSource = .suggested
+        return true
+    }
+
+    /// The user chose the stored suggestion (e.g. a "Use suggested title" button). It then counts as theirs.
+    @discardableResult
+    mutating func acceptTitleSuggestion() -> Bool {
+        guard let titleSuggestion, titleSuggestion != title else { return false }
+        title = titleSuggestion
+        titleSource = .manual
+        autoTitle = nil
+        return true
+    }
+
+    /// The suggestion worth offering: one that differs from the current title.
+    var pendingTitleSuggestion: String? {
+        guard let titleSuggestion, titleSuggestion != title else { return nil }
+        return titleSuggestion
     }
 }
 

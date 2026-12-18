@@ -31,7 +31,10 @@ enum ProviderModelCatalog {
 
     static func fetch(purpose: CredentialKey, providerID: String, title: String, endpoint: String, apiKey: String,
                       session: URLSession = .shared) async throws -> [ProviderModel] {
-        let base = endpoint.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var base = endpoint.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if purpose == .languageModel, let provider = LanguageModelProvider(rawValue: providerID) {
+            base = LanguageModelRules.apiRoot(base, provider: provider)
+        }
         func get(_ path: String, headers: [String: String]) async throws -> Data {
             guard let url = URL(string: base + path) else { throw CatalogError.unreadable(title) }
             var request = URLRequest(url: url)
@@ -170,16 +173,109 @@ enum ProviderModelCatalog {
         models.sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
     }
 
-    private static func errorMessage(_ data: Data) -> String {
+    /// The provider's own error text when it sends a JSON envelope, else the start of the body.
+    static func errorMessage(_ data: Data) -> String {
         struct Envelope: Decodable {
             struct Inner: Decodable { let message: String? }
             let error: Inner?
             let message: String?
             let err_msg: String?
         }
-        if let envelope = try? JSONDecoder().decode(Envelope.self, from: data) {
-            return envelope.error?.message ?? envelope.message ?? envelope.err_msg ?? ""
+        if let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
+           let message = envelope.error?.message ?? envelope.message ?? envelope.err_msg, !message.isEmpty {
+            return message
         }
-        return String(String(decoding: data.prefix(200), as: UTF8.self))
+        return String(decoding: data.prefix(200), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// What each writing provider accepts, checked against the providers' published docs (December 2026):
+/// - Anthropic: https://platform.claude.com/docs/en/about-claude/model-deprecations (retired IDs; `temperature`
+///   is rejected on Claude 4.7 and later) and https://platform.claude.com/docs/en/models/overview (current IDs).
+/// - Google: https://ai.google.dev/gemini-api/docs/deprecations (gemini-2.0-flash shut down June 1, 2026).
+/// - Groq: https://console.groq.com/docs/deprecations (Llama 3.x chat models shut down August 16, 2026).
+enum LanguageModelRules {
+    /// Accepts a base URL typed with the API version (".../v1") as well as the bare host the app stores.
+    static func apiRoot(_ base: String, provider: LanguageModelProvider) -> String {
+        var root = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        while root.hasSuffix("/") { root.removeLast() }
+        let suffixes: [String]
+        switch provider {
+        case .anthropic: suffixes = ["/v1"]
+        case .google: suffixes = ["/v1beta", "/v1"]
+        default: return root
+        }
+        for suffix in suffixes where root.lowercased().hasSuffix(suffix) {
+            return String(root.dropLast(suffix.count))
+        }
+        return root
+    }
+
+    struct ClaudeVersion: Equatable { let family: String; let major: Int; let minor: Int }
+
+    /// Parses `claude-opus-4-5-20251101`, `claude-haiku-5-5` and OpenRouter's `anthropic/claude-opus-4.7`.
+    static func claudeVersion(_ model: String) -> ClaudeVersion? {
+        var id = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let slash = id.lastIndex(of: "/") { id = String(id[id.index(after: slash)...]) }
+        id = id.replacingOccurrences(of: ".", with: "-")
+        guard let match = id.wholeMatch(of: #/claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?/#) else { return nil }
+        return ClaudeVersion(family: String(match.1), major: Int(match.2) ?? 0, minor: match.3.flatMap { Int($0) } ?? 0)
+    }
+
+    /// `output_config.effort` arrived with Opus 4.5 and covers every model from the 4.6 generation on.
+    /// Unknown IDs get no effort, so a proxy or an older snapshot never sees a field it might reject.
+    static func anthropicAcceptsEffort(_ model: String) -> Bool {
+        guard let version = claudeVersion(model) else { return false }
+        if ["fable", "mythos"].contains(version.family) || version.major >= 5 { return true }
+        if version.major == 4 { return version.minor >= 6 || (version.family == "opus" && version.minor == 5) }
+        return false
+    }
+
+    /// Whether an OpenAI-style chat request may carry a custom temperature. OpenAI's reasoning models (o-series,
+    /// GPT-5 and later) only take the default, and Claude 4.7 and later reject one even through OpenRouter.
+    /// Anything unknown keeps it; the client retries without it if the server objects.
+    static func acceptsTemperature(_ model: String) -> Bool {
+        var id = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let version = claudeVersion(id) {
+            if ["fable", "mythos"].contains(version.family) || version.major >= 5 { return false }
+            return !(version.major == 4 && version.minor >= 7)
+        }
+        if let slash = id.lastIndex(of: "/") { id = String(id[id.index(after: slash)...]) }
+        if id.wholeMatch(of: #/o\d.*/#) != nil { return false }
+        if let match = id.prefixMatch(of: #/gpt-(\d+)/#), let major = Int(match.1), major >= 5 { return false }
+        return true
+    }
+
+    /// The model to use instead of a saved one the provider has shut down, or nil to keep the saved choice.
+    /// Only IDs the provider has retired are replaced; working and custom choices are never touched.
+    static func replacement(forRetired model: String, provider: LanguageModelProvider) -> String? {
+        let id = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch provider {
+        case .anthropic:
+            let haiku = ["claude-3-5-haiku-latest", "claude-3-5-haiku-20241022", "claude-3-haiku-20240307"]
+            let sonnet = ["claude-3-5-sonnet-latest", "claude-3-5-sonnet-20240620", "claude-3-5-sonnet-20241022",
+                          "claude-3-7-sonnet-latest", "claude-3-7-sonnet-20250219", "claude-3-sonnet-20240229",
+                          "claude-sonnet-4-0", "claude-sonnet-4-20250514", "claude-sonnet-4-5", "claude-sonnet-4-5-20250929"]
+            let opus = ["claude-3-opus-latest", "claude-3-opus-20240229", "claude-opus-4-0", "claude-opus-4-20250514",
+                        "claude-opus-4-1", "claude-opus-4-1-20250805"]
+            if haiku.contains(id) { return "claude-haiku-5-5" }
+            if sonnet.contains(id) { return "claude-sonnet-5-5" }
+            if opus.contains(id) { return "claude-opus-5-5" }
+        case .google:
+            let bare = id.replacingOccurrences(of: "models/", with: "")
+            if ["gemini-2.0-flash", "gemini-2.0-flash-001", "gemini-pro"].contains(bare)
+                || bare.hasPrefix("gemini-1.0-") || bare.hasPrefix("gemini-1.5-") {
+                return provider.defaultModel
+            }
+        case .groq:
+            if id == "llama-3.1-8b-instant" { return "openai/gpt-oss-20b" }
+            if ["llama-3.3-70b-versatile", "qwen/qwen3-32b", "meta-llama/llama-4-scout-17b-16e-instruct",
+                "meta-llama/llama-4-maverick-17b-128e-instruct", "moonshotai/kimi-k2-instruct-0905"].contains(id) {
+                return "openai/gpt-oss-120b"
+            }
+        case .openRouter, .openAI, .custom:
+            break
+        }
+        return nil
     }
 }

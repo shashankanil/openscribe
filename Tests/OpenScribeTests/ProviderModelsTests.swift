@@ -67,4 +67,78 @@ final class ProviderModelsTests: XCTestCase {
             XCTAssertEqual($0 as? ProviderModelCatalog.CatalogError, .unreadable("Groq"))
         }
     }
+
+    // MARK: Model rules and saved settings
+
+    func testClaudeVersionsParseEveryIDStyle() {
+        XCTAssertEqual(LanguageModelRules.claudeVersion("claude-opus-4-5-20251101"), .init(family: "opus", major: 4, minor: 5))
+        XCTAssertEqual(LanguageModelRules.claudeVersion("claude-haiku-5-5"), .init(family: "haiku", major: 5, minor: 5))
+        XCTAssertEqual(LanguageModelRules.claudeVersion("claude-opus-4-20250514"), .init(family: "opus", major: 4, minor: 0))
+        XCTAssertEqual(LanguageModelRules.claudeVersion("anthropic/claude-sonnet-4.6"), .init(family: "sonnet", major: 4, minor: 6))
+        XCTAssertEqual(LanguageModelRules.claudeVersion("claude-fable-5"), .init(family: "fable", major: 5, minor: 0))
+        XCTAssertNil(LanguageModelRules.claudeVersion("claude-3-5-haiku-latest"))
+        XCTAssertNil(LanguageModelRules.claudeVersion("gpt-6-luna"))
+    }
+
+    func testTemperatureIsLeftOutOnlyForModelsThatRejectIt() {
+        for model in ["gpt-6-luna", "gpt-5.6-luna", "openai/gpt-5", "o3-mini", "o4-mini", "anthropic/claude-opus-4.7", "claude-sonnet-5-5"] {
+            XCTAssertFalse(LanguageModelRules.acceptsTemperature(model), model)
+        }
+        for model in ["gpt-4o-mini", "gpt-4.1", "openai/gpt-oss-120b", "llama-3.3-70b-versatile", "google/gemini-3.5-flash-lite",
+                      "anthropic/claude-sonnet-4.6", "local-model", "mistralai/mistral-small"] {
+            XCTAssertTrue(LanguageModelRules.acceptsTemperature(model), model)
+        }
+    }
+
+    func testVersionedBasesAreTrimmedForProvidersThatAddTheirOwnVersion() {
+        XCTAssertEqual(LanguageModelRules.apiRoot("https://api.anthropic.com/v1/", provider: .anthropic), "https://api.anthropic.com")
+        XCTAssertEqual(LanguageModelRules.apiRoot("https://api.anthropic.com", provider: .anthropic), "https://api.anthropic.com")
+        XCTAssertEqual(LanguageModelRules.apiRoot("https://generativelanguage.googleapis.com/v1beta", provider: .google),
+                       "https://generativelanguage.googleapis.com")
+        XCTAssertEqual(LanguageModelRules.apiRoot("https://api.openai.com/v1", provider: .openAI), "https://api.openai.com/v1")
+    }
+
+    func testBuiltInDefaultsAreCurrent() {
+        for provider in LanguageModelProvider.allCases {
+            XCTAssertNil(LanguageModelRules.replacement(forRetired: provider.defaultModel, provider: provider), provider.rawValue)
+        }
+        XCTAssertEqual(LanguageModelProvider.anthropic.defaultModel, "claude-haiku-5-5")
+        XCTAssertEqual(LanguageModelProvider.google.defaultModel, "gemini-3.8-flash")
+        XCTAssertEqual(LanguageModelProvider.groq.defaultModel, "openai/gpt-oss-120b")
+        XCTAssertEqual(LanguageModelProvider.openAI.defaultModel, "gpt-6-luna")
+        var draft = ProviderConnectionDraft(purpose: .languageModel, settings: AppSettings())
+        draft.select("anthropic")
+        XCTAssertEqual(draft.model, "claude-haiku-5-5")
+        XCTAssertEqual(draft.endpoint, "https://api.anthropic.com")
+    }
+
+    private func decode(_ fields: String) throws -> AppSettings {
+        try JSONDecoder().decode(AppSettings.self, from: Data("{\(fields)}".utf8))
+    }
+
+    func testSavedRetiredModelsMoveToCurrentOnes() throws {
+        let anthropic = try decode(#""languageModelProvider":"anthropic","languageModelBaseURL":"https://api.anthropic.com","languageModel":"claude-3-5-haiku-latest","correctionModel":"claude-sonnet-4-20250514""#)
+        XCTAssertEqual(anthropic.languageModel, "claude-haiku-5-5")
+        XCTAssertEqual(anthropic.correctionModel, "claude-sonnet-5-5")
+        XCTAssertEqual(try decode(#""languageModelProvider":"anthropic","languageModel":"claude-3-opus-latest""#).languageModel, "claude-opus-5-5")
+        XCTAssertEqual(try decode(#""languageModelProvider":"google","languageModel":"gemini-2.0-flash""#).languageModel, "gemini-3.8-flash")
+        XCTAssertEqual(try decode(#""languageModelProvider":"groq","languageModel":"llama-3.3-70b-versatile""#).languageModel, "openai/gpt-oss-120b")
+        XCTAssertEqual(try decode(#""languageModelProvider":"groq","languageModel":"llama-3.1-8b-instant""#).languageModel, "openai/gpt-oss-20b")
+    }
+
+    func testWorkingAndCustomChoicesAreKept() throws {
+        XCTAssertEqual(try decode(#""languageModelProvider":"anthropic","languageModel":"claude-haiku-4-5""#).languageModel, "claude-haiku-4-5")
+        XCTAssertEqual(try decode(#""languageModelProvider":"openAI","languageModel":"gpt-4o-mini""#).languageModel, "gpt-4o-mini")
+        XCTAssertEqual(try decode(#""languageModelProvider":"custom","languageModel":"claude-3-5-haiku-latest""#).languageModel, "claude-3-5-haiku-latest")
+        XCTAssertEqual(try decode(#""languageModelProvider":"openRouter","languageModel":"anthropic/claude-3.5-haiku""#).languageModel, "anthropic/claude-3.5-haiku")
+        XCTAssertEqual(try decode(#""languageModelProvider":"anthropic","languageModel":"claude-opus-5-5""#).correctionModel, "")
+    }
+
+    func testMigratingAModelKeepsTheSavedKeyReachable() throws {
+        let saved = try decode(#""languageModelProvider":"anthropic","languageModelBaseURL":"https://api.anthropic.com","languageModel":"claude-3-5-haiku-latest""#)
+        var before = saved
+        before.languageModel = "claude-3-5-haiku-latest"
+        // Keys are scoped by provider, endpoint and purpose, never by model, so the migrated settings find the same key.
+        XCTAssertEqual(CredentialScope(.languageModel, settings: saved).account, CredentialScope(.languageModel, settings: before).account)
+    }
 }

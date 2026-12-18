@@ -54,6 +54,7 @@ import {
 } from "./link";
 import { LINK_ROLE_HEADER } from "./link-relay";
 import { checkReviewer, prepareSample, REVIEW_KEY, REVIEW_LOGIN, REVIEW_USER } from "./review";
+import { createShare, maxShareBytes, meetingId, serveShare } from "./shares";
 import { serveMedia } from "./media";
 
 export type Bindings = Env & { OAUTH_PROVIDER: OAuthHelpers };
@@ -158,6 +159,8 @@ app.post("/sample/documents/:key", async (c) => {
   if (!id || !await checkReviewer(c.env, await c.req.raw.formData())) return htmlError("Invalid sample sign-in.", 403);
   return showCitation(c.env, REVIEW_USER, id);
 });
+
+app.get("/share/:slug", (c) => serveShare(c.env.DB, c.req.param("slug")));
 
 app.get("/healthz", (c) => c.json({ ok: true }));
 
@@ -297,6 +300,25 @@ api.use("*", async (c, next) => {
   c.header("Cache-Control", "no-store");
 });
 
+api.put("/shares/:id", async (c) => {
+  const id = c.req.param("id");
+  if (!meetingId.test(id)) return jsonError(400, "invalid_meeting");
+  const user = c.get("principal").userId;
+  if (!(await c.env.AUTH_LIMIT.limit({ key: "share:" + user })).success) return jsonError(429, "too_many_shares");
+  const body = await readBodyLimited(c.req.raw, maxShareBytes);
+  if (body === null) return jsonError(413, "meeting_too_large");
+  const result = await createShare(c.env.DB, user, id, body);
+  return result ? c.json(result) : jsonError(400, "invalid_share_or_limit_reached");
+});
+
+api.delete("/shares/:id", async (c) => {
+  const id = c.req.param("id");
+  if (!meetingId.test(id)) return jsonError(400, "invalid_meeting");
+  await c.env.DB.prepare("DELETE FROM meeting_shares WHERE user_id=?1 AND meeting_id=?2")
+    .bind(c.get("principal").userId, id.toLowerCase()).run();
+  return c.json({ revoked: true });
+});
+
 api.get("/me", async (c) => {
   const { userId } = c.get("principal");
   const row = await c.env.DB.prepare(
@@ -366,6 +388,7 @@ api.delete("/account", async (c) => {
   await purgeUserMedia(c.env.MEDIA, userId);
   await purgePrefix(c.env.MEDIA, linkPrefix(userId));
   await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM meeting_shares WHERE user_id = ?1").bind(userId),
     c.env.DB.prepare("DELETE FROM link_devices WHERE user_id = ?1").bind(userId),
     c.env.DB.prepare("DELETE FROM attachments WHERE user_id = ?1").bind(userId),
     c.env.DB.prepare("DELETE FROM documents WHERE user_id = ?1").bind(userId),

@@ -98,7 +98,8 @@ export function createOpenScribeServer(env: Env, userId: string, allowMedia = fa
         "Get a meeting's title, date, duration, summary, action items, notes and attachments (screenshots, recordings); optionally the transcript.",
       inputSchema: z.object({
         id: z.string().min(1).describe("Meeting id"),
-        includeTranscript: z.boolean().default(false).describe("Include the transcript (truncated at ~60k characters)"),
+        includeTranscript: z.boolean().default(false).describe("Include a transcript page (up to 60k characters)"),
+        transcriptOffset: z.number().int().nonnegative().optional().describe("Use nextTranscriptOffset from the last page with includeTranscript: true. Omit on the first page."),
       }),
       annotations: { ...readOnly, title: "Get meeting" },
     },

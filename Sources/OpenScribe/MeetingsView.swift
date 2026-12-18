@@ -284,6 +284,7 @@ struct MeetingDetailView: View {
     @State private var playingID: String?
     @State private var showDelete = false
     @State private var showAudio = false
+    @State private var shareRecord: MeetingRecord?
     @State private var titleDraft: String?
     @State private var showingTranscript = false
     @State private var notesJump = 0
@@ -356,6 +357,9 @@ struct MeetingDetailView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { Text("This permanently removes your notes, the transcript, the summary, and the audio.") }
+        .sheet(item: $shareRecord) { snapshot in
+            MeetingShareSheet(record: snapshot, controller: controller, cloud: controller.cloud)
+        }
         .sheet(isPresented: $showAudio) { audioSheet }
     }
 
@@ -380,8 +384,18 @@ struct MeetingDetailView: View {
             Button { showingTranscript.toggle() } label: {
                 Label(showingTranscript ? "Notes" : "Transcript", systemImage: showingTranscript ? "note.text" : "text.quote")
             }.buttonStyle(.flow(.secondary, size: .small))
+            if !isActive {
+                FlowIconButton(symbol: "square.and.arrow.up", help: "Share meeting") { shareRecord = currentRecord }
+            }
             FlowIconButton(symbol: "doc.on.doc", help: "Copy as Markdown") { FlowFormat.copy(currentRecord.markdown); controller.flash("Copied to clipboard") }
             Menu {
+                if !isActive, let suggestion = intelligence.titleSuggestion(for: record.id) {
+                    Button("Use suggested title “\(suggestion)”") {
+                        titleDraft = nil
+                        intelligence.useSuggestedTitle(record.id)
+                    }
+                    Divider()
+                }
                 if !isActive && record.hasSpeech {
                     Button("Generate full summary again") { regenerate() }
                         .disabled(meetings.isBusy || meetings.activeID != nil)

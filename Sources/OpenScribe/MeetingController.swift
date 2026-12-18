@@ -7,8 +7,8 @@ import OpenScribeInsights
 @MainActor
 final class MeetingController: ObservableObject {
     let store: MeetingStore
-    let microphone = AudioRecorder()
-    private let system = SystemAudioRecorder()
+    let microphone: AudioRecorder
+    private let system: SystemAudioRecorder
     private let provider = ProviderClient()
     private let speechKey: (() -> String)?
     private let languageKey: (() -> String)?
@@ -103,9 +103,22 @@ final class MeetingController: ObservableObject {
     private var switchNotice: String? { didSet { updateCaptureNotice() } }
     private var switchNoticeTask: Task<Void, Never>?
     private var storeSubscription: AnyCancellable?
+    /// One source that stopped (or never started) while the other kept recording is restarted on its own,
+    /// in a new part folder so nothing already written is touched. Waits grow with each failure.
+    private enum Track: Hashable { case microphone, system }
+    private var trackRetries: [Track: Task<Void, Never>] = [:]
+    private var trackAttempts: [Track: Int] = [:]
+    private let trackRetryDelays: [TimeInterval]
+    /// Changes whenever sources stop, so a track restart that finishes afterwards knows to undo itself.
+    private var sourceGeneration = 0
 
     init(store: MeetingStore? = nil, speechKey: (() -> String)? = nil,
-         languageKey: (() -> String)? = nil, credentialRootURL: URL? = nil) {
+         languageKey: (() -> String)? = nil, credentialRootURL: URL? = nil,
+         microphone: AudioRecorder? = nil, systemAudio: SystemAudioRecorder? = nil,
+         trackRetryDelays: [TimeInterval] = [2, 5, 15, 30, 60]) {
+        self.microphone = microphone ?? AudioRecorder()
+        self.system = systemAudio ?? SystemAudioRecorder()
+        self.trackRetryDelays = trackRetryDelays.isEmpty ? [5] : trackRetryDelays
         self.credentialRootURL = credentialRootURL
         self.speechKey = speechKey
         self.languageKey = languageKey
@@ -114,13 +127,20 @@ final class MeetingController: ObservableObject {
         storeSubscription = store.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         // A meeting outlives its devices: headphones, Bluetooth and docks come and go, and the
         // recorder follows them. Only a storage failure reaches this handler.
-        microphone.waitsForDevice = true
-        microphone.onInterruption = { [weak self] error in
-            guard let self, self.isRecording else { return }
+        self.microphone.waitsForDevice = true
+        self.microphone.onInterruption = { [weak self] error in
+            guard let self, self.isRecording, self.microphone.isRecording else { return }
+            // System audio keeps the meeting going; the microphone gets a fresh folder and another try.
+            if self.system.isRecording {
+                _ = try? self.microphone.stop()
+                self.microphoneNotice = "Microphone audio couldn’t be saved: \(error.localizedDescription) Retrying; system audio is still recording."
+                self.retryTrack(.microphone)
+                return
+            }
             self.error = "Microphone recording interrupted: \(error.localizedDescription)"
             self.pause()
         }
-        microphone.onDeviceChange = { [weak self] name in
+        self.microphone.onDeviceChange = { [weak self] name in
             guard let self else { return }
             self.microphoneNotice = self.microphone.deviceNotice
             if let name { self.flashSwitch("Microphone switched to \(name)") }
@@ -142,10 +162,15 @@ final class MeetingController: ObservableObject {
         system.onFailure = { [weak self] error in
             // Also while starting: system audio starts before the microphone, which may wait on a prompt.
             guard let self, self.activeID != nil, self.isRecording || self.isBusy else { return }
-            // The microphone keeps recording when system audio was stopped from the menu bar or lost
-            // its permission; a storage failure stops everything.
-            if !(error is RecorderError), self.microphone.isRecording || self.isBusy {
-                self.systemNotice = "System audio stopped: \(error.localizedDescription) The microphone is still recording; pause and resume to restart it."
+            // The microphone keeps the meeting going. System audio stopped from the menu bar or without
+            // permission stays off until the user resumes; a storage failure gets a fresh folder and another try.
+            if self.microphone.isRecording || self.isBusy {
+                if error is RecorderError {
+                    self.systemNotice = "System audio couldn’t be saved: \(error.localizedDescription) Retrying; the microphone is still recording."
+                    self.retryTrack(.system)
+                } else {
+                    self.systemNotice = "System audio stopped: \(error.localizedDescription) The microphone is still recording; pause and resume to restart it."
+                }
                 return
             }
             self.error = "System audio stopped: \(error.localizedDescription)"
@@ -202,7 +227,10 @@ final class MeetingController: ObservableObject {
         guard !isShuttingDown, !isBusy, activeID == nil else { return }
         guard microphone || systemAudio else { error = MeetingError.noSource.localizedDescription; return }
         error = nil
-        var record = MeetingRecord(title: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Meeting \(Date().formatted(date: .abbreviated, time: .shortened))" : title, settings: settings)
+        let untitled = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let now = Date()
+        var record = MeetingRecord(title: untitled ? MeetingRecord.placeholderTitle(for: now) : title,
+                                   createdAt: now, settings: settings, titleSource: untitled ? .placeholder : .manual)
         record.summarizeOnStop = summarizeOnStop
         record.liveTranscription = liveTranscription
         liveError = nil
@@ -244,9 +272,23 @@ final class MeetingController: ObservableObject {
             guard let self else { return }
             defer { isBusy = false; task = nil }
             let part = store.directory(for: record.id).appendingPathComponent(UUID().uuidString)
+            resetTrackRetries()
             do {
-                if record.includesSystemAudio { try await system.start(directory: part.appendingPathComponent("system"), timelineOrigin: origin, liveSink: streaming?.makeSink()) }
-                if record.includesMicrophone { try await microphone.start(directoryURL: part.appendingPathComponent("microphone"), timelineOrigin: origin, deviceUID: record.settings.microphoneDeviceUID, liveSink: streaming?.makeSink()) }
+                // Each source starts on its own: the meeting records with whichever works, and the other
+                // is retried (system audio and the microphone also keep reconnecting by themselves).
+                var systemFailure: Error?
+                var microphoneFailure: Error?
+                if record.includesSystemAudio {
+                    do { try await system.start(directory: part.appendingPathComponent("system"), timelineOrigin: origin, liveSink: streaming?.makeSink()) }
+                    catch { systemFailure = error }
+                }
+                if record.includesMicrophone {
+                    do { try await microphone.start(directoryURL: part.appendingPathComponent("microphone"), timelineOrigin: origin, deviceUID: record.settings.microphoneDeviceUID, liveSink: streaming?.makeSink()) }
+                    catch { microphoneFailure = error }
+                }
+                let systemStarted = record.includesSystemAudio && systemFailure == nil
+                let microphoneStarted = record.includesMicrophone && microphoneFailure == nil
+                guard systemStarted || microphoneStarted else { throw microphoneFailure ?? systemFailure ?? MeetingError.noSource }
                 var updated = store.record(record.id) ?? record
                 updated.status = .recording
                 updated.lastError = nil
@@ -255,6 +297,8 @@ final class MeetingController: ObservableObject {
                 isPaused = false
                 error = nil
                 progress = "Recording"
+                if let systemFailure { trackFailedToStart(.system, systemFailure) }
+                if let microphoneFailure { trackFailedToStart(.microphone, microphoneFailure) }
                 if record.liveTranscription == true { startLiveTranscription(record.id) }
             } catch {
                 if microphone.isRecording { _ = try? microphone.stop() }
@@ -329,8 +373,11 @@ final class MeetingController: ObservableObject {
 
     private func stopSources(id: UUID, final: Bool) async {
         var failure: Error?
+        sourceGeneration += 1
+        resetTrackRetries()
         if microphone.isRecording {
-            do { _ = try microphone.stop() } catch { failure = error }
+            // A microphone that never found a device has nothing to keep; that isn't an error.
+            do { _ = try microphone.stop() } catch RecorderError.emptyRecording {} catch { failure = error }
         }
         do { try await system.stop() } catch { failure = error }
         clearCaptureNotices()
@@ -343,6 +390,83 @@ final class MeetingController: ObservableObject {
             do { try store.save(record) } catch { failure = error }
         }
         if let failure { error = failure.localizedDescription }
+    }
+
+    // MARK: - Restarting one source
+
+    private func trackFailedToStart(_ track: Track, _ error: Error) {
+        let other = track == .system ? "The microphone" : "System audio"
+        let name = track == .system ? "System audio" : "Microphone"
+        let permanent = Self.needsUserAction(error)
+        let notice = "\(name) isn’t recording: \(error.localizedDescription) \(other) is still recording\(permanent ? "; pause and resume to try again." : ". Retrying…")"
+        if track == .system { systemNotice = notice } else { microphoneNotice = notice }
+        if !permanent { retryTrack(track) }
+    }
+
+    /// Missing permission or an explicit stop: retrying would only raise a prompt or undo the choice.
+    private static func needsUserAction(_ error: Error) -> Bool {
+        if case RecorderError.microphonePermissionDenied = error { return true }
+        if SystemAudioRecorder.isPermissionError(error) { return true }
+        return SystemAudioRecorder.isFinal(error) && !(error is RecorderError)
+    }
+
+    private func retryTrack(_ track: Track) {
+        guard let id = activeID, trackRetries[track] == nil else { return }
+        let attempt = trackAttempts[track, default: 0]
+        trackAttempts[track] = attempt + 1
+        let delay = trackRetryDelays[min(attempt, trackRetryDelays.count - 1)]
+        let generation = sourceGeneration
+        trackRetries[track] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            // Let a start or pause in progress finish first.
+            await self.task?.value
+            self.trackRetries[track] = nil
+            guard !Task.isCancelled, self.sourceGeneration == generation, self.activeID == id, self.isRecording, !self.isBusy,
+                  let record = self.store.record(id) else { return }
+            await self.restartTrack(track, record: record, generation: generation)
+        }
+    }
+
+    private func restartTrack(_ track: Track, record: MeetingRecord, generation: Int) async {
+        let part = store.directory(for: record.id).appendingPathComponent(UUID().uuidString)
+        do {
+            switch track {
+            case .microphone:
+                if microphone.isRecording { _ = try? microphone.stop() }
+                try await microphone.start(directoryURL: part.appendingPathComponent("microphone"), timelineOrigin: origin,
+                                           deviceUID: record.settings.microphoneDeviceUID, liveSink: streaming?.makeSink())
+            case .system:
+                try? await system.stop()
+                try await system.start(directory: part.appendingPathComponent("system"), timelineOrigin: origin, liveSink: streaming?.makeSink())
+            }
+        } catch {
+            guard sourceGeneration == generation, isRecording else { return }
+            trackFailedToStart(track, error)
+            return
+        }
+        // Paused or finished while starting: stopSources already ran, so don't leave this track recording.
+        guard sourceGeneration == generation, isRecording, activeID == record.id else {
+            switch track {
+            case .microphone: if microphone.isRecording { _ = try? microphone.stop() }
+            case .system: try? await system.stop()
+            }
+            return
+        }
+        switch track {
+        case .microphone:
+            microphoneNotice = microphone.deviceNotice
+            flashSwitch("Microphone recording again")
+        case .system:
+            systemNotice = nil
+            flashSwitch("System audio recording again")
+        }
+    }
+
+    private func resetTrackRetries() {
+        for retry in trackRetries.values { retry.cancel() }
+        trackRetries = [:]
+        trackAttempts = [:]
     }
 
     func process(_ id: UUID, summarizeOnly: Bool = false, summarizeResult: Bool = true) {
@@ -435,6 +559,7 @@ final class MeetingController: ObservableObject {
     func attachCalendar(_ id: UUID, eventID: String, invitees: [Invitee]) {
         guard var record = store.record(id) else { return }
         record.calendarEventID = eventID
+        record.titleSource = .calendar
         record.invitees = invitees
         try? store.save(record)
     }

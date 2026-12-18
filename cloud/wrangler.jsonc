@@ -55,6 +55,7 @@
     ]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LinkRelay"] }],
+  "triggers": { "crons": ["17 * * * *"] },
   "observability": { "enabled": true },
   "dev": { "port": 8788 }
 }

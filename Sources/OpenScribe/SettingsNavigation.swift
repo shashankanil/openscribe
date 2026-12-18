@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Search destinations point at the same groups the user sees in the settings pages.
 enum SettingsTopic: String, CaseIterable, Identifiable {
-    case recording = "Recording & pasting", flowbar = "Flowbar", appearance = "Appearance"
+    case recording = "Recording & pasting", liveDictation = "Live dictation", flowbar = "Flowbar", appearance = "Appearance"
     case startup = "Launch at login", updates = "Updates"
     case dictation = "Dictation shortcuts", capture = "Meetings & screenshots", send = "Send to phone"
     case dictionary = "Dictionary", corrections = "Smart corrections", snippets = "Snippets", styles = "App styles"
@@ -18,7 +18,7 @@ enum SettingsTopic: String, CaseIterable, Identifiable {
 
     var section: WorkspaceSection {
         switch self {
-        case .recording, .flowbar, .appearance, .startup, .updates: .general
+        case .recording, .liveDictation, .flowbar, .appearance, .startup, .updates: .general
         case .dictation, .capture, .send: .shortcuts
         case .dictionary, .corrections, .snippets, .styles: .personalize
         case .providers, .live, .cleanup: .connections
@@ -33,6 +33,7 @@ enum SettingsTopic: String, CaseIterable, Identifiable {
     var keywords: String {
         switch self {
         case .recording: "microphone input device paste focused app sound shortcuts"
+        case .liveDictation: "show live transcript preview words while speaking push to talk captions"
         case .flowbar: "floating pill overlay position idle show"
         case .appearance: "light dark system theme"
         case .startup: "startup automatically open"

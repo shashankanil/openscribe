@@ -136,6 +136,11 @@ struct MeetingNotesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
+            if let notice = meetings.captureNotice {
+                Label(notice, systemImage: "speaker.badge.exclamationmark")
+                    .font(.callout).foregroundStyle(FlowTheme.warning)
+                    .lineLimit(3).help(notice)
+            }
             FlowTabs(items: [(false, "My notes"), (true, record?.liveTranscription == true ? "Live transcript" : "Transcript")],
                      selection: $selection.transcript)
             if let record {

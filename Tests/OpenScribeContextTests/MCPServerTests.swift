@@ -63,7 +63,7 @@ final class MCPServerTests: XCTestCase {
     func testToolsListAdvertisesReadOnlyToolsWithSchemas() throws {
         _ = try initialize("2025-06-18")
         let tools = try XCTUnwrap(request(2, "tools/list")["result"]?["tools"]?.arrayValue)
-        XCTAssertEqual(tools.compactMap { $0["name"]?.stringValue }, ["search", "fetch", "list_recent", "get_meeting", "list_action_items", "get_attachment"])
+        XCTAssertEqual(tools.compactMap { $0["name"]?.stringValue }, ["search", "fetch", "list_recent", "get_meeting", "list_action_items", "get_attachment", "list_meetings", "list_decisions", "get_transcript"])
         XCTAssertTrue(tools.allSatisfy { $0["annotations"]?["readOnlyHint"] == true && $0["outputSchema"] != nil && $0["inputSchema"] != nil })
 
         _ = try initialize("2024-11-05")

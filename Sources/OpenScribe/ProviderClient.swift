@@ -1,6 +1,9 @@
 import Foundation
 
 struct ProviderClient {
+    /// Injected by tests; the app always uses the shared session.
+    var session: URLSession = .shared
+
     enum ClientError: LocalizedError {
         case invalidURL
         case missingAPIKey
@@ -276,61 +279,129 @@ struct ProviderClient {
 
     private func cleanWithOpenAICompatible(text: String, system: String, settings: AppSettings, apiKey: String) async throws -> String {
         let endpoint = try url(base: settings.languageModelBaseURL, path: "/chat/completions")
-        let payload: [String: Any] = [
-            "model": settings.languageModel,
-            "temperature": 0.15,
-            "messages": [
-                ["role": "system", "content": system],
-                ["role": "user", "content": text],
-            ],
-        ]
-        var request = try jsonRequest(url: endpoint, payload: payload)
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        if settings.languageModelProvider == .openRouter {
-            request.setValue("https://openscribe.local", forHTTPHeaderField: "HTTP-Referer")
-            request.setValue("OpenScribe", forHTTPHeaderField: "X-Title")
+        let model = settings.languageModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        func request(temperature: Bool) throws -> URLRequest {
+            var payload: [String: Any] = [
+                "model": model,
+                "messages": [
+                    ["role": "system", "content": system],
+                    ["role": "user", "content": text],
+                ],
+            ]
+            if temperature { payload["temperature"] = 0.15 }
+            var request = try jsonRequest(url: endpoint, payload: payload)
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            if settings.languageModelProvider == .openRouter {
+                request.setValue("https://openscribe.local", forHTTPHeaderField: "HTTP-Referer")
+                request.setValue("OpenScribe", forHTTPHeaderField: "X-Title")
+            }
+            return request
         }
-        let data = try await send(request)
-        let response = try JSONDecoder().decode(ChatCompletionResponse.self, from: data)
-        guard let content = response.choices?.first?.message?.content, !content.isEmpty else { throw ClientError.malformedResponse }
-        return content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let withTemperature = LanguageModelRules.acceptsTemperature(model)
+        let data: Data
+        do {
+            data = try await send(request(temperature: withTemperature))
+        } catch let ClientError.http(status, message) where withTemperature && status == 400 && message.lowercased().contains("temperature") {
+            // Reasoning models (and servers in front of them) refuse a custom temperature. Retry once at the default.
+            data = try await send(request(temperature: false))
+        }
+        return try Self.chatCompletionText(data)
     }
 
     private func cleanWithAnthropic(text: String, system: String, settings: AppSettings, apiKey: String) async throws -> String {
-        let endpoint = try url(base: settings.languageModelBaseURL, path: "/v1/messages")
-        let payload: [String: Any] = [
-            "model": settings.languageModel,
-            "max_tokens": 2048,
-            "temperature": 0.15,
+        let endpoint = try url(base: LanguageModelRules.apiRoot(settings.languageModelBaseURL, provider: .anthropic), path: "/v1/messages")
+        let request = try jsonRequest(url: endpoint, payload: Self.anthropicPayload(text: text, system: system, model: settings.languageModel))
+        var authorized = request
+        authorized.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        authorized.setValue(ProviderModelCatalog.anthropicVersion, forHTTPHeaderField: "anthropic-version")
+        return try Self.anthropicText(try await send(authorized))
+    }
+
+    /// Messages API body for one editing pass. No `temperature`: Claude 4.7 and later reject a non-default value
+    /// with a 400, and API version 2026-10-21 removes it for every model. `max_tokens` covers thinking plus text,
+    /// and current models always think, so it leaves room well beyond the edited text.
+    static func anthropicPayload(text: String, system: String, model: String) -> [String: Any] {
+        let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        var payload: [String: Any] = [
+            "model": model,
+            "max_tokens": 16000,
             "system": system,
             "messages": [["role": "user", "content": text]],
         ]
-        var request = try jsonRequest(url: endpoint, payload: payload)
-        request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        let data = try await send(request)
-        let response = try JSONDecoder().decode(AnthropicResponse.self, from: data)
-        guard let content = response.content?.first?.text, !content.isEmpty else { throw ClientError.malformedResponse }
-        return content.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Editing is a light task; low effort keeps always-on thinking short. Only models known to accept it get it.
+        if LanguageModelRules.anthropicAcceptsEffort(model) { payload["output_config"] = ["effort": "low"] }
+        return payload
+    }
+
+    /// Reads the reply by block type: current models put `thinking` blocks before the text.
+    static func anthropicText(_ data: Data) throws -> String {
+        guard let response = try? JSONDecoder().decode(AnthropicResponse.self, from: data) else { throw ClientError.malformedResponse }
+        if response.stop_reason == "refusal" {
+            let category = response.stop_details?.category.map { " (\($0))" } ?? ""
+            throw ClientError.provider(message: "Claude declined to edit this text\(category). The original transcript was kept.")
+        }
+        // A cut-off edit would silently drop the end of what was said, so the caller keeps the original instead.
+        if response.stop_reason == "max_tokens" {
+            throw ClientError.provider(message: "Claude ran out of room before finishing the edit. The original transcript was kept.")
+        }
+        let text = (response.content ?? []).filter { $0.type == nil || $0.type == "text" }.compactMap(\.text).joined()
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw ClientError.malformedResponse }
+        return trimmed
+    }
+
+    static func chatCompletionText(_ data: Data) throws -> String {
+        guard let response = try? JSONDecoder().decode(ChatCompletionResponse.self, from: data),
+              let choice = response.choices?.first else { throw ClientError.malformedResponse }
+        if let refusal = choice.message?.refusal, !refusal.isEmpty {
+            throw ClientError.provider(message: "The model declined to edit this text. The original transcript was kept.")
+        }
+        if choice.finish_reason == "length" {
+            throw ClientError.provider(message: "The model ran out of room before finishing the edit. The original transcript was kept.")
+        }
+        guard let content = choice.message?.content?.trimmingCharacters(in: .whitespacesAndNewlines), !content.isEmpty else {
+            throw ClientError.malformedResponse
+        }
+        return content
     }
 
     private func cleanWithGemini(text: String, system: String, settings: AppSettings, apiKey: String) async throws -> String {
-        let endpoint = try url(base: settings.languageModelBaseURL, path: "/v1beta/models/\(settings.languageModel):generateContent")
-        var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)
-        components?.queryItems = [URLQueryItem(name: "key", value: apiKey)]
-        guard let endpointWithKey = components?.url else { throw ClientError.invalidURL }
+        let model = settings.languageModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "models/", with: "")
+        guard let encoded = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/:"))) else {
+            throw ClientError.invalidURL
+        }
+        let endpoint = try url(base: LanguageModelRules.apiRoot(settings.languageModelBaseURL, provider: .google),
+                               path: "/v1beta/models/\(encoded):generateContent")
         let payload: [String: Any] = [
             "systemInstruction": ["parts": [["text": system]]],
             "contents": [["role": "user", "parts": [["text": text]]]],
-            "generationConfig": ["temperature": 0.15],
         ]
-        let request = try jsonRequest(url: endpointWithKey, payload: payload)
-        let data = try await send(request)
-        let response = try JSONDecoder().decode(GeminiResponse.self, from: data)
-        guard let content = response.candidates?.first?.content?.parts?.first?.text, !content.isEmpty else {
+        var request = try jsonRequest(url: endpoint, payload: payload)
+        // A header keeps the key out of the URL, where proxies and logs can record it.
+        request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+        return try Self.geminiText(try await send(request))
+    }
+
+    static func geminiText(_ data: Data) throws -> String {
+        guard let response = try? JSONDecoder().decode(GeminiResponse.self, from: data) else { throw ClientError.malformedResponse }
+        if let reason = response.promptFeedback?.blockReason {
+            throw ClientError.provider(message: "Gemini blocked this text (\(reason)). The original transcript was kept.")
+        }
+        guard let candidate = response.candidates?.first else { throw ClientError.malformedResponse }
+        if candidate.finishReason == "MAX_TOKENS" {
+            throw ClientError.provider(message: "Gemini ran out of room before finishing the edit. The original transcript was kept.")
+        }
+        if let reason = candidate.finishReason, reason != "STOP" {
+            throw ClientError.provider(message: "Gemini stopped early (\(reason)). The original transcript was kept.")
+        }
+        // Skip thought summaries; join every answer part rather than trusting the first one.
+        let text = (candidate.content?.parts ?? []).filter { $0.thought != true }.compactMap(\.text).joined()
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
             throw ClientError.malformedResponse
         }
-        return content.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed
     }
 
     private func makeMultipartBody(audioFile: URL, boundary: String, model: String, fields: [String: String] = [:]) throws -> URL {
@@ -415,7 +486,7 @@ struct ProviderClient {
         request.httpMethod = "GET"
         request.timeoutInterval = timeout
         do {
-            let (_, response) = try await URLSession.shared.data(for: request)
+            let (_, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else { return .unexpected(status: 0) }
             switch http.statusCode {
             case 200..<300: return .ok
@@ -444,22 +515,22 @@ struct ProviderClient {
     private func send(_ request: URLRequest) async throws -> Data {
         var request = request
         request.timeoutInterval = 120
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         return try validate(data: data, response: response)
     }
 
     private func send(_ request: URLRequest, bodyFile: URL) async throws -> Data {
         var request = request
         request.timeoutInterval = 120
-        let (data, response) = try await URLSession.shared.upload(for: request, fromFile: bodyFile)
+        let (data, response) = try await session.upload(for: request, fromFile: bodyFile)
         return try validate(data: data, response: response)
     }
 
     private func validate(data: Data, response: URLResponse) throws -> Data {
         guard let http = response as? HTTPURLResponse else { throw ClientError.malformedResponse }
         guard (200..<300).contains(http.statusCode) else {
-            let message = String(data: data, encoding: .utf8) ?? "Unknown provider error"
-            throw ClientError.http(status: http.statusCode, message: String(message.prefix(400)))
+            let message = ProviderModelCatalog.errorMessage(data)
+            throw ClientError.http(status: http.statusCode, message: String((message.isEmpty ? "Unknown provider error" : message).prefix(400)))
         }
         return data
     }
@@ -494,25 +565,32 @@ private struct AssemblyTranscriptResponse: Decodable {
 
 private struct ChatCompletionResponse: Decodable {
     struct Choice: Decodable {
-        struct Message: Decodable { let content: String? }
+        struct Message: Decodable { let content: String?; let refusal: String? }
         let message: Message?
+        let finish_reason: String?
     }
     let choices: [Choice]?
 }
 
 private struct AnthropicResponse: Decodable {
-    struct Block: Decodable { let text: String? }
+    struct Block: Decodable { let type: String?; let text: String? }
+    struct StopDetails: Decodable { let category: String? }
     let content: [Block]?
+    let stop_reason: String?
+    let stop_details: StopDetails?
 }
 
 private struct GeminiResponse: Decodable {
     struct Candidate: Decodable {
         struct Content: Decodable {
-            struct Part: Decodable { let text: String? }
+            struct Part: Decodable { let text: String?; let thought: Bool? }
             let parts: [Part]?
         }
         let content: Content?
+        let finishReason: String?
     }
+    struct Feedback: Decodable { let blockReason: String? }
     let candidates: [Candidate]?
+    let promptFeedback: Feedback?
 }
 

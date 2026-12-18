@@ -26,10 +26,12 @@ USAGE
   openscribe-mcp --evidence DIR  Serve one meeting's evidence tools to an OpenScribe summary session.
 
 TOOLS
-  search, fetch, list_recent, get_meeting, list_action_items (all read-only, offline).
+  search, fetch, list_recent, get_attachment, list_meetings, get_meeting, get_transcript,
+  list_decisions, list_action_items (all read-only, offline).
 
 DATA
-  Reads ~/Library/Application Support/WhisperFlow (notes.json, Meetings/*/meeting.json).
+  Reads ~/Library/Application Support/WhisperFlow (notes.json, Meetings/*/meeting.json,
+  Meetings/*/ai/insights.json, MeetingMemory/memory.json). Never writes.
   Set OPENSCRIBE_DATA_DIR to use another profile folder.
 
 REGISTER

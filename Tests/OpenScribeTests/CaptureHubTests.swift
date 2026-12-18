@@ -160,7 +160,7 @@ final class CaptureHubTests: XCTestCase {
             XCTAssertLessThanOrEqual(mode.width, 100)
         }
         XCTAssertLessThanOrEqual(FlowbarMode.meeting(paused: false).width, 130)
-        // Idle is the smallest, thinnest state: a sliver that almost disappears.
+        // The resting mic should be compact but remain clickable.
         for mode in [FlowbarMode.idleExpanded, .dictating, .confirmation("Saved"), .meeting(paused: false)] {
             XCTAssertLessThan(FlowbarMode.idle.width, mode.width)
             XCTAssertLessThan(FlowbarMode.idle.height, mode.height)
@@ -194,21 +194,22 @@ final class CaptureHubTests: XCTestCase {
     }
 
     func testRenderFlowbarStates() throws {
-        let states: [(String, AnyView)] = [
-            ("idle", AnyView(pill(FlowbarMode.idle.width, height: FlowbarMode.idle.height, padding: 6, fill: 0.28) { Color.clear })),
-            ("listening-quiet", AnyView(pill(88) { liveSquiggle(level: 0.05) })),
-            ("listening-loud", AnyView(pill(88) { liveSquiggle(level: 0.8) })),
-            ("listening-syllable", AnyView(pill(88) { rippleSquiggle() })),
-            ("transcribing-a", AnyView(pill(88) { traceFrame(0.2) })),
-            ("transcribing-b", AnyView(pill(88) { traceFrame(0.55) })),
-            ("transcribing-c", AnyView(pill(88) { traceFrame(0.9) })),
-            ("meeting", AnyView(pill(FlowbarMode.meeting(paused: false).width) { meetingContent() })),
-            ("meeting-vertical", AnyView(pill(FlowbarMode.meeting(paused: false).width) { meetingContent() }
-                .rotationEffect(.degrees(90)).frame(width: 32, height: FlowbarMode.meeting(paused: false).width))),
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppController(rootURL: root)
+        let states: [(String, FlowbarMode, FlowbarDock)] = [
+            ("idle", .idle, .none), ("actions", .idleExpanded, .none), ("vertical", .idleExpanded, .right),
+            ("listening", .dictating, .none), ("processing", .processing("Transcribing"), .none),
+            ("meeting", .meeting(paused: false), .none), ("meeting-vertical", .meeting(paused: false, expanded: true), .left),
+            ("paused", .meeting(paused: true, expanded: true), .none)
         ]
-        for (name, view) in states {
-            let host = NSHostingView(rootView: view.padding(10).background(Color(white: 0.85)))
-            host.frame = name.hasSuffix("vertical") ? NSRect(x: 0, y: 0, width: 52, height: 140) : NSRect(x: 0, y: 0, width: 140, height: 52)
+        for (name, mode, dock) in states {
+            let model = FlowbarModel()
+            model.dock = dock
+            let view = FlowbarView(controller: app, model: model).pill(mode)
+            let host = NSHostingView(rootView: view.background(Color(white: 0.85)))
+            let length = mode.width + FlowbarLayout.inset * 2
+            host.frame = model.vertical ? NSRect(x: 0, y: 0, width: 52, height: length) : NSRect(x: 0, y: 0, width: length, height: 52)
             host.layoutSubtreeIfNeeded()
             let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
@@ -218,44 +219,18 @@ final class CaptureHubTests: XCTestCase {
         }
     }
 
-    /// A frozen frame of the live line, so previews are deterministic.
-    private func liveSquiggle(level: CGFloat) -> some View {
-        Canvas { graphics, size in
-            graphics.stroke(FlowSquiggle.path(in: size, phase: 0.4, level: level), with: .color(FlowbarLayout.cream),
-                            style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-        }.frame(height: 20)
-    }
-
-    /// A syllable that has just peaked at the center while the ends still show the quieter moment before.
-    private func rippleSquiggle() -> some View {
-        Canvas { graphics, size in
-            let path = FlowSquiggle.path(in: size, phase: 0.4) { delay in max(0.15, 0.9 - CGFloat(delay) * 2.6) }
-            graphics.stroke(path, with: .color(FlowbarLayout.cream), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-        }.frame(height: 20)
-    }
-
-    private func traceFrame(_ time: TimeInterval) -> some View {
-        Canvas { graphics, size in
-            FlowSquiggle.trace(in: &graphics, size: size, time: time, color: FlowbarLayout.amber, lineWidth: 2)
-        }.frame(height: 16)
-    }
-
-    private func meetingContent() -> some View {
-        HStack(spacing: 6) {
-            liveSquiggle(level: 0.5).frame(height: 18)
-            RoundedRectangle(cornerRadius: 2).fill(FlowbarLayout.red).frame(width: 7, height: 7)
-                .frame(width: 20, height: 20).background(FlowbarLayout.red.opacity(0.16), in: Circle())
-        }
-    }
-
-    private func pill<Content: View>(_ width: CGFloat, height: CGFloat = FlowbarLayout.pillHeight, padding: CGFloat = 11, fill: Double = 1,
-                                     @ViewBuilder _ content: () -> Content) -> some View {
-        HStack { content() }
-            .padding(.horizontal, padding)
-            .frame(width: width, height: height)
-            .background(Capsule().fill(FlowbarLayout.ink.opacity(fill)))
-            .overlay(Capsule().strokeBorder(.white.opacity(0.13), lineWidth: 1))
-            .environment(\.colorScheme, .dark)
+    func testMissedHoverExitAndReentry() async throws {
+        let model = FlowbarModel()
+        model.reconcilePointer(true)
+        XCTAssertTrue(model.hovering)
+        model.reconcilePointer(false)
+        XCTAssertTrue(model.hovering, "Keep buttons open while the pointer briefly crosses a gap")
+        model.reconcilePointer(true)
+        try await Task.sleep(for: .milliseconds(430))
+        XCTAssertTrue(model.hovering)
+        model.reconcilePointer(false)
+        try await Task.sleep(for: .milliseconds(430))
+        XCTAssertFalse(model.hovering)
     }
 }
 

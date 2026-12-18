@@ -34,6 +34,8 @@ final class MeetingStore: ObservableObject {
     func rename(_ id: UUID, to draft: String?) {
         guard let title = draft?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return }
         edit(id, \.title, text: title)
+        edit(id, \.titleSource, text: .manual)
+        edit(id, \.autoTitle, text: nil)
         flush(id)
     }
 

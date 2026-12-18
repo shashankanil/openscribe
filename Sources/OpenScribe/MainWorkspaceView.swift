@@ -385,10 +385,15 @@ private struct CaptureDock: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !controller.setupReadiness.canDictate && !controller.isDictationBusy && !meetings.occupiesCapture {
-                setupNeeded
-            } else if meetings.occupiesCapture {
+            // A meeting and a dictation each keep their own controls, so both can run at once.
+            if meetings.occupiesCapture {
                 meeting
+                if controller.isDictationBusy || phase == .ready || controller.setupReadiness.canDictate {
+                    Rectangle().fill(FlowTheme.line).frame(height: 1)
+                }
+            }
+            if !controller.setupReadiness.canDictate && !controller.isDictationBusy {
+                if !meetings.occupiesCapture { setupNeeded }
             } else if phase == .recording {
                 recording
             } else if processing {
@@ -437,9 +442,16 @@ private struct CaptureDock: View {
                     }
                 }
             }
-            .buttonStyle(.flow(.primary, fullWidth: true))
-            .disabled(controller.isDictationBusy)
-            .help("Saves to today’s note. Use the shortcut to dictate into any app.")
+            .buttonStyle(.flow(meetings.occupiesCapture ? .secondary : .primary, fullWidth: true))
+            .disabled(!controller.canStartDictation)
+            .help(meetings.occupiesCapture ? "Dictate beside the meeting; it keeps recording. Saves to today’s note."
+                                           : "Saves to today’s note. Use the shortcut to dictate into any app.")
+            if !meetings.occupiesCapture { meetingAndScreenshot }
+        }
+    }
+
+    private var meetingAndScreenshot: some View {
+        Group {
             HStack(spacing: 6) {
                 Button { controller.startMeeting() } label: { Label("Meeting", systemImage: "person.2.wave.2") }
                     .buttonStyle(.flow(.secondary, size: .small, fullWidth: true))
@@ -472,7 +484,12 @@ private struct CaptureDock: View {
             HStack(spacing: 6) {
                 Button { controller.finishCapture() } label: { Label("Stop & save", systemImage: "stop.fill") }
                     .buttonStyle(.flow(.primary, fullWidth: true))
-                FlowIconButton(symbol: "xmark", help: "Cancel recording") { controller.cancelCapture() }
+                    .help("Finish this dictation. A meeting keeps recording.")
+                FlowIconButton(symbol: "xmark", help: "Cancel dictation") { controller.cancelCapture() }
+                if !meetings.occupiesCapture {
+                    FlowIconButton(symbol: "person.2.wave.2", help: "Start a meeting beside this dictation") { controller.startMeeting() }
+                        .disabled(!controller.canStartMeeting)
+                }
             }
         }
     }

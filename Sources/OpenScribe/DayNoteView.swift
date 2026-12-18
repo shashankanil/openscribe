@@ -87,7 +87,7 @@ struct DayNoteView: View {
         HStack(spacing: 8) {
             QuickAction(symbol: "mic.fill", title: "Dictate", shortcut: controller.settings.dictationHint) {
                 controller.startCapture()
-            }.disabled(controller.isDictationBusy || controller.meetings.occupiesCapture || !controller.setupReadiness.canDictate)
+            }.disabled(!controller.canStartDictation || !controller.setupReadiness.canDictate) // A running meeting doesn't block it.
             QuickAction(symbol: "person.2.wave.2.fill", title: controller.meetings.activeID == nil ? "Meeting" : "Open meeting",
                         shortcut: controller.settings.shortcut(for: .meeting)?.display) {
                 if let active = controller.meetings.activeID { controller.openMeeting(active) } else { controller.startMeeting() }

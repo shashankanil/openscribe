@@ -5,6 +5,13 @@ public struct ContextLibrary: Sendable {
     /// Extra per-meeting facts that are not part of the normalized document.
     public struct MeetingInfo: Equatable, Sendable {
         public var status: String
+        /// Structured summary parts (decisions, action items with owner/due/status, topics). Local tools only.
+        public var highlights: MeetingHighlights? = nil
+        /// The user rewrote the summary by hand; it wins over `highlights` where they disagree.
+        public var summaryEdited = false
+        public init(status: String, highlights: MeetingHighlights? = nil, summaryEdited: Bool = false) {
+            self.status = status; self.highlights = highlights; self.summaryEdited = summaryEdited
+        }
     }
 
     public let root: URL
@@ -76,14 +83,19 @@ public final class ContextLibraryCache {
 
     private struct MeetingEntry {
         var stamp: Stamp
+        var insightsStamp: Stamp?
         var document: ContextDocument?
         var status: String
         var recording: ContextAttachment?
         var warning: String?
+        var stored: StoredMeeting?
+        var insights: StoredInsights?
     }
 
     private var notes: NotesEntry?
     private var meetings: [String: MeetingEntry] = [:]
+    private var statuses: [String: (status: String, ticket: String?)] = [:]
+    private var statusesStamp: Stamp?
     private var lastLibrary: ContextLibrary?
     private var lastSignature: [String: Stamp] = [:]
     private var lastIndex: SearchIndex?
@@ -121,6 +133,14 @@ public final class ContextLibraryCache {
         var meetingDocuments: [ContextDocument] = []
         var info: [String: ContextLibrary.MeetingInfo] = [:]
         let directories = (try? fm.contentsOfDirectory(at: meetingsRoot, includingPropertiesForKeys: nil)) ?? []
+        // Action item status (ticked off, resolved later) and ticket links live in meeting memory.
+        let memoryURL = root.appendingPathComponent("MeetingMemory/memory.json")
+        let memoryStamp = Self.stamp(memoryURL)
+        if let memoryStamp { signature[memoryURL.path] = memoryStamp }
+        if memoryStamp != statusesStamp {
+            statuses = memoryStamp == nil ? [:] : (StoredMemoryStatuses.load(memoryURL)?.byRef ?? [:])
+            statusesStamp = memoryStamp
+        }
         for directory in directories {
             guard let uuid = UUID(uuidString: directory.lastPathComponent) else { continue }
             let url = directory.appendingPathComponent("meeting.json")
@@ -128,14 +148,22 @@ public final class ContextLibraryCache {
             let key = uuid.uuidString
             seen.insert(key)
             signature[url.path] = stamp
+            let insightsURL = directory.appendingPathComponent("ai/insights.json")
+            let insightsStamp = Self.stamp(insightsURL)
+            if let insightsStamp { signature[insightsURL.path] = insightsStamp }
             if meetings[key]?.stamp != stamp {
                 meetings[key] = Self.loadMeeting(url, directoryID: key, stamp: stamp)
+            }
+            if meetings[key]?.insightsStamp != insightsStamp {
+                meetings[key]?.insightsStamp = insightsStamp
+                meetings[key]?.insights = insightsStamp == nil ? nil : Self.loadInsights(insightsURL)
             }
             guard let entry = meetings[key] else { continue }
             if let warning = entry.warning { warnings.append(warning) }
             if let document = entry.document {
                 meetingDocuments.append(document)
-                info[document.id] = .init(status: entry.status)
+                info[document.id] = .init(status: entry.status, highlights: Self.highlights(entry, id: document.id, statuses: statuses),
+                                          summaryEdited: entry.stored?.editedSummary != nil)
                 if let recording = entry.recording { attachments[document.id] = [recording] }
             }
         }
@@ -187,6 +215,23 @@ public final class ContextLibraryCache {
         }
     }
 
+    private static func loadInsights(_ url: URL) -> StoredInsights? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(StoredInsights.self, from: data)
+    }
+
+    /// The agent summary when it exists and the meeting isn't still being transcribed, else the
+    /// language-model summary.
+    private static func highlights(_ entry: MeetingEntry, id: String, statuses: [String: (status: String, ticket: String?)]) -> MeetingHighlights? {
+        // The app deletes insights.json when the transcript is edited, so one that's present matches the transcript.
+        if let insights = entry.insights {
+            let highlights = MeetingHighlights.from(insights, meetingID: id, statuses: statuses)
+            if !highlights.isEmpty { return highlights }
+        }
+        guard let stored = entry.stored, let summary = stored.summary else { return nil }
+        return MeetingHighlights.from(summary, segments: stored.segments)
+    }
+
     private static func loadMeeting(_ url: URL, directoryID: String, stamp: Stamp) -> MeetingEntry {
         do {
             let meeting = try JSONDecoder().decode(StoredMeeting.self, from: Data(contentsOf: url))
@@ -199,7 +244,7 @@ public final class ContextLibraryCache {
             let recording = AttachmentScanner.recording(meetingDirectory: url.deletingLastPathComponent(), documentID: directoryID,
                                                         status: meeting.status, title: document.title,
                                                         createdAt: document.createdAt, duration: meeting.duration)
-            return MeetingEntry(stamp: stamp, document: document, status: meeting.status, recording: recording, warning: nil)
+            return MeetingEntry(stamp: stamp, document: document, status: meeting.status, recording: recording, warning: nil, stored: meeting)
         } catch {
             return MeetingEntry(stamp: stamp, document: nil, status: "", recording: nil,
                                 warning: "Could not read Meetings/\(directoryID)/meeting.json: \(error.localizedDescription)")

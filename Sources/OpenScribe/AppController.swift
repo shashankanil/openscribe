@@ -181,6 +181,20 @@ final class AppController: ObservableObject {
 
     var isDictationBusy: Bool { startTask != nil || processingTask != nil || capturePhase == .recording }
 
+    /// Dictation and meetings each have their own recorder, shortcut, cancel and finish, so either can start
+    /// while the other is running.
+    var captureAvailability: CaptureAvailability {
+        CaptureAvailability(dictationBusy: isDictationBusy, pasting: pasteLastTask != nil,
+                            meetingActive: meetings.activeID != nil, meetingBusy: meetings.isBusy)
+    }
+    var canStartDictation: Bool { captureAvailability.canStartDictation }
+    /// A dictation is starting, recording or being processed while a meeting records (or pauses, or saves).
+    var isDictatingDuringMeeting: Bool { isDictationBusy && meetings.occupiesCapture }
+    /// Dictation chimes would land in a meeting's microphone and system-audio recording, so they stay quiet then.
+    private var dictationSoundsOn: Bool {
+        CaptureAvailability.playsDictationSound(enabled: settings.interactionSounds, meetingRecording: meetings.isRecording)
+    }
+
     var settings: AppSettings { store.settings }
     var notes: [VoiceNote] { store.notes }
     private var idleHint: String { settings.dictationHint.map { "\($0) to speak" } ?? "Click to dictate" }
@@ -269,10 +283,7 @@ final class AppController: ObservableObject {
     }
 
     func startCapture(target: NSRunningApplication? = nil, phone: PhoneTalkSession? = nil) {
-        guard !meetings.occupiesCapture else {
-            showTransientError("Finish the meeting recording before starting dictation.")
-            return
-        }
+        // A running meeting doesn't block dictation: it records on its own recorder and keeps going.
         guard startTask == nil, processingTask == nil, pasteLastTask == nil, capturePhase != .recording else { return }
         readyTask?.cancel()
         readyTask = nil
@@ -342,7 +353,7 @@ final class AppController: ObservableObject {
                 }
                 try Task.checkCancellation()
                 guard captureGeneration == generation else { return }
-                if settings.interactionSounds { sounds.play(.start) }
+                if dictationSoundsOn { sounds.play(.start) }
                 if let phone { phoneTalkTarget = (recordingSourceApplication, settings.pasteIntoFocusedApp && !onboardingVisible
                                                       && recordingSourceBundleIdentifier != nil) }
                 capturePhase = .recording
@@ -404,7 +415,7 @@ final class AppController: ObservableObject {
         }
         do {
             let result = try recorder.stop()
-            if settings.interactionSounds { sounds.play(.stop) }
+            if dictationSoundsOn { sounds.play(.stop) }
             let sourceApplication = recordingSourceApplication
             let sourceBundleIdentifier = recordingSourceBundleIdentifier
             recordingSourceApplication = nil
@@ -475,7 +486,7 @@ final class AppController: ObservableObject {
     }
 
     func retryFailedRecording() {
-        guard !isDictationBusy, !meetings.occupiesCapture, let job = recovery.jobs.first else { return }
+        guard !isDictationBusy, let job = recovery.jobs.first else { return }
         do {
             // Stable note IDs make recovery safe even if the process died after saving the note.
             if store.hasPersistedNote(job.id) {
@@ -816,7 +827,7 @@ final class AppController: ObservableObject {
             talkKey = .locked
             handsFree = true
             captureHint = "Hands-free · press again to finish"
-            if settings.interactionSounds { sounds.play(.start) }
+            if dictationSoundsOn { sounds.play(.start) }
         case .idle, .holding:
             if capturePhase == .recording || startTask != nil {
                 finishCapture() // Started some other way; this press ends it.
@@ -1288,9 +1299,10 @@ final class AppController: ObservableObject {
         currentTranscript = DictionaryPass.correct(text, using: job.settings)
     }
 
+    /// Live words beside the Flowbar while dictating, by shortcut, push to talk or button, meeting or not.
     var showsLiveDictation: Bool {
-        capturePhase == .recording && settings.showDictationPreview && settings.dictationLiveTranscription
-            && !currentTranscript.isEmpty && !noticeVisible && meetings.shortMeeting == nil
+        CaptureAvailability.showsLiveDictationText(phase: capturePhase, settings: settings, transcript: currentTranscript,
+                                                   noticeVisible: noticeVisible, shortMeetingPending: meetings.shortMeeting != nil)
     }
 
     /// The Flowbar is visible while anything is happening, and when idle if the user keeps it on screen.
@@ -1325,7 +1337,13 @@ final class AppController: ObservableObject {
     /// Keeps the Flowbar on screen and opens it briefly so it's easy to find.
     func revealFlowbar() {
         if !settings.showOverlayWhenIdle { updateSettings { $0.showOverlayWhenIdle = true } }
-        refreshOverlay(reposition: true)
+        // A window server can lose a panel even while AppKit still reports it visible.
+        // Explicit recovery creates a fresh panel and hover trackers on the current display.
+        guard !screenshotInProgress else { return }
+        overlayPanel?.orderOut(nil)
+        overlayPanel?.close()
+        overlayPanel = OverlayPanel(controller: self)
+        overlayPanel?.show()
         overlayPanel?.revealOnCurrentDisplay()
     }
 
@@ -1354,7 +1372,7 @@ final class AppController: ObservableObject {
 
     // MARK: - Meetings
 
-    var canStartMeeting: Bool { meetings.activeID == nil && !meetings.isBusy && !isDictationBusy }
+    var canStartMeeting: Bool { captureAvailability.canStartMeeting }
 
     func toggleMeeting() {
         if meetings.activeID != nil { meetings.finish() } else { startMeeting() }
@@ -1362,10 +1380,7 @@ final class AppController: ObservableObject {
 
     /// Starts immediately with the saved sources. The meeting can be renamed afterwards.
     func startMeeting(title: String = "") {
-        guard !isDictationBusy else {
-            showTransientError("Finish your dictation before starting a meeting.")
-            return
-        }
+        // A dictation in progress keeps recording on its own recorder; the meeting starts beside it.
         guard meetings.activeID == nil, !meetings.isBusy else { return }
         permissions.refresh()
         guard !credential(for: .speech).isEmpty || !(settings.meetingLiveTranscription || settings.meetingSummarize) else {
@@ -1375,7 +1390,7 @@ final class AppController: ObservableObject {
         meetings.start(title: title, microphone: settings.meetingMicrophone || !settings.meetingSystemAudio,
                        systemAudio: settings.meetingSystemAudio, settings: settings,
                        summarizeOnStop: settings.meetingSummarize, liveTranscription: settings.meetingLiveTranscription)
-        if meetings.activeID != nil, settings.interactionSounds { sounds.play(.start) }
+        if meetings.activeID != nil, settings.interactionSounds, capturePhase != .recording { sounds.play(.start) }
     }
 
     // MARK: - Meeting notes window
@@ -1532,6 +1547,27 @@ struct NoteFocus: Equatable {
     var target: Target
 }
 
+/// Which captures can start now. Dictation and meetings are independent; each only waits for itself.
+struct CaptureAvailability: Equatable {
+    var dictationBusy: Bool
+    var pasting: Bool
+    var meetingActive: Bool
+    var meetingBusy: Bool
+
+    var canStartDictation: Bool { !dictationBusy && !pasting }
+    var canStartMeeting: Bool { !meetingActive && !meetingBusy }
+
+    static func playsDictationSound(enabled: Bool, meetingRecording: Bool) -> Bool { enabled && !meetingRecording }
+
+    /// Whether live dictation text is shown. `showLiveDictationText` only hides or shows it; the words come from
+    /// `dictationLiveTranscription`, and the saved note is the same either way.
+    static func showsLiveDictationText(phase: CapturePhase, settings: AppSettings, transcript: String,
+                                       noticeVisible: Bool, shortMeetingPending: Bool) -> Bool {
+        phase == .recording && settings.showLiveDictationText && settings.dictationLiveTranscription
+            && !transcript.isEmpty && !noticeVisible && !shortMeetingPending
+    }
+}
+
 enum CredentialKey: String {
     case speech = "speech-api-key"
     case languageModel = "language-model-api-key"
@@ -1597,7 +1633,6 @@ extension AppController {
 
 extension AppController: PhoneTalkHandler {
     func phoneTalkStarted(session: PhoneTalkSession) -> String? {
-        if meetings.occupiesCapture { return "Finish the meeting recording on the Mac first." }
         if isDictationBusy || pasteLastTask != nil { return "The Mac is already dictating." }
         if credential(for: .speech).isEmpty { return "Add a speech API key in OpenScribe on the Mac." }
         phoneTalk = session
@@ -1645,7 +1680,6 @@ extension AppController: PhoneTalkHandler {
     }
 
     func phoneTextTalkStarted(session: PhoneTalkSession) -> String? {
-        if meetings.occupiesCapture { return "Finish the meeting recording on the Mac first." }
         if isDictationBusy || pasteLastTask != nil { return "The Mac is already dictating." }
         readyTask?.cancel()
         readyTask = nil

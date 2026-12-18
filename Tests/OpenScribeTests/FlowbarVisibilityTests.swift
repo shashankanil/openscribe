@@ -41,10 +41,31 @@ final class FlowbarVisibilityTests: XCTestCase {
         panel.orderOut(nil)
         panel.checkVisibility()
         XCTAssertTrue(panel.isVisible)
+        panel.alphaValue = 0
+        panel.ignoresMouseEvents = true
+        panel.contentView?.isHidden = true
+        panel.level = .normal
+        panel.checkVisibility()
+        XCTAssertEqual(panel.alphaValue, 1)
+        XCTAssertFalse(panel.ignoresMouseEvents)
+        XCTAssertFalse(try XCTUnwrap(panel.contentView).isHidden)
+        XCTAssertEqual(panel.level, .statusBar)
         app.hideFlowbar()
         panel.orderOut(nil)
         panel.checkVisibility()
         XCTAssertFalse(panel.isVisible)
+    }
+
+    @MainActor
+    func testSameNameAndDisconnectedDisplays() throws {
+        let screens = [("Display", "b"), ("Display", "a")]
+        var placement = FlowbarPlacement(screen: "Display", x: 0.7, y: 0.6)
+        XCTAssertNil(OverlayPanel.pinnedScreenIndex(placement, screens: screens))
+        XCTAssertEqual(OverlayPanel.pinnedScreenIndex(placement, screens: [screens[0]]), 0)
+        placement.displayUUID = "a"
+        XCTAssertEqual(OverlayPanel.pinnedScreenIndex(placement, screens: screens), 1)
+        XCTAssertNil(OverlayPanel.pinnedScreenIndex(placement, screens: [screens[0]]))
+        XCTAssertEqual(try JSONDecoder().decode(FlowbarPlacement.self, from: JSONEncoder().encode(placement)), placement)
     }
 
     func testQuickPanelClosesOnEscapeAndClicksAway() {

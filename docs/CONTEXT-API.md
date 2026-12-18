@@ -44,11 +44,13 @@ Both servers, and the sync API, use one shape:
 | `list_recent` | `kind` (optional), `days` (default 7), `limit` (default 20) | Recent documents, newest first, without transcripts. Remote previews contain up to 300 characters. |
 | `get_meeting` | `id`, `includeTranscript` (default false) | Meeting title, date, duration, summary, action items, notes, optionally transcript. |
 | `list_action_items` | `days` (default 14) | Action items from meeting summaries with meeting id/title/date. |
-| `list_decisions` | optional `query`, `days` (90), `limit` (5) | Remote only. Decision bullets in the first 32,000 characters of up to 100 matching meeting summaries. Up to ten decisions per meeting. |
+| `list_meetings` | optional `query`, `days`, `limit` | Local meeting dates, duration, status and available sections. |
+| `get_transcript` | `id`, optional `from`, `to`, `query`, `context`, `cursor` | Local timestamped passages and a continuation cursor. |
+| `list_decisions` | optional `query`, `days`, `limit` | Local accepts an optional `meetingId`. Remote returns decision bullets in the first 32,000 characters of up to 100 matching meeting summaries. Up to ten decisions per meeting. |
 | `recall_meetings` | `query`, `days` (90), `limit` (5) | Remote only. Dated summary excerpts and up to five action items per meeting. No local memory index or vault is uploaded. |
 | `get_attachment` | `documentId`, `id` | One screenshot or recording (remote server only, see Attachments). |
 
-Every tool is read-only (`annotations.readOnlyHint: true`). Server name `openscribe` (remote server version `0.3.0`). Large transcripts are truncated at ~60k characters with a note telling the model to call `get_meeting` for a narrower result.
+Every tool is read-only (`annotations.readOnlyHint: true`). Server name `openscribe` (remote server version `0.3.0`). The remote `get_meeting` tool returns up to 60,000 UTF-16 code units of transcript per request. With `includeTranscript: true`, pass the returned `nextTranscriptOffset` as `transcriptOffset` on the next request until it is null. Treat offsets as opaque. On the local server use `get_transcript` with its returned cursor.
 
 ## Attachments (remote server)
 

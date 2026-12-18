@@ -423,3 +423,41 @@ describe("remote MCP over OAuth", () => {
     expect((await rpc(tokenB, searchCall)).status).toBe(200);
   });
 });
+
+describe("encrypted meeting links", () => {
+  const id = crypto.randomUUID();
+  const path = "/api/v1/shares/" + id;
+  const put = { method: "PUT", body: btoa("stand-in for a sealed meeting snapshot") };
+  it("requires an app token, checks the envelope, and isolates link rotation and revocation", async () => {
+    const a = await seedUserWithToken(env.DB, "a");
+    const b = await seedUserWithToken(env.DB, "b");
+    expect((await call(path, put)).status).toBe(401);
+    expect((await call(path, bearer(a, { ...put, body: "<script>plaintext</script>" }))).status).toBe(400);
+    expect((await call(path, bearer(a, { ...put, body: "A".repeat(1500004) }))).status).toBe(413);
+    const create = async (token: string) => {
+      const res = await call(path, bearer(token, put));
+      expect(res.status).toBe(200);
+      const { slug, expires } = await res.json<{ slug: string; expires: number }>();
+      expect(expires).toBeGreaterThan(Date.now() + 6 * 86400000);
+      expect(slug).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      return "/share/" + slug;
+    };
+    const first = await create(a);
+    const other = await create(b);
+    const next = await create(a);
+    expect((await call(first)).status).toBe(404);
+    const viewer = await call(next);
+    expect(viewer.status).toBe(200);
+    expect(viewer.headers.get("Content-Security-Policy")).toContain("default-src 'none'");
+    expect(viewer.headers.get("Cache-Control")).toContain("no-store");
+    const html = await viewer.text();
+    expect(html).toContain(put.body);
+    expect(html).not.toContain("stand-in");
+    expect(html).not.toContain(id);
+    expect((await call(path, bearer(b, { method: "DELETE" }))).status).toBe(200);
+    expect((await call(other)).status).toBe(404);
+    expect((await call(next)).status).toBe(200);
+    await env.DB.prepare("UPDATE meeting_shares SET expires_at=0").run();
+    expect((await call(next)).status).toBe(404);
+  });
+});

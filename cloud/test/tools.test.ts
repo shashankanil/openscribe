@@ -125,6 +125,20 @@ describe("list_recent", () => {
 });
 
 describe("get_meeting", () => {
+  it("pages through the entire transcript, including emoji at page boundaries", async () => {
+    const transcript = "x".repeat(TRANSCRIPT_CHAR_LIMIT - 1) + "🎤 Final point";
+    const args = { id: "paged", includeTranscript: true };
+    await upsertDocuments(env.DB, A, [makeDoc({ id: args.id, kind: "meeting", transcript })]);
+    const first = await getMeeting(env.DB, A, args);
+    expect(first.text).not.toContain("Final point");
+    const transcriptOffset = first.structured.nextTranscriptOffset!;
+    const second = await getMeeting(env.DB, A, { ...args, transcriptOffset });
+    expect(second.structured.nextTranscriptOffset).toBeNull();
+    expect(first.structured.transcript! + second.structured.transcript!).toBe(transcript);
+    expect(second.text).toContain("🎤 Final point");
+    await expect(getMeeting(env.DB, A, { id: args.id, transcriptOffset })).rejects.toThrow(/Invalid/);
+    await expect(getMeeting(env.DB, B, { ...args, transcriptOffset })).rejects.toThrow(/No meeting/);
+  });
   it("returns meeting details and the transcript only on request", async () => {
     const without = await getMeeting(env.DB, A, { id: "a-meeting" }, media(A));
     expect(without.structured).toMatchObject({ title: "Design sync", durationSeconds: 1830, notes: "Remember to share the Figma file." });

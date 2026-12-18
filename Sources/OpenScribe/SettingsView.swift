@@ -119,13 +119,12 @@ struct SettingsView: View {
                     FlowRowDivider()
                     toggleRow("Paste into the focused app", detail: "Recordings started here are saved to Notes.", symbol: "text.cursor", key: \.pasteIntoFocusedApp)
                     FlowRowDivider()
-                    toggleRow("Recording sounds", symbol: "speaker.wave.1", key: \.interactionSounds)
+                    toggleRow("Recording sounds", detail: "Quiet while a meeting is recording.", symbol: "speaker.wave.1", key: \.interactionSounds)
                 }.id(SettingsTopic.recording)
+                liveDictationGroup
                 SettingsDetails(topic: .flowbar, symbol: "waveform", summary: controller.settings.showOverlayWhenIdle ? "Visible when idle · Position and placement" : "Hidden when idle · Position and placement") {
-                    FlowSettingsGroup(footer: "Drag the Flowbar anywhere on screen. It snaps to the center and edges and remembers where you leave it.") {
+                    FlowSettingsGroup(footer: "Presets follow the pointer between displays. Drag the Flowbar to pin it to one display.") {
                         toggleRow("Keep on screen when idle", detail: "Hover it for dictation, meetings, and screenshots.", symbol: "waveform", key: \.showOverlayWhenIdle)
-                        FlowRowDivider()
-                        toggleRow("Show live dictation", detail: "Display the latest words beside the Flowbar while you speak.", symbol: "captions.bubble", key: \.showDictationPreview)
                         FlowRowDivider()
                         FlowSettingsRow(title: "Can’t find it?", symbol: "scope") {
                             Button("Show me") { controller.revealFlowbar() }.buttonStyle(.flowSecondary)
@@ -180,6 +179,28 @@ struct SettingsView: View {
             }
             .flowPageBody()
         }
+    }
+
+    /// What dictation shows while you speak. Only the display: the saved note is the same either way.
+    private var liveDictationGroup: some View {
+        let streaming = controller.settings.dictationLiveTranscription
+        return FlowSettingsGroup(title: "Live dictation", footer: streaming
+                                 ? "Applies to the dictation shortcut, push to talk and the Dictate buttons, during meetings too. Meeting transcripts have their own setting."
+                                 : "Live transcription is off, so words appear when you stop. Turn it on in API & Models.") {
+            FlowSettingsRow(title: "Show live transcript while dictating",
+                            detail: "The latest words appear beside the Flowbar as you speak.", symbol: "captions.bubble") {
+                Toggle("Show live transcript while dictating", isOn: settingBinding(\.showLiveDictationText))
+                    .labelsHidden().toggleStyle(.switch)
+            }
+            .disabled(!streaming)
+            if !streaming {
+                FlowRowDivider()
+                FlowSettingsRow(title: "Live transcription", detail: "Transcribe while you speak.", symbol: "waveform") {
+                    Button("Open") { controller.openSettings(.live) }.buttonStyle(.flowSecondary)
+                }
+            }
+        }
+        .id(SettingsTopic.liveDictation)
     }
 
     private func toggleRow(_ title: String, detail: String? = nil, symbol: String, key: WritableKeyPath<AppSettings, Bool>) -> some View {

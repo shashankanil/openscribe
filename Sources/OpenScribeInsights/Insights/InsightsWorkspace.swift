@@ -67,6 +67,7 @@ public enum InsightsPrompt {
         Return exactly this shape (schemaVersion 1):
         {
           "language": {"primary": "en", "others": ["hi"]},
+          "title": "3-6 word title naming what the meeting was about, e.g. \"Pro tier pricing and launch date\"",
           "overview": "2-3 sentences for someone who missed the meeting: the main outcome, decisions with numbers, and who owns what by when",
           "keyQuote": {"text": "one short verbatim line that captures the meeting", "speaker": "name or SpeakerId", "at": 552.0,
                        "translation": "English rendering if the line is not in English, else null"} | null,
@@ -88,6 +89,9 @@ public enum InsightsPrompt {
         }
 
         Rules:
+        - Title: name the main subject or outcome in 3-6 words, in sentence case, without the date, quotes or a trailing period.
+          Never just "Meeting", "Call", "Sync" or "Discussion", and never include a redaction placeholder such as [phone 1].
+          Suggest one even when the meeting already has a title; OpenScribe decides whether to use it.
         - Topics cover the whole meeting in order, without gaps or overlaps, and are specific ("Pricing for Pro tier", not "Discussion").
         - Every decision, action item and question cites at least one segmentId from the transcript. Never invent facts, owners or dates.
         - A decision is only an explicit agreement or choice. Proposals and opinions are not decisions.

@@ -383,6 +383,34 @@ final class MeetingIntelligence: ObservableObject {
         return created
     }
 
+    // MARK: - Titles
+
+    /// The suggested title to offer for a meeting whose own title was kept (manual, calendar, imported),
+    /// or nil when there's none or it is already the title.
+    func titleSuggestion(for id: UUID) -> String? { meetings.store.record(id)?.pendingTitleSuggestion }
+
+    /// The user chose the suggested title. It becomes their title, so later summaries won't change it.
+    func useSuggestedTitle(_ id: UUID) {
+        guard var record = meetings.store.record(id), record.acceptTitleSuggestion() else { return }
+        do { try meetings.store.save(record) } catch { return } // save publishes storageError
+        renameInMemory(record)
+    }
+
+    /// Memory and the decision log carry the meeting title; keep them in step after a rename.
+    private func renameInMemory(_ record: MeetingRecord) {
+        let id = record.id.uuidString
+        try? memoryStore.update { memory in
+            for index in memory.items.indices where memory.items[index].meetingID == id { memory.items[index].meetingTitle = record.title }
+            for index in memory.decisions.indices where memory.decisions[index].meetingID == id { memory.decisions[index].meetingTitle = record.title }
+            for t in memory.threads.indices {
+                for o in memory.threads[t].occurrences.indices where memory.threads[t].occurrences[o].meetingID == id {
+                    memory.threads[t].occurrences[o].meetingTitle = record.title
+                }
+            }
+        }
+        insightsRevision += 1
+    }
+
     func ticket(for ref: String) -> MeetingMemory.TicketRef? { memoryStore.load().items.first { $0.ref == ref }?.ticket }
 
     func memoryItem(_ ref: String) -> MeetingMemory.Item? { memoryStore.load().items.first { $0.ref == ref } }
@@ -542,6 +570,8 @@ final class MeetingIntelligence: ObservableObject {
             return
         }
         record.agentSummary = insights.document
+        // Only a default (or an earlier suggested) title is replaced; manual, calendar and imported titles stay.
+        record.receiveTitleSuggestion(insights.suggestedTitle)
         try meetings.store.save(record)
         try memoryStore.update { $0.ingest(meetingID: id, title: record.title, date: record.createdAt, invitees: record.invitees ?? [], insights: insights) }
         if let store = settings().intelligence.decisionStore {

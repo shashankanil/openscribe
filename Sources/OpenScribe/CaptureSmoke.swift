@@ -41,7 +41,17 @@ enum CaptureSmoke {
         } catch { return finish("capture-failure start: \(error.localizedDescription)", 1) }
         let first = recorder.activeDeviceName ?? "?"
         print("recording from \(first)")
-        await pause(2)
+        // Run two independent microphone clients as the meeting and push-to-talk paths do.
+        let dictation = AudioRecorder()
+        do {
+            try await dictation.start(directoryURL: directory.appendingPathComponent("dictation"))
+            await pause(2)
+            let sample = try dictation.stop()
+            guard sample.duration > 1, !sample.chunkURLs.isEmpty, recorder.isRecording else {
+                return finish("capture-failure concurrent dictation lost audio", 1)
+            }
+            print("concurrent dictation saved audio, meeting still running")
+        } catch { return finish("capture-failure concurrent dictation: \(error.localizedDescription)", 1) }
 
         guard let source = MicrophoneDevice.resolve(requestedUID: ""), !source.id.isEmpty else {
             return finish("capture-failure the default microphone isn't in the device list", 1)

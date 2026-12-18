@@ -93,7 +93,10 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
             popover.performClose(nil)
             let menu = NSMenu()
-            let status = NSMenuItem(title: controller.capturePhase == .recording ? "● Recording dictation" : controller.meetings.occupiesCapture ? "● Meeting in progress" : "OpenScribe", action: nil, keyEquivalent: "")
+            let dictating = controller.capturePhase == .recording
+            let status = NSMenuItem(title: dictating && controller.meetings.occupiesCapture ? "● Dictating during a meeting"
+                                    : dictating ? "● Recording dictation" : controller.meetings.occupiesCapture ? "● Meeting in progress" : "OpenScribe",
+                                    action: nil, keyEquivalent: "")
             status.isEnabled = false
             menu.addItem(status)
             menu.addItem(.separator())
@@ -113,7 +116,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
             }
             menu.addItem(.separator())
             let capture = action(controller.capturePhase == .recording ? "Finish dictation" : "Start dictation", #selector(toggleCapture))
-            capture.isEnabled = !controller.meetings.occupiesCapture && controller.capturePhase != .transcribing && controller.capturePhase != .cleaning
+            capture.isEnabled = controller.capturePhase == .recording || controller.canStartDictation
             menu.autoenablesItems = false
             menu.addItem(capture)
             let paste = action("Paste latest note", #selector(pasteLast))
@@ -262,6 +265,7 @@ struct QuickPanelView: View {
                         .font(.system(size: 11)).foregroundStyle(FlowTheme.inkMuted)
                 }
                 Spacer()
+                FlowIconButton(symbol: "scope", help: "Show Flowbar on this display") { close(); controller.revealFlowbar() }
                 FlowIconButton(symbol: "house", help: "Home — open Notes") { close(); controller.openWorkspace() }
                 FlowIconButton(symbol: "gearshape", help: "Settings") { close(); controller.openSettings() }
             }
@@ -271,9 +275,12 @@ struct QuickPanelView: View {
                     Button("Stop") { close(); controller.meetings.finish() }.buttonStyle(.flow(.destructive, size: .small))
                         .disabled(controller.meetings.isBusy)
                 }
-            } else if !controller.setupReadiness.canDictate && !controller.isDictationBusy {
-                Text("Connect a provider and allow the microphone to start.").font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted)
-                Button("Finish setup") { close(); controller.showOnboarding() }.buttonStyle(.flow(.primary, size: .large, fullWidth: true))
+            }
+            if !controller.setupReadiness.canDictate && !controller.isDictationBusy {
+                if !controller.meetings.occupiesCapture {
+                    Text("Connect a provider and allow the microphone to start.").font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted)
+                    Button("Finish setup") { close(); controller.showOnboarding() }.buttonStyle(.flow(.primary, size: .large, fullWidth: true))
+                }
             } else {
                 if recording || processing {
                     HStack {
@@ -295,8 +302,9 @@ struct QuickPanelView: View {
                     if recording { controller.finishCapture() } else { controller.toggleCaptureFromQuickPanel() }
                 } label: {
                     Label(recording ? "Stop & save" : processing ? controller.captureHint : "Start dictation", systemImage: recording ? "stop.fill" : "mic.fill")
-                }.buttonStyle(.flow(.primary, size: .large, fullWidth: true)).disabled(processing || controller.isDictationBusy && !recording)
-                if !recording && !processing {
+                }.buttonStyle(.flow(.primary, size: .large, fullWidth: true)).disabled(processing || !recording && !controller.canStartDictation)
+                .help(controller.meetings.occupiesCapture ? "The meeting keeps recording while you dictate." : "")
+                if !controller.meetings.occupiesCapture {
                     HStack(spacing: 8) {
                         Button { close(); controller.startMeeting() } label: { Label("Meeting", systemImage: "person.2.wave.2") }
                             .buttonStyle(.flow(.secondary, fullWidth: true)).disabled(!controller.canStartMeeting)
@@ -309,7 +317,7 @@ struct QuickPanelView: View {
                         }
                         .menuStyle(.button).buttonStyle(.flow(.secondary, fullWidth: true))
                     }
-                    if let hint = controller.settings.dictationHint {
+                    if !recording && !processing, let hint = controller.settings.dictationHint {
                         HStack { FlowKeycaps(shortcut: hint); Text("tap or hold to dictate in any app").font(.system(size: 11)).foregroundStyle(FlowTheme.inkMuted) }
                             .frame(maxWidth: .infinity)
                     }
@@ -323,7 +331,7 @@ struct QuickPanelView: View {
             }
             if controller.hasFailedRecording {
                 FlowBanner(symbol: "arrow.clockwise", tint: FlowTheme.warning, title: "Recording ready to retry") {
-                    Button("Retry") { close(); controller.retryFailedRecording() }.buttonStyle(.flow(.secondary, size: .small)).disabled(controller.isDictationBusy || controller.meetings.occupiesCapture)
+                    Button("Retry") { close(); controller.retryFailedRecording() }.buttonStyle(.flow(.secondary, size: .small)).disabled(controller.isDictationBusy)
                 }
             }
             if !controller.notes.isEmpty {

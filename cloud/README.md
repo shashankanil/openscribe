@@ -1,10 +1,12 @@
 # OpenScribe Cloud
 
-A Cloudflare Worker that handles three jobs:
+OpenScribe Cloud runs on Cloudflare Workers.
 
 1. **Sync API** for the OpenScribe desktop app (`/app/login`, `/api/v1/*`). Sync is opt-in.
 2. **Remote MCP server** at `/mcp` (Streamable HTTP). Claude, ChatGPT and other MCP clients connect with OAuth 2.1 and dynamic client registration. Google is the identity provider.
 3. **Phone Link cloud** (`/api/v1/link/*`): phone tokens, an end-to-end encrypted WebSocket relay between the Mac and its paired phones, and short-lived encrypted clipboard images. The contract is the "OpenScribe Cloud: relay and images" section of [`docs/PHONE-LINK.md`](../docs/PHONE-LINK.md).
+
+4. **Meeting links** let the desktop app publish an encrypted snapshot for seven days without enabling library sync. The viewer decrypts the chosen sections in the browser using the URL fragment.
 
 The binding contract is [`docs/CONTEXT-API.md`](../docs/CONTEXT-API.md): document shape, the tools, the sync endpoints, and attachments.
 
@@ -21,6 +23,8 @@ The binding contract is [`docs/CONTEXT-API.md`](../docs/CONTEXT-API.md): documen
 
 | Route | Purpose |
 |---|---|
+| `PUT` or `DELETE /api/v1/shares/:id` | Create, replace or revoke the signed-in account’s link for a meeting UUID. Requires an app token. |
+| `GET /share/:slug` | Public viewer for an unexpired snapshot. The key stays in the URL fragment. |
 | `GET /` | Landing page that explains how to connect |
 | `POST /mcp` | Remote MCP endpoint. Needs an OAuth bearer token. |
 | `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server` | OAuth discovery |
@@ -105,6 +109,8 @@ If the Worker doesn't exist yet, `wrangler secret put` offers to create it. Answ
 npx wrangler d1 migrations apply openscribe --remote
 npx wrangler deploy
 ```
+
+Meeting links require migration `0004_meeting_shares.sql` and the hourly cleanup trigger in the Worker configuration. The API enforces expiration even if cleanup is delayed. Each account may have 50 active links. A PUT accepts at most 1,500,000 bytes of standard base64 containing the CryptoKit AES-GCM combined box. It returns a random slug and expiry in Unix milliseconds. The Mac app appends the base64url-encoded 256-bit key in the URL fragment. Replacing a link rotates both the slug and the key. Keep full links out of logs.
 
 Upgrading an existing deployment to attachments: create the bucket (step 2), then run the same two commands. `migrations apply` only runs the new `0002_attachments.sql`.
 

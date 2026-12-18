@@ -8,7 +8,6 @@ import SwiftUI
 
 struct OnboardingWelcomeStep: View {
     let nav: OnboardingNavigator
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         OnboardingPage(step: .welcome, centered: true, spacing: 18) {
@@ -31,7 +30,7 @@ struct OnboardingWelcomeStep: View {
             .accessibilityLabel("Example: a sentence typed into a new Mail message")
             OnboardingPill {
                 Circle().fill(OnboardingPalette.pillRecording).frame(width: 7, height: 7)
-                ListeningSquiggle(still: reduceMotion).frame(width: 46, height: 16)
+                Image(systemName: "mic.fill").foregroundStyle(FlowbarLayout.amber)
                 Text("Listening")
             }
             .accessibilityHidden(true)
@@ -42,23 +41,6 @@ struct OnboardingWelcomeStep: View {
         } actions: {
             Button("Get started") { nav.next() }
                 .buttonStyle(.flow(.primary, size: .large)).keyboardShortcut(.defaultAction)
-        }
-    }
-}
-
-/// A voice-like line for the illustration: it follows a gentle, made-up level. Still with Reduce Motion.
-private struct ListeningSquiggle: View {
-    let still: Bool
-
-    var body: some View {
-        if still {
-            FlowSquiggle(color: OnboardingPalette.pillInk, motion: .still, lineWidth: 1.8)
-        } else {
-            TimelineView(.animation(minimumInterval: 1 / 30)) { context in
-                let t = context.date.timeIntervalSinceReferenceDate
-                let level = 0.25 + 0.25 * abs(sin(t * 2.1)) + 0.15 * abs(sin(t * 5.3))
-                FlowSquiggle(level: level, color: OnboardingPalette.pillInk, motion: .live, lineWidth: 1.8)
-            }
         }
     }
 }
@@ -945,8 +927,8 @@ struct OnboardingDoneStep: View {
                     callout("Hover for actions")
                     Spacer()
                     OnboardingPill {
-                        Image(systemName: "mic.fill")
                         Image(systemName: "person.2.wave.2.fill")
+                        Image(systemName: "mic.fill").foregroundStyle(FlowbarLayout.amber)
                         Image(systemName: "camera.viewfinder")
                     }
                     .font(.system(size: 11, weight: .semibold))
@@ -960,7 +942,7 @@ struct OnboardingDoneStep: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(FlowTheme.line, lineWidth: 1))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("The Flowbar sits at the bottom of your screen. Hover it for dictation, meeting and screenshot actions, and drag it anywhere.")
+        .accessibilityLabel("Look for the mic at the edge of your screen. Hover it for dictation, meeting and screenshot actions, and drag it anywhere.")
     }
 
     private func callout(_ text: String) -> some View {

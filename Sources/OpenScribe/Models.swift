@@ -103,11 +103,12 @@ enum LanguageModelProvider: String, Codable, CaseIterable, Identifiable {
 
     var defaultModel: String {
         switch self {
+        // Fast models suit editing. Replacements follow each provider's deprecation notes (see LanguageModelRules).
         case .openRouter: return "openai/gpt-5.6-luna"
-        case .openAI: return "gpt-4o-mini"
-        case .anthropic: return "claude-3-5-haiku-latest"
-        case .google: return "gemini-2.0-flash"
-        case .groq: return "llama-3.3-70b-versatile"
+        case .openAI: return "gpt-6-luna"
+        case .anthropic: return "claude-haiku-5-5"
+        case .google: return "gemini-3.8-flash"
+        case .groq: return "openai/gpt-oss-120b"
         case .custom: return "gpt-4o-mini"
         }
     }
@@ -362,6 +363,13 @@ struct AppSettings: Codable, Equatable {
     var shortcutModifiers: UInt = NSEvent.ModifierFlags.option.rawValue
     var overlayPosition = "right"
     var showDictationPreview = true
+    /// Live words beside the Flowbar while dictating or holding push to talk; dictation only, never meetings.
+    /// Stored as `showDictationPreview`, so saved choices carry over. It only changes what is shown:
+    /// `dictationLiveTranscription` still decides whether audio is transcribed during the recording.
+    var showLiveDictationText: Bool {
+        get { showDictationPreview }
+        set { showDictationPreview = newValue }
+    }
     var dictationMode: DictationMode = .toggle
     var theme: FlowThemeVariant = .system
     /// First shortcut of each action, kept for older builds. `shortcutBindings` is the source of truth.
@@ -438,6 +446,9 @@ struct AppSettings: Codable, Equatable {
         learnSpelledWords = try container.decodeIfPresent(Bool.self, forKey: .learnSpelledWords) ?? true
         correctionModel = try container.decodeIfPresent(String.self, forKey: .correctionModel) ?? ""
         languageModel = try container.decodeIfPresent(String.self, forKey: .languageModel) ?? languageModelProvider.defaultModel
+        // A saved model the provider has shut down would fail every polish; move it to the current equivalent.
+        if let current = LanguageModelRules.replacement(forRetired: languageModel, provider: languageModelProvider) { languageModel = current }
+        if let current = LanguageModelRules.replacement(forRetired: correctionModel, provider: languageModelProvider) { correctionModel = current }
         cleanupEnabled = try container.decodeIfPresent(Bool.self, forKey: .cleanupEnabled) ?? true
         pasteIntoFocusedApp = try container.decodeIfPresent(Bool.self, forKey: .pasteIntoFocusedApp) ?? true
         saveRawAudio = try container.decodeIfPresent(Bool.self, forKey: .saveRawAudio) ?? false
@@ -503,6 +514,7 @@ struct FlowbarPlacement: Codable, Equatable {
     var y: Double
     /// "left" or "right" when docked vertically against a side of the screen.
     var edge: String? = nil
+    var displayUUID: String? = nil
 }
 
 struct NoteCapture: Identifiable, Codable, Hashable {

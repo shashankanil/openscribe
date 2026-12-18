@@ -14,9 +14,6 @@ enum FlowbarMode: Equatable {
 
     @MainActor
     static func current(_ controller: AppController, hovering: Bool) -> FlowbarMode {
-        let meetings = controller.meetings
-        if meetings.activeID != nil, meetings.isRecording || meetings.isPaused { return .meeting(paused: meetings.isPaused, expanded: hovering) }
-        if meetings.occupiesCapture { return .meetingSaving }
         switch controller.capturePhase {
         case .recording: return .dictating
         case .transcribing: return .processing("Transcribing")
@@ -25,6 +22,9 @@ enum FlowbarMode: Equatable {
         case .idle, .failed: break
         }
         if controller.isDictationBusy { return .processing("Starting") }
+        let meetings = controller.meetings
+        if meetings.activeID != nil, meetings.isRecording || meetings.isPaused { return .meeting(paused: meetings.isPaused, expanded: hovering) }
+        if meetings.occupiesCapture { return .meetingSaving }
         if let message = controller.flowbarMessage { return .confirmation(message) }
         return hovering ? .idleExpanded : .idle
     }
@@ -32,16 +32,17 @@ enum FlowbarMode: Equatable {
     /// Length along the pill.
     var width: CGFloat {
         switch self {
-        case .idle: return 48
-        case .idleExpanded: return 150
-        case .dictating, .processing, .meetingSaving: return 88
+        case .idle: return 36
+        case .idleExpanded: return 110
+        case .dictating: return 78
+        case .processing, .meetingSaving: return 52
         case .confirmation: return 52
         case let .meeting(_, expanded): return expanded ? Self.meetingExpanded : Self.meetingCollapsed
         }
     }
 
-    static let meetingCollapsed: CGFloat = 84
-    static let meetingExpanded: CGFloat = 148
+    static let meetingCollapsed: CGFloat = 74
+    static let meetingExpanded: CGFloat = meetingCollapsed + 3 * 32
 
     /// A meeting pill grows from its far end only, so the stop button never moves under the pointer.
     var growsFromTrailingEnd: Bool {
@@ -52,8 +53,8 @@ enum FlowbarMode: Equatable {
     /// How far the pill extends past its resting, centred position toward its leading end.
     var leadingGrowth: CGFloat { growsFromTrailingEnd ? width - Self.meetingCollapsed : 0 }
 
-    /// Thickness of the pill. Idle is a quiet translucent sliver, light enough to find on any background.
-    var height: CGFloat { self == .idle ? 9 : FlowbarLayout.pillHeight }
+    /// Thickness of the pill. Keep the resting mic large enough to click.
+    var height: CGFloat { self == .idle ? 28 : FlowbarLayout.pillHeight }
 }
 
 enum FlowbarDock: String { case none, left, right }
@@ -69,7 +70,10 @@ enum FlowbarLayout {
     static let dockGap: CGFloat = 3
     /// How close to a side the pointer must be for the pill to stand up vertically.
     static let dockReach: CGFloat = 70
-    static let maxWidth: CGFloat = 150
+    static let maxWidth = FlowbarMode.meetingExpanded
+    // The transcript and stop buttons stay pinned as the other three actions appear.
+    static let leadingClearance = maxWidth - FlowbarMode.meetingCollapsed / 2 + edgeMargin
+    static let trailingClearance = FlowbarMode.idleExpanded.width / 2 + edgeMargin
     /// A brief cue that dictation is hands-free.
     static let lockTint = Color(red: 0.55, green: 0.85, blue: 0.65)
     static let ink = Color(red: 0.08, green: 0.09, blue: 0.12)
@@ -85,6 +89,17 @@ final class FlowbarModel: ObservableObject {
     @Published var dock: FlowbarDock = .none
     weak var panel: OverlayPanel?
     private var collapseTask: Task<Void, Never>?
+    private var pointerInside = false
+
+    /// Recover missed tracking events without extending the reveal or collapse delay on every tick.
+    func reconcilePointer(_ inside: Bool) {
+        if inside != pointerInside || (inside && !hovering) { setHovering(inside) }
+    }
+
+    private func settle() {
+        pointerInside = panel?.containsPointer == true
+        if hovering != pointerInside { hovering = pointerInside }
+    }
 
     var vertical: Bool { dock != .none }
 
@@ -94,17 +109,18 @@ final class FlowbarModel: ObservableObject {
         hovering = true
         collapseTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
-            self?.hovering = false
+            self?.settle()
         }
     }
 
     func setHovering(_ inside: Bool) {
+        pointerInside = inside
         collapseTask?.cancel()
         if inside { if !hovering { hovering = true }; return }
         // A short grace period keeps the actions from vanishing as the pointer crosses the edge.
         collapseTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
-            self?.hovering = false
+            self?.settle()
         }
     }
 }
@@ -120,6 +136,10 @@ final class OverlayPanel: NSPanel {
     private var pressEvent: NSEvent?
     private var shrinkTask: Task<Void, Never>?
     private var layoutScheduled = false
+    private var shrinkingTo: CGFloat?
+    private var pendingDisplay: NSRect?
+    private var enteredDisplayAt: TimeInterval = 0
+    fileprivate var containsPointer: Bool { isVisible && frame.contains(NSEvent.mouseLocation) }
     /// How far the window's centre is shifted from the anchor toward the pill's leading end.
     private var leadOffset: CGFloat = 0
 
@@ -134,6 +154,9 @@ final class OverlayPanel: NSPanel {
         backgroundColor = .clear
         hasShadow = false
         canHide = false
+        isFloatingPanel = true
+        worksWhenModal = true
+        acceptsMouseMovedEvents = true
         level = .statusBar
         collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         isMovableByWindowBackground = false
@@ -167,10 +190,34 @@ final class OverlayPanel: NSPanel {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.recover(reposition: false) } }
             .store(in: &subscriptions)
+        // Some window servers miss enter/exit events during a resize or while another app has focus.
+        Timer.publish(every: 0.3, tolerance: 0.06, on: .main, in: .common).autoconnect()
+            .sink { [weak self] _ in
+                guard let self, self.isVisible, self.dragStart == nil else { return }
+                self.model.reconcilePointer(self.containsPointer)
+                self.followDisplayIfNeeded()
+            }.store(in: &subscriptions)
         // Ordering can be lost *after* the Space/display notification, including during login.
         Timer.publish(every: 2, tolerance: 0.4, on: .main, in: .common).autoconnect()
             .sink { [weak self] _ in self?.checkVisibility() }
             .store(in: &subscriptions)
+    }
+
+    /// Presets follow the display in use. Dragging the pill pins it until the user picks a preset.
+    /// Wait for the pointer to settle so crossing a seam never pulls a control out from under a click.
+    private func followDisplayIfNeeded() {
+        guard NSScreen.screens.count > 1, let controller, controller.settings.flowbarPlacement == nil,
+              !controller.screenshotInProgress, let anchor, !model.hovering, NSEvent.pressedMouseButtons == 0,
+              let display = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }),
+              !display.frame.contains(anchor) else { pendingDisplay = nil; return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if pendingDisplay != display.frame {
+            pendingDisplay = display.frame
+            enteredDisplayAt = now
+        } else if now - enteredDisplayAt >= 0.55 {
+            pendingDisplay = nil
+            recover(reposition: true)
+        }
     }
 
     func checkVisibility() {
@@ -183,7 +230,8 @@ final class OverlayPanel: NSPanel {
             resetPlacement()
         }
         let offscreen = !NSScreen.screens.contains { $0.visibleFrame.contains(NSPoint(x: frame.midX, y: frame.midY)) }
-        if anchor == nil || offscreen || !isVisible || !isOnActiveSpace || !occlusionState.contains(.visible) {
+        if anchor == nil || offscreen || !isVisible || !isOnActiveSpace || !occlusionState.contains(.visible)
+            || ignoresMouseEvents || alphaValue < 1 || contentView?.isHidden == true || level != .statusBar {
             recover(reposition: offscreen || anchor == nil)
         } else if !model.hovering && frame.contains(NSEvent.mouseLocation) {
             model.setHovering(true)
@@ -207,8 +255,14 @@ final class OverlayPanel: NSPanel {
     private func recover(reposition: Bool) {
         if reposition { resetPlacement() }
         guard let controller, !controller.screenshotInProgress, controller.flowbarNeeded else { return }
-        if model.hovering { model.setHovering(false) }
+        if isMiniaturized { deminiaturize(nil) }
+        if isVisible && !isOnActiveSpace { orderOut(nil) }
+        ignoresMouseEvents = false
+        alphaValue = 1
+        level = .statusBar
+        contentView?.isHidden = false
         show()
+        model.reconcilePointer(containsPointer)
         if isVisible { orderFrontRegardless() }
     }
 
@@ -278,13 +332,22 @@ final class OverlayPanel: NSPanel {
         let mode = FlowbarMode.current(controller, hovering: model.hovering)
         let target = mode.width + FlowbarLayout.inset * 2
         let lead = mode.leadingGrowth / 2
+        if target == shrinkingTo && isVisible && target < length {
+            place(length: length)
+            placeBubble()
+            return
+        }
         shrinkTask?.cancel()
+        shrinkingTo = nil
         if target >= length || !isVisible {
             place(length: target, lead: lead)
         } else {
             // Let the pill finish shrinking inside the window before the window follows.
+            shrinkingTo = target
             shrinkTask = Task { @MainActor [weak self] in
                 do { try await Task.sleep(nanoseconds: 320_000_000) } catch { return }
+                self?.shrinkingTo = nil
+                guard self?.dragStart == nil else { return }
                 self?.place(length: target, lead: lead)
             }
         }
@@ -377,8 +440,9 @@ final class OverlayPanel: NSPanel {
     @MainActor
     private func restorePlacement(_ settings: AppSettings) {
         if let placement = settings.flowbarPlacement {
-            let screen = NSScreen.screens.first { $0.localizedName == placement.screen } ?? NSScreen.main ?? NSScreen.screens.first
-            if let visible = screen?.visibleFrame {
+            let pinned = Self.pinnedScreenIndex(placement, screens: NSScreen.screens.map { ($0.localizedName, Self.displayUUID($0)) })
+            let display = pinned.map { NSScreen.screens[$0] } ?? screen(containing: NSEvent.mouseLocation)
+            if let visible = display?.visibleFrame {
                 let dock = FlowbarDock(rawValue: placement.edge ?? "") ?? .none
                 setDock(dock)
                 anchor = snapped(NSPoint(x: visible.minX + placement.x * visible.width, y: visible.minY + placement.y * visible.height),
@@ -387,8 +451,8 @@ final class OverlayPanel: NSPanel {
             }
         }
         setDock(.none)
-        guard let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else { return }
-        let halfLength = FlowbarLayout.maxWidth / 2 + FlowbarLayout.edgeMargin + 10
+        guard let visible = Self.visibleFrame(near: NSEvent.mouseLocation) else { return }
+        let halfLength = FlowbarLayout.leadingClearance
         let bottom = visible.minY + FlowbarLayout.edgeGap + FlowbarLayout.pillHeight / 2
         let top = visible.maxY - FlowbarLayout.edgeGap - FlowbarLayout.pillHeight / 2
         switch settings.overlayPosition {
@@ -410,17 +474,32 @@ final class OverlayPanel: NSPanel {
 
     /// Keeps room for the longest state so the pill never shifts when it grows, and pins docked pills to their side.
     private func snapped(_ point: NSPoint, in visible: NSRect, dock: FlowbarDock) -> NSPoint {
-        let halfLength = FlowbarLayout.maxWidth / 2 + FlowbarLayout.edgeMargin
+        let leading = FlowbarLayout.leadingClearance
+        let trailing = FlowbarLayout.trailingClearance
         let halfThickness = FlowbarLayout.pillHeight / 2 + FlowbarLayout.edgeMargin
         switch dock {
         case .left, .right:
             let x = dock == .left ? visible.minX + FlowbarLayout.dockGap + FlowbarLayout.pillHeight / 2
                                   : visible.maxX - FlowbarLayout.dockGap - FlowbarLayout.pillHeight / 2
-            return NSPoint(x: x, y: min(max(point.y, visible.minY + halfLength), visible.maxY - halfLength))
+            return NSPoint(x: x, y: min(max(point.y, visible.minY + trailing), visible.maxY - leading))
         case .none:
-            return NSPoint(x: min(max(point.x, visible.minX + halfLength), visible.maxX - halfLength),
+            return NSPoint(x: min(max(point.x, visible.minX + leading), visible.maxX - trailing),
                            y: min(max(point.y, visible.minY + halfThickness), visible.maxY - halfThickness))
         }
+    }
+
+    private static func displayUUID(_ screen: NSScreen) -> String? {
+        guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+              let uuid = CGDisplayCreateUUIDFromDisplayID(number.uint32Value)?.takeRetainedValue() else { return nil }
+        return CFUUIDCreateString(nil, uuid) as String
+    }
+
+    /// Two external displays can have the same name. Legacy placements fall back to the name
+    /// only when it's unambiguous, otherwise use the pointer's display.
+    static func pinnedScreenIndex(_ placement: FlowbarPlacement, screens: [(name: String, uuid: String?)]) -> Int? {
+        if let uuid = placement.displayUUID { return screens.firstIndex { $0.uuid == uuid } }
+        let matches = screens.indices.filter { screens[$0].name == placement.screen }
+        return matches.count == 1 ? matches.first : nil
     }
 
     private func screen(containing point: NSPoint) -> NSScreen? {
@@ -445,8 +524,9 @@ final class OverlayPanel: NSPanel {
         if let visible = screen(containing: mouse)?.visibleFrame {
             let dock = dock(for: mouse, in: visible)
             if dock != model.dock {
+                let previousLength = length
                 setDock(dock)
-                place(length: length)
+                place(length: previousLength)
             }
         }
         setFrameOrigin(origin(for: frame.size, around: moved))
@@ -478,7 +558,8 @@ final class OverlayPanel: NSPanel {
         controller?.saveFlowbarPlacement(FlowbarPlacement(screen: screen.localizedName,
                                                           x: (target.x - visible.minX) / visible.width,
                                                           y: (target.y - visible.minY) / visible.height,
-                                                          edge: model.dock == .none ? nil : model.dock.rawValue))
+                                                          edge: model.dock == .none ? nil : model.dock.rawValue,
+                                                          displayUUID: Self.displayUUID(screen)))
         layout()
     }
 }
@@ -693,27 +774,27 @@ struct FlowbarView: View {
 
     private var mode: FlowbarMode { FlowbarMode.current(controller, hovering: model.hovering) }
 
-    var body: some View {
-        let mode = mode
+    var body: some View { pill(mode) }
+
+    func pill(_ mode: FlowbarMode) -> some View {
         let vertical = model.vertical
         let idle = mode == .idle
-        HStack(spacing: 8) { content(mode) }
+        return HStack(spacing: 8) { content(mode) }
             .padding(.horizontal, idle ? 6 : 11)
             // Content stays pinned to the stop button while the pill animates its width.
             .frame(width: mode.width, height: mode.height, alignment: mode.growsFromTrailingEnd ? .trailing : .center)
-            // Idle: a dark handle with a light rim, visible on light and dark screens alike.
-            .background(Capsule().fill(idle ? FlowbarLayout.ink.opacity(0.92) : FlowbarLayout.ink))
-            .overlay(Capsule().strokeBorder(idle ? Color.white.opacity(0.78) : .white.opacity(0.13), lineWidth: 1))
+            .background(Capsule().fill(FlowbarLayout.ink))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.095), lineWidth: 1))
             .clipShape(Capsule())
             .environment(\.flowbarUpright, .degrees(vertical ? -90 : 0))
             .rotationEffect(.degrees(vertical ? 90 : 0))
             .frame(width: vertical ? mode.height : mode.width, height: vertical ? mode.width : mode.height)
-            .shadow(color: .black.opacity(idle ? 0 : 0.28), radius: idle ? 0 : 6, y: 2)
+            .shadow(color: .black.opacity(idle ? 0.18 : 0.26), radius: idle ? 3 : 6, y: 2)
             // Docked, every state hugs the screen edge instead of floating at the window's center.
             .padding(model.dock == .left ? .leading : .trailing, model.dock == .none ? 0 : FlowbarLayout.inset)
             // A meeting pill is pinned at its stop-button end while it grows and shrinks.
             .padding(vertical ? .bottom : .trailing, mode.growsFromTrailingEnd ? FlowbarLayout.inset : 0)
-            // The idle sliver is tiny, so the whole window catches the pointer.
+            // Keep the hover region continuous across button gaps and shadow margins.
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment(for: mode))
             .contentShape(Rectangle())
             .onHover { model.setHovering($0) }
@@ -734,35 +815,34 @@ struct FlowbarView: View {
 
     @ViewBuilder private func content(_ mode: FlowbarMode) -> some View {
         switch mode {
-        case .idle:
-            Button { controller.toggleCaptureFromQuickPanel() } label: {
-                Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel("Start dictation")
-        case .idleExpanded:
-            Button { controller.toggleCaptureFromQuickPanel() } label: {
-                FlowSquiggle(color: FlowbarLayout.cream.opacity(0.85), motion: .still)
-                    .frame(width: 34, height: 14).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel("Start dictation")
-            Spacer(minLength: 0)
-            FlowbarButton(symbol: "mic.fill", help: hint("Dictate", .dictate)) { controller.toggleCaptureFromQuickPanel() }
-                .disabled(controller.meetings.occupiesCapture)
-            FlowbarButton(symbol: "person.2.wave.2.fill", help: hint("Start meeting", .meeting)) { controller.startMeeting() }
-                .disabled(!controller.canStartMeeting)
-            ScreenshotMenu(controller: controller, help: hint("Screenshot to today’s note · hold for more", .screenshotArea),
-                           hint: hint)
+        case .idle, .idleExpanded:
+            // Keep the mic under the pointer as the other two actions slide into view.
+            if mode == .idleExpanded {
+                FlowbarButton(symbol: "person.2.wave.2.fill", help: hint("Start meeting", .meeting)) { controller.startMeeting() }
+                    .disabled(!controller.canStartMeeting)
+            }
+            dictateButton
+            if mode == .idleExpanded {
+                ScreenshotMenu(controller: controller, help: hint("Screenshot to today’s note · hold for more", .screenshotArea),
+                               hint: hint)
+            }
         case .dictating:
-            // The line is the whole control: click to finish, Escape to cancel.
             Button { controller.finishCapture() } label: {
-                RecorderSquiggle(recorder: controller.recorder, color: controller.handsFree ? FlowbarLayout.lockTint : FlowbarLayout.cream)
-                    .frame(maxWidth: .infinity).frame(height: 20).contentShape(Rectangle())
+                HStack(spacing: 7) {
+                    if controller.isDictatingDuringMeeting {
+                        Upright { Image(systemName: "person.2.fill").font(.system(size: 10)) }
+                    }
+                    Upright {
+                        Image(systemName: controller.handsFree ? "lock.fill" : "mic.fill")
+                            .foregroundStyle(controller.handsFree ? FlowbarLayout.lockTint : FlowbarLayout.cream)
+                    }
+                    Image(systemName: "stop.circle.fill").foregroundStyle(FlowbarLayout.red)
+                }.font(.system(size: 15)).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(controller.handsFree ? "Hands-free dictation. Click or press the key again to finish."
-                                                     : "Listening. Click to finish, or press Escape to cancel.")
+            .accessibilityLabel(help(mode))
         case .processing, .meetingSaving:
-            FlowSquiggle(color: FlowbarLayout.amber, motion: .flowing)
-                .frame(maxWidth: .infinity).frame(height: 16)
-                .accessibilityLabel(mode == .meetingSaving ? "Saving meeting" : "Transcribing")
+            ProgressView().controlSize(.small).accessibilityLabel(help(mode))
         case let .confirmation(message):
             Upright {
                 Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(FlowbarLayout.amber)
@@ -770,26 +850,28 @@ struct FlowbarView: View {
             .frame(maxWidth: .infinity)
             .accessibilityLabel(message)
         case let .meeting(paused, expanded):
-            // Hovering slides notes and screenshot buttons in from the far end. The line (open notes)
-            // and the stop button keep their exact position, so the pointer never chases them.
+            // Grow away from the transcript and stop buttons so neither can move under a click.
             if expanded {
                 Group {
+                    dictateButton
                     FlowbarButton(symbol: "note.text", help: "Meeting notes") { controller.showMeetingNotes() }
                     ScreenshotMenu(controller: controller, help: hint("Screenshot into this meeting · hold for more", .screenshotArea),
                                    hint: hint)
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.7)))
             }
-            Button { controller.showMeetingNotes(transcript: true) } label: {
-                RecorderSquiggle(recorder: controller.meetings.microphone, color: FlowbarLayout.cream.opacity(paused ? 0.4 : 1),
-                                 motion: paused ? .still : .live)
-                    .frame(width: 34, height: 18)
-                    .contentShape(Rectangle())
+            FlowbarButton(symbol: paused ? "pause.fill" : "text.quote",
+                          help: paused ? "Meeting paused · Open transcript" : "Open live transcript") {
+                controller.showMeetingNotes(transcript: true)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(paused ? "Meeting paused. Open meeting window." : "Recording meeting. Open meeting window.")
             MeetingStopButton(paused: paused, busy: controller.meetings.isBusy) { controller.meetings.finish() }
         }
+    }
+
+    private var dictateButton: some View {
+        FlowbarButton(symbol: "mic.fill", help: hint("Dictate", .dictate), tint: FlowbarLayout.amber) {
+            controller.toggleCaptureFromQuickPanel()
+        }.disabled(!controller.canStartDictation)
     }
 
     /// Hover text explains the one-click behavior of each state without adding controls.
@@ -818,10 +900,16 @@ struct FlowbarView: View {
         }
         Toggle("Keep on screen when idle", isOn: Binding(get: { controller.settings.showOverlayWhenIdle },
                                                           set: { value in controller.updateSettings { $0.showOverlayWhenIdle = value } }))
-        Toggle("Show live dictation", isOn: Binding(get: { controller.settings.showDictationPreview },
-                                                   set: { value in controller.updateSettings { $0.showDictationPreview = value } }))
+        Toggle("Show live transcript while dictating", isOn: Binding(get: { controller.settings.showLiveDictationText },
+                                                   set: { value in controller.updateSettings { $0.showLiveDictationText = value } }))
+            .disabled(!controller.settings.dictationLiveTranscription)
         Button("Shortcuts…") { controller.open(.shortcuts) }
         Button("Settings…") { controller.openSettings() }
+        if controller.isDictatingDuringMeeting {
+            Divider()
+            Button("Meeting notes…") { controller.showMeetingNotes() }
+            Button("Stop meeting and save") { controller.meetings.finish() }.disabled(controller.meetings.isBusy)
+        }
         switch mode {
         case .dictating:
             Divider()
@@ -857,6 +945,7 @@ private struct ScreenshotMenu: View {
     let controller: AppController
     let help: String
     let hint: (String, ShortcutAction) -> String
+    @State private var hovering = false
     @Environment(\.flowbarUpright) private var angle
 
     var body: some View {
@@ -870,7 +959,10 @@ private struct ScreenshotMenu: View {
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .rotationEffect(angle)
             .frame(width: 24, height: 24).foregroundStyle(.white.opacity(0.75))
+            .background(FlowbarLayout.amber.opacity(hovering ? 0.13 : 0), in: Circle())
+            .onHover { hovering = $0 }
             .help(help)
+            .accessibilityLabel(help)
     }
 }
 
@@ -910,10 +1002,10 @@ private struct FlowbarButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 10.5, weight: .bold)).foregroundStyle(tint)
+            Image(systemName: symbol).font(.system(size: 12, weight: .semibold)).foregroundStyle(tint)
                 .rotationEffect(upright)
                 .frame(width: 24, height: 24)
-                .background(.white.opacity(hovering ? 0.14 : 0.06), in: Circle())
+                .background(FlowbarLayout.amber.opacity(hovering ? 0.13 : 0), in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)

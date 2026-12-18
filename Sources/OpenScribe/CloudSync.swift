@@ -535,14 +535,39 @@ final class CloudSyncController: ObservableObject {
         return try await request("api/v1/link/blobs/\(Self.pathComponent(id))", token: token)
     }
 
-    private func request(_ path: String, method: String = "GET", token: String, body: Data? = nil) async throws -> Data {
+    func shareMeeting(_ id: UUID, snapshot: MeetingShare) async throws -> URL {
+        guard !snapshot.isEmpty, server.scheme == "https" else {
+            throw CloudError.server(400, "Select content and use an HTTPS server to share.")
+        }
+        guard let token else { throw CloudError.unauthorized }
+        let origin = server
+        let envelope = try snapshot.seal()
+        let data = try await request("api/v1/shares/\(id.uuidString)", method: "PUT", token: token,
+                                     body: envelope.body, contentType: "text/plain")
+        struct Reply: Decodable { let slug: String }
+        let slug = try JSONDecoder().decode(Reply.self, from: data).slug
+        guard slug.range(of: #"^[A-Za-z0-9_-]{43}$"#, options: .regularExpression) != nil,
+              var components = URLComponents(url: origin.appendingPathComponent("share/\(slug)"), resolvingAgainstBaseURL: false)
+        else { throw URLError(.badServerResponse) }
+        components.fragment = envelope.fragment
+        guard let url = components.url else { throw URLError(.badURL) }
+        return url
+    }
+
+    func revokeMeetingLink(_ id: UUID) async throws {
+        guard server.scheme == "https", let token else { throw CloudError.unauthorized }
+        _ = try await request("api/v1/shares/\(id.uuidString)", method: "DELETE", token: token)
+    }
+
+    private func request(_ path: String, method: String = "GET", token: String, body: Data? = nil,
+                         contentType: String = "application/json") async throws -> Data {
         var request = URLRequest(url: server.appendingPathComponent(path))
         request.httpMethod = method
         request.timeoutInterval = 60
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         if let body {
             request.httpBody = body
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         }
         let (data, response) = try await session.data(for: request)
         try Self.check(response, data: data)

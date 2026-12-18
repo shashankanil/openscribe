@@ -158,6 +158,9 @@ public struct MeetingInsights: Codable, Equatable, Sendable {
     /// Two or three sentences: what was decided and who owns what. Optional so summaries saved before
     /// it existed still decode.
     public var overview: String?
+    /// A short, specific title for the meeting ("Pricing for the Pro tier"), already cleaned by
+    /// `MeetingTitleSuggestion`. The app applies it only to meetings that still have a default title.
+    public var suggestedTitle: String?
     public var keyQuote: KeyQuote?
     public var attendees: [Attendee] = []
     public var speakers: [SpeakerName] = []
@@ -228,6 +231,7 @@ extension MeetingInsights {
             insights.language = Language(primary: str(language, "primary") ?? language.stringValue ?? "en", others: strings(language, "others"))
         }
         insights.overview = str(root, "overview", "tldr", "summary")
+        insights.suggestedTitle = MeetingTitleSuggestion.clean(str(root, "title", "suggestedTitle", "suggested_title", "meetingTitle", "meeting_title"))
         if let quote = root["keyQuote"] ?? root["key_quote"], let text = str(quote, "text", "quote") {
             insights.keyQuote = KeyQuote(text: text, speaker: str(quote, "speaker", "by"), at: time(quote, "at", "time"),
                                          translation: str(quote, "translation", "english"))

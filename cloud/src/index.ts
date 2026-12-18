@@ -61,6 +61,9 @@ export function oauthOptions(env: Env): OAuthProviderOptions<Env> {
 let cached: { origin: string; provider: OAuthProvider<Env> } | undefined;
 
 export default {
+  async scheduled(_event: ScheduledController, env: Env) {
+    await env.DB.prepare("DELETE FROM meeting_shares WHERE expires_at <= ?1").bind(Date.now()).run();
+  },
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const path = new URL(request.url).pathname;
     const endpoint = path.startsWith("/documents/") || path.startsWith("/sample/documents/") ? "/documents" : path;

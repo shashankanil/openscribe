@@ -107,7 +107,7 @@ export function truncateTranscript(transcript: string | null): string | null {
   return (
     transcript.slice(0, TRANSCRIPT_CHAR_LIMIT) +
     `\n\n[Transcript truncated at ${TRANSCRIPT_CHAR_LIMIT.toLocaleString("en-US")} of ${transcript.length.toLocaleString("en-US")} characters. ` +
-    `Call get_meeting for a narrower result (summary, action items and notes), or use search to find specific passages.]`
+    `Call get_meeting with includeTranscript: true to read the transcript in pages.]`
   );
 }
 
@@ -265,17 +265,27 @@ export interface MeetingResult {
   tags: string[];
   attachments: AttachmentInfo[];
   transcript?: string | null;
+  nextTranscriptOffset?: number | null;
 }
 
 export async function getMeeting(
   db: D1Database,
   userId: string,
-  args: { id: string; includeTranscript?: boolean },
+  args: { id: string; includeTranscript?: boolean; transcriptOffset?: number },
   media?: MediaAccess,
 ): Promise<ToolResult<MeetingResult>> {
   const doc = await getDocument(db, userId, args.id);
   if (!doc || doc.kind !== "meeting") throw new ToolError(`No meeting with id "${args.id}".`);
   const include = args.includeTranscript === true;
+  const offset = args.transcriptOffset ?? 0;
+  const full = doc.transcript ?? "";
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > full.length || (!include && offset) ||
+      (offset && /[\uDC00-\uDFFF]/.test(full.charAt(offset)))) throw new ToolError("Invalid transcriptOffset. Use the returned nextTranscriptOffset with includeTranscript: true.");
+  // Offsets are opaque to callers. Do not split a UTF-16 surrogate pair between pages.
+  let end = Math.min(full.length, offset + TRANSCRIPT_CHAR_LIMIT);
+  if (/[\uDC00-\uDFFF]/.test(full.charAt(end))) end--;
+  const transcript = doc.transcript === null ? null : full.slice(offset, end);
+  const nextTranscriptOffset = end < full.length ? end : null;
   const attachments = await documentAttachments(db, userId, doc.id, media);
   const structured: MeetingResult = {
     id: doc.id,
@@ -288,9 +298,13 @@ export async function getMeeting(
     notes: doc.body,
     tags: doc.tags,
     attachments,
-    ...(include ? { transcript: truncateTranscript(doc.transcript) } : {}),
+    ...(include ? { transcript, nextTranscriptOffset } : {}),
   };
-  return { text: documentToMarkdown(doc, { includeTranscript: include, attachments }), structured };
+  let text = documentToMarkdown({ ...doc, transcript }, { includeTranscript: include, attachments });
+  if (include && nextTranscriptOffset !== null) {
+    text += "\n[Continue with get_meeting, includeTranscript: true, transcriptOffset: " + nextTranscriptOffset + "]\n";
+  }
+  return { text, structured };
 }
 
 // ---------------------------------------------------------------------------------------------
