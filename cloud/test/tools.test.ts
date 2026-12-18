@@ -156,6 +156,27 @@ describe("get_meeting", () => {
 });
 
 describe("list_action_items", () => {
+  it("reads Claude Code tasks from the synced summary without including other sections or other accounts", async () => {
+    const task = "Send budget · Priya · Friday";
+    const summary = "## Summary\n" + "long ".repeat(6600) +
+      "\n### Decisions\n- Fund it\n### Action items\n- " + task +
+      "\n- [ ] Review budget\n- [x] Done\n### Open questions\n- Who will approve?";
+    const doc = makeDoc({ kind: "meeting", title: "Budget kickoff", summary });
+    await upsertDocuments(env.DB, A, [doc, { ...doc, id: "archived", deleted: true },
+      { ...doc, id: "explicit", actionItems: ["Structured task"] }]);
+    const expected = [task, "Review budget"];
+    const listed = (await listActionItems(env.DB, A, {})).structured.actionItems;
+    expect(listed.filter(x => x.meetingId === doc.id).map(x => x.text)).toEqual(expected);
+    expect(listed.filter(x => x.meetingId === "explicit").map(x => x.text)).toEqual(["Structured task"]);
+    expect(listed.some(x => x.meetingId === "archived")).toBe(false);
+    expect((await listActionItems(env.DB, B, {})).text).not.toContain(task);
+    const args = { id: doc.id };
+    expect((await getMeeting(env.DB, A, args)).structured.actionItems).toEqual(expected);
+    expect((await fetchDocument(env.DB, A, args)).structured.actionItems).toEqual(expected);
+    const recalled = await meetingHistory(env.DB, A, { days: 7, limit: 5 }, false);
+    expect(recalled.structured.meetings.find(m => m.id === doc.id)).toMatchObject({ actionItems: expected });
+  });
+
   it("flattens action items from recent meetings for the user only", async () => {
     const { structured } = await listActionItems(env.DB, A, {});
     expect(structured.actionItems).toEqual([

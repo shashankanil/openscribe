@@ -207,7 +207,8 @@ export async function fetchDocument(
   const doc = await getDocument(db, userId, args.id);
   if (!doc) throw new ToolError(`No document with id "${args.id}".`);
   const attachments = await documentAttachments(db, userId, doc.id, media);
-  const structured = { ...doc, transcript: truncateTranscript(doc.transcript), attachments };
+  const structured = { ...doc, transcript: truncateTranscript(doc.transcript), attachments,
+    actionItems: doc.kind === "meeting" ? meetingActions(doc.actionItems, doc.summary) : doc.actionItems };
   return { text: documentToMarkdown(doc, { attachments }), structured };
 }
 
@@ -294,7 +295,7 @@ export async function getMeeting(
     updatedAt: doc.updatedAt,
     durationSeconds: doc.durationSeconds,
     summary: doc.summary,
-    actionItems: doc.actionItems,
+    actionItems: meetingActions(doc.actionItems, doc.summary),
     notes: doc.body,
     tags: doc.tags,
     attachments,
@@ -309,6 +310,31 @@ export async function getMeeting(
 
 // ---------------------------------------------------------------------------------------------
 // list_action_items
+
+// The Mac syncs Claude Code's editable document as Markdown. Its action_items
+// column can be empty even when that document contains a full task list.
+function meetingActions(stored: string[], summary: string | null): string[] {
+  if (stored.length || !summary) return stored;
+  const tasks: string[] = [];
+  let inSection = false;
+  for (const line of summary.split(/\r?\n/)) {
+    if (/^#{1,6}\s/.test(line)) {
+      inSection = /^#{1,6}\s+action items\s*:?\s*$/i.test(line);
+    } else if (inSection) {
+      const bullet = line.match(/^\s*[-*+]\s+(.+)$/)?.[1]?.trim();
+      if (!bullet || /^\[x\](?:\s|$)/i.test(bullet)) continue;
+      const task = bullet.replace(/^\[ \]\s*/, "").trim();
+      if (task) tasks.push(task);
+    }
+    if (tasks.length === 1000) break;
+  }
+  return tasks;
+}
+
+// Start at the heading rather than transferring the entire narrative for each
+// meeting. Keep the beginning of the line so an inline mention isn't a heading.
+const actionSection = `CASE WHEN d.action_items = '[]' AND instr(lower(d.summary), '# action items') > 0
+  THEN substr(d.summary, max(1, instr(lower(d.summary), '# action items') - 6), 32000) END`;
 
 export interface ActionItem {
   text: string;
@@ -326,17 +352,17 @@ export async function listActionItems(
   const days = clamp(args.days, 14, 1, 3650);
   const res = await db
     .prepare(
-      `SELECT id, title, created_at, action_items FROM documents
-       WHERE user_id = ?1 AND kind = 'meeting' AND deleted = 0 AND created_at >= ?2 AND action_items != '[]'
-       ORDER BY created_at DESC LIMIT 500`,
+      `SELECT d.id, d.title, d.created_at, d.action_items, ${actionSection} AS section FROM documents d
+       WHERE d.user_id = ?1 AND d.kind = 'meeting' AND d.deleted = 0 AND d.created_at >= ?2
+         AND (d.action_items != '[]' OR instr(lower(d.summary), '# action items') > 0)
+       ORDER BY d.created_at DESC LIMIT 500`,
     )
     .bind(userId, now - days * DAY_MS)
-    .all<{ id: string; title: string; created_at: number; action_items: string }>();
+    .all<{ id: string; title: string; created_at: number; action_items: string; section: string | null }>();
   const actionItems: ActionItem[] = [];
   for (const row of res.results) {
-    const doc = rowToDocument({ ...row, kind: "meeting", updated_at: row.created_at, deleted: 0, body: "", summary: null, transcript: null, duration_seconds: 0, tags: "[]" });
-    for (const text of doc.actionItems) {
-      actionItems.push({ text, meetingId: row.id, meetingTitle: row.title, meetingDate: doc.createdAt });
+    for (const text of meetingActions(JSON.parse(row.action_items), row.section)) {
+      actionItems.push({ text, meetingId: row.id, meetingTitle: row.title, meetingDate: new Date(row.created_at).toISOString() });
     }
   }
   const text = actionItems.length
@@ -410,13 +436,14 @@ export async function meetingHistory(
   const params: (string | number)[] = [userId, now - args.days * DAY_MS];
   if (query) params.push(query);
   const rows = await db.prepare(`
-    SELECT d.id, d.title, d.created_at, substr(d.summary, 1, 32000) AS summary, d.action_items
+    SELECT d.id, d.title, d.created_at, substr(d.summary, 1, 32000) AS summary, d.action_items,
+           ${decisionsOnly ? "NULL" : actionSection} AS section
     FROM documents d ${query ? "JOIN documents_fts ON documents_fts.rowid = d.pk" : ""}
     WHERE d.user_id = ?1 AND d.kind = 'meeting' AND d.deleted = 0 AND d.created_at >= ?2
     ${query ? "AND documents_fts MATCH ?3" : ""}
     ${decisionsOnly ? "AND lower(d.summary) LIKE '%decision%'" : ""}
     ORDER BY d.created_at DESC, d.id LIMIT 100`).bind(...params)
-    .all<Pick<DocumentRow, "id" | "title" | "created_at" | "summary" | "action_items">>();
+    .all<Pick<DocumentRow, "id" | "title" | "created_at" | "summary" | "action_items"> & { section: string | null }>();
   const meetings = [];
   for (const row of rows.results) {
     const source = { id: row.id, title: row.title, date: new Date(row.created_at).toISOString() };
@@ -435,7 +462,7 @@ export async function meetingHistory(
       if (decisions.length) meetings.push({ ...source, decisions });
     } else {
       meetings.push({ ...source, summary: summary.slice(0, 1000),
-        actionItems: (JSON.parse(row.action_items) as string[]).slice(0, 5).map(item => item.slice(0, 300)) });
+        actionItems: meetingActions(JSON.parse(row.action_items), row.section).slice(0, 5).map(item => item.slice(0, 300)) });
     }
     if (meetings.length === args.limit) break;
   }
