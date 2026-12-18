@@ -1,6 +1,7 @@
 OpenScribe 0.13.0 brings back the squiggle, simplifies the meeting pill, lets you continue a stopped meeting, and turns shared links into a full meeting page with audio.
 
 - **A better dictation line.** Press-and-hold dictation shows the OpenScribe squiggle again. It tapers to fine points, glows warmer as you speak, and ripples out from the centre with each syllable. Hands-free turns it green. The line is the whole control: click it to finish, press Esc to cancel.
+- **Choose the line's colour.** In Settings → Flowbar, choose a colour for the dictation line and for the meeting line: one of six presets or any colour you like.
 - **A calmer Flowbar.** When nothing is recording, the Flowbar is a faint thin handle until you hover over it.
 - **A simpler meeting pill.** A recording meeting shows its live line and a stop button. Hover to add pause and a ••• list with the live transcript, notes, screenshots and dictation. A paused meeting shows a play button and a still line.
 - **Continue a stopped meeting.** Open a meeting and choose **Continue**, or right-click the Flowbar and choose **Continue** with today's last meeting. New audio carries on the same timeline. When you stop again, the transcript and summary are rebuilt from the whole meeting.
