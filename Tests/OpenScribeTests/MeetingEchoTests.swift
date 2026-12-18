@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import OpenScribe
 
@@ -130,6 +131,66 @@ final class MeetingEchoTests: XCTestCase {
         let cleaned = MeetingEcho.clean(segments, around: changed)
         XCTAssertLessThan(Date().timeIntervalSince(began), 1.0)
         XCTAssertEqual(cleaned.last?.text, "")
+    }
+
+    func testShortMeetingOnSpeakersIsCleaned() {
+        // Twenty seconds of the other side through the speakers: too little talk for the old evidence bar.
+        let first = "Thanks for jumping on, quick one today. The demo build is ready and I shared the link in the channel this morning."
+        let second = "Can you check the login flow on your phone before lunch and tell me if anything looks off?"
+        let mic = segment("microphone", 0, first + " " + second + " Sure, I'll look at it now.", duration: 23)
+        let cleaned = MeetingEcho.clean([segment("system", 0, first), segment("system", 15, second, duration: 8), mic])
+        XCTAssertEqual(cleaned[2].text, "Sure, I'll look at it now.")
+    }
+
+    func testShortQuestionIsRemovedWhenTheMicrophoneHearsTheSpeakers() {
+        let segments = [segment("system", 0, update), segment("microphone", 0, update),
+                        segment("system", 30, "Got it. What was the volume of the chats?"),
+                        segment("microphone", 30, "What was the volume of the chats? We have reached a million users now.")]
+        // On text alone a short turn proves nothing: the user may be repeating the question.
+        XCTAssertEqual(MeetingEcho.clean(segments)[3].text, segments[3].text)
+        let heard = MeetingEcho.clean(segments, bleed: { $0.track == "microphone" ? 0.8 : nil })
+        XCTAssertEqual(heard[3].text, "We have reached a million users now.")
+        XCTAssertEqual(heard[3].rawText, segments[3].text)
+        // Headphones: the audio shows nothing, so the repeat stays.
+        XCTAssertEqual(MeetingEcho.clean(segments, bleed: { _ in 0.1 })[3].text, segments[3].text)
+    }
+
+    func testSpeakerBleedTellsSpeakersFromHeadphones() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("openscribe-bleed-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let rate = 16_000.0, count = Int(rate * 15)
+        var generator = SystemRandomNumberGenerator()
+        // Speech-like sound: noise whose loudness changes every syllable, in turns. The other side talks
+        // in the first, third and fifth stretches; the user in between.
+        let turns: [ClosedRange<Double>] = [0...3, 5...9, 11...15]
+        func voice(other: Bool) -> [Float] {
+            var loudness: Float = 0
+            return (0..<count).map { index in
+                let time = Double(index) / rate
+                let talking = turns.contains { $0.contains(time) } == other
+                if index % 800 == 0 { loudness = Float.random(in: 0.05...1, using: &generator) }
+                return talking ? loudness * Float.random(in: -0.4...0.4, using: &generator) : 0
+            }
+        }
+        func write(_ samples: [Float], _ name: String) throws -> URL {
+            let url = folder.appendingPathComponent(name)
+            let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count))!
+            buffer.frameLength = AVAudioFrameCount(samples.count)
+            for index in samples.indices { buffer.floatChannelData![0][index] = samples[index] }
+            try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
+            return url
+        }
+        let other = voice(other: true), user = voice(other: false)
+        let delay = Int(rate * 0.03)
+        let speakers = (0..<count).map { index in user[index] * 0.6 + (index >= delay ? other[index - delay] * 0.3 : 0) + Float.random(in: -0.01...0.01, using: &generator) }
+        let headphones = (0..<count).map { index in user[index] * 0.6 + Float.random(in: -0.01...0.01, using: &generator) }
+        let system = [SpeakerBleed.Track(url: try write(other, "system.wav"), start: 0)]
+        let heard = try XCTUnwrap(SpeakerBleed.score(microphone: .init(url: try write(speakers, "speakers.wav"), start: 0), system: system))
+        let quiet = try XCTUnwrap(SpeakerBleed.score(microphone: .init(url: try write(headphones, "headphones.wav"), start: 0), system: system))
+        XCTAssertGreaterThanOrEqual(heard, SpeakerBleed.audible)
+        XCTAssertLessThan(quiet, 0.3)
     }
 
     func testIndicVowelSignsKeepWordsApart() {

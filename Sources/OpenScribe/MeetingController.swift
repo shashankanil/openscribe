@@ -237,6 +237,7 @@ final class MeetingController: ObservableObject {
         liveProgress = ""
         record.includesMicrophone = microphone
         record.includesSystemAudio = systemAudio
+        record.echoRevision = MeetingEcho.revision
         do { try store.save(record) } catch { self.error = error.localizedDescription; return }
         prepareStreaming(record, settings: settings)
         activeID = record.id
@@ -643,14 +644,78 @@ final class MeetingController: ObservableObject {
         segment.text = DictionaryPass.correct(segment.text, using: currentSettings?() ?? record.settings)
         segment.text = await cleanedSection(segment.text, record: record)
         try Task.checkCancellation()
+        var known = store.record(id)?.segments ?? []
+        if !known.contains(where: { $0.id == segment.id }) { known.append(segment) }
+        let bleed = await speakerBleed(id, segments: known, around: segment)
+        try Task.checkCancellation()
         guard var latest = store.record(id) else { return }
         if !latest.segments.contains(where: { $0.id == segment.id }) { latest.segments.append(segment) }
         latest.segments.sort { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
         // Without headphones the microphone also hears the other side; keep their words on system audio only.
-        latest.segments = MeetingEcho.clean(latest.segments, around: segment)
+        latest.segments = MeetingEcho.clean(latest.segments, around: segment, bleed: { bleed[$0.id] })
         latest.duration = max(latest.duration, segment.start + segment.duration)
         try store.save(latest)
         streamingPartials[url] = nil
+    }
+
+    /// Measured `SpeakerBleed` per microphone section and the system sections it was measured against.
+    private var bleedCache: [String: Double] = [:]
+
+    /// `SpeakerBleed` scores for the microphone sections `MeetingEcho.clean` will look at, measured off the
+    /// main thread from the recorded audio. Sections without audio on both tracks have no score.
+    func speakerBleed(_ id: UUID, segments: [MeetingSegment], around changed: MeetingSegment? = nil) async -> [String: Double] {
+        let reach = MeetingEcho.evidenceWindow + MeetingEcho.slack + (changed?.duration ?? 0)
+        let system = segments.filter { $0.track == "system" }
+        var scores: [String: Double] = [:]
+        var jobs: [(key: String, section: String, microphone: SpeakerBleed.Track, system: [SpeakerBleed.Track])] = []
+        for segment in segments where segment.track == "microphone" && segment.edited != true {
+            if let changed, segment.start > changed.start + changed.duration + reach
+                || segment.start + segment.duration < changed.start - reach { continue }
+            let overlapping = system.filter { $0.start < segment.start + segment.duration + 1 && $0.start + $0.duration > segment.start - 1 }
+            guard !overlapping.isEmpty, let url = store.audioURL(meetingID: id, relativePath: segment.id) else { continue }
+            let key = "\(id.uuidString)/\(segment.id)|" + overlapping.map(\.id).joined(separator: "|")
+            if let cached = bleedCache[key] { scores[segment.id] = cached; continue }
+            let tracks = overlapping.compactMap { other in
+                store.audioURL(meetingID: id, relativePath: other.id).map { SpeakerBleed.Track(url: $0, start: other.start) }
+            }
+            jobs.append((key, segment.id, SpeakerBleed.Track(url: url, start: segment.start), tracks))
+        }
+        guard !jobs.isEmpty else { return scores }
+        let measured = await Task.detached(priority: .utility) {
+            // Neighbouring sections share system audio: measure each file once.
+            var envelopes: [URL: [Double]] = [:]
+            return jobs.map { job in
+                (key: job.key, section: job.section,
+                 score: SpeakerBleed.score(microphone: job.microphone, system: job.system, envelopes: &envelopes) ?? -1)
+            }
+        }.value
+        for job in measured {
+            bleedCache[job.key] = job.score
+            scores[job.section] = job.score
+        }
+        return scores
+    }
+
+    /// Meetings cleaned by earlier echo rules are cleaned once more, in the background, from the
+    /// microphone's original text. Meetings being recorded or processed are left to their own pass.
+    func refreshEchoCleanup() {
+        let finished: Set<MeetingStatus> = [.ready, .saved, .interrupted, .failed]
+        let due = store.meetings.filter { record in
+            (record.echoRevision ?? 0) < MeetingEcho.revision && finished.contains(record.status)
+                && record.segments.contains { $0.track == "microphone" } && record.segments.contains { $0.track == "system" }
+        }.map(\.id)
+        guard !due.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            for id in due {
+                guard let self, let record = self.store.record(id) else { continue }
+                let bleed = await self.speakerBleed(id, segments: record.segments)
+                guard var latest = self.store.record(id), latest.id != self.activeID, finished.contains(latest.status),
+                      (latest.echoRevision ?? 0) < MeetingEcho.revision else { continue }
+                latest.segments = MeetingEcho.clean(latest.segments, bleed: { bleed[$0.id] })
+                latest.echoRevision = MeetingEcho.revision
+                try? self.store.save(latest)
+            }
+        }
     }
 
     /// Optional writing-model correction of one section (Settings → Writing cleanup). Any failure keeps the transcribed text.

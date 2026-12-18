@@ -162,6 +162,8 @@ struct MeetingRecord: Codable, Identifiable {
     /// The suggestion OpenScribe put in place of a default title. While `title` still equals it, a later
     /// summary may refresh it; once the user renames the meeting, their title stays.
     var autoTitle: String?
+    /// The `MeetingEcho.revision` whose rules last cleaned this transcript; nil for older meetings.
+    var echoRevision: Int?
 
     var wordCount: Int { segments.reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count } }
 
@@ -197,7 +199,7 @@ extension MeetingRecord {
         case includesMicrophone, includesSystemAudio, settings, segments, summary
         case recoveryNotice, lastError, microphoneLabel, systemLabel, userNotes, summaryNeedsConfirmation
         case calendarEventID, invitees, editedSummary, agentSummary
-        case titleSource, titleSuggestion, autoTitle
+        case titleSource, titleSuggestion, autoTitle, echoRevision
     }
 
     init(from decoder: Decoder) throws {
@@ -230,6 +232,7 @@ extension MeetingRecord {
         }
         titleSuggestion = try? values.decodeIfPresent(String.self, forKey: .titleSuggestion)
         autoTitle = try? values.decodeIfPresent(String.self, forKey: .autoTitle)
+        echoRevision = try? values.decodeIfPresent(Int.self, forKey: .echoRevision)
     }
 }
 

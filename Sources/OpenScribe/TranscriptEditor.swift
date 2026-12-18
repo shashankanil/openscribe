@@ -95,10 +95,19 @@ struct TranscriptReader: View {
 
     private var partials: [LiveLine] {
         guard active, search.isEmpty else { return [] }
-        return meetings.streamingPartials.keys.sorted { $0.path < $1.path }.compactMap { url in
+        let live = meetings.streamingPartials
+        // Once this meeting has shown speaker echo, the microphone's live line leaves out what the other side
+        // is saying too, as its finished sections do.
+        let echo = record.segments.contains { $0.track == "microphone" && $0.rawText != nil }
+        let otherSide = echo ? (record.segments.filter { $0.track == "system" }.suffix(2).map(\.text)
+            + live.filter { $0.key.deletingLastPathComponent().lastPathComponent == "system" }.map(\.value)).joined(separator: " ") : ""
+        return live.keys.sorted { $0.path < $1.path }.compactMap { url in
             let track = url.deletingLastPathComponent().lastPathComponent
-            guard source == "all" || source == track,
-                  let text = meetings.streamingPartials[url], !text.isEmpty else { return nil }
+            guard source == "all" || source == track, var text = live[url], !text.isEmpty else { return nil }
+            if echo, track == "microphone" {
+                text = MeetingEcho.removeEcho(from: text, reference: otherSide)
+                guard !text.isEmpty else { return nil }
+            }
             return LiveLine(id: url, label: track == "microphone" ? record.microphoneLabel : record.systemLabel, text: text)
         }
     }
