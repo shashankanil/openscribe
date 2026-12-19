@@ -154,15 +154,11 @@ enum MeetingShareAudio {
             }
         guard !parts.isEmpty else { throw MeetingPlaybackError.noAudio }
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("OpenScribe-share-\(UUID().uuidString).m4a")
-        // The microphone hears the speakers a little late (or, with clock offset, early): see SpeakerBleed.lags.
-        // So the microphone's copy of a system passage comes after it, and the system's copy of a microphone one before.
-        let early = Double(-SpeakerBleed.lags.lowerBound) / SpeakerBleed.framesPerSecond
-        let late = Double(SpeakerBleed.lags.upperBound) / SpeakerBleed.framesPerSecond
-        let silent = removed.map { segment -> CMTimeRange in
-            let (before, after) = segment.track == "system" ? (early, late) : (late, early)
-            return CMTimeRange(start: CMTime(seconds: max(0, segment.start - before), preferredTimescale: 48_000),
-                               end: CMTime(seconds: segment.start + segment.duration + after, preferredTimescale: 48_000))
-        }
+        // The other track can hold a passage a little early or late: the microphone hears the speakers late
+        // (see SpeakerBleed.lags), and a caller's speakers can send the person's own words back. Mute that much either side.
+        let pad = Double(max(-SpeakerBleed.lags.lowerBound, SpeakerBleed.lags.upperBound)) / SpeakerBleed.framesPerSecond
+        let silent = removed.map { CMTimeRange(start: CMTime(seconds: max(0, $0.start - pad), preferredTimescale: 48_000),
+                                               end: CMTime(seconds: $0.start + $0.duration + pad, preferredTimescale: 48_000)) }
         try await CloudMedia.mixdown(parts, silencing: silent, to: output)
         return output
     }

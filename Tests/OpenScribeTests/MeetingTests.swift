@@ -62,7 +62,6 @@ final class MeetingTests: XCTestCase {
         let audio = try await MeetingShareAudio.export(record, chunks: chunks, directory: store.directory(for: record.id))
         defer { try? FileManager.default.removeItem(at: audio) }
         XCTAssertLessThan(try loudness(audio, from: 1.05, to: 2.02), 0.01, "the microphone's copy of a removed passage is silent too, where it plays")
-        XCTAssertGreaterThan(try loudness(audio, from: 0.05, to: 0.25), 0.05)
         XCTAssertGreaterThan(try loudness(audio, from: 3.2, to: 3.8), 0.05, "sections not transcribed yet are still shared")
     }
 
