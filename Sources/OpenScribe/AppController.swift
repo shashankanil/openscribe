@@ -131,6 +131,12 @@ final class AppController: ObservableObject {
         meetings.currentSettings = { [weak self] in self?.store.settings }
         meetings.onTranscriptEdited = { [weak self] id in self?.intelligence.transcriptEdited(id) }
         meetings.onTranscriptReady = { [weak self] id in self?.intelligence.enqueue(id) }
+        meetings.store.discarded.forEach(store.removeMeetingEntries)
+        // A meeting still named by its date gets a title once its summary exists, even if it isn't open.
+        meetings.onReady = { [weak self] id in
+            guard let self, let record = self.meetings.store.record(id) else { return }
+            self.intelligence.titleIfNeeded(record)
+        }
         intelligence.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &noticeSubscriptions)
         cloud.onOtherURL = { [weak self] url in self?.openLink(url) }
         meetingSubscription = meetings.objectWillChange.sink { [weak self] in
@@ -1470,6 +1476,8 @@ final class AppController: ObservableObject {
                                              kind: .meeting, meetingID: id))
             }
         } else if meetings.activeID == nil {
+            // A start that recorded nothing is discarded; its day-note entry goes with it.
+            if let id = linkedMeetingID, meetings.store.record(id) == nil { store.removeMeetingEntries(id) }
             linkedMeetingID = nil
             closeMeetingNotes()
         }

@@ -37,15 +37,17 @@ export async function createShare(env: ShareEnv, user: string, id: string, ciphe
       slug=excluded.slug, ciphertext=excluded.ciphertext, expires_at=excluded.expires_at
   `).bind(user, meeting, slug, ciphertext, expires, Date.now()).run();
   if (!result.meta.changes) return null;
-  // The replaced link's audio belongs to the old key; the app uploads audio for the new link.
-  if (previous) await env.MEDIA.delete(shareAudioKey(previous.slug));
+  // The replaced link's audio belongs to the old key; the app uploads audio for the new link. The new
+  // link is live either way: if this delete fails, the hourly cleanup removes the orphaned audio.
+  if (previous) await env.MEDIA.delete(shareAudioKey(previous.slug)).catch(() => {});
   return { slug, expires };
 }
 
 export async function revokeShare(env: ShareEnv, user: string, id: string): Promise<void> {
   const { results } = await env.DB.prepare("DELETE FROM meeting_shares WHERE user_id=?1 AND meeting_id=?2 RETURNING slug")
     .bind(user, id.toLowerCase()).all<{ slug: string }>();
-  await deleteShareAudio(env.MEDIA, results.map((r) => r.slug));
+  // The link is already gone; audio left by a failed delete is removed by the hourly cleanup.
+  await deleteShareAudio(env.MEDIA, results.map((r) => r.slug)).catch(() => {});
 }
 
 /** The slug of the account's unexpired link for a meeting, if any. */

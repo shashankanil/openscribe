@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -136,12 +137,15 @@ struct MeetingShare: Codable, Equatable {
 }
 
 enum MeetingShareAudio {
-    /// Both tracks mixed to mono AAC, like cloud recordings. Passages the user removed from the
-    /// transcript are left out of the audio as silence, so a link never plays what was deleted.
-    static func export(_ record: MeetingRecord, directory: URL) async throws -> URL {
+    /// Both tracks mixed to mono AAC, like cloud recordings, from every saved audio section (transcribed
+    /// or not). Passages the user removed from the transcript are silent on every track: without
+    /// headphones the microphone heard the other side too, so a link never plays what was deleted.
+    static func export(_ record: MeetingRecord, chunks: [MeetingSegment]? = nil, directory: URL) async throws -> URL {
         let base = directory.standardizedFileURL.resolvingSymlinksInPath()
         var seen = Set<String>()
-        let parts = record.segments.filter { !($0.edited == true && $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
+        let removed = record.segments.filter { $0.edited == true && $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let removedIDs = Set(removed.map(\.id))
+        let parts = (chunks ?? record.segments).filter { !removedIDs.contains($0.id) }
             .compactMap { segment -> ContextAttachment.Part? in
                 let url = base.appendingPathComponent(segment.id).standardizedFileURL
                 guard seen.insert(segment.id).inserted, url.path.hasPrefix(base.path + "/"),
@@ -150,7 +154,12 @@ enum MeetingShareAudio {
             }
         guard !parts.isEmpty else { throw MeetingPlaybackError.noAudio }
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("OpenScribe-share-\(UUID().uuidString).m4a")
-        try await CloudMedia.mixdown(parts, to: output)
+        // The other track can hold a passage a little early or late: the microphone hears the speakers late
+        // (see SpeakerBleed.lags), and a caller's speakers can send the person's own words back. Mute that much either side.
+        let pad = Double(max(-SpeakerBleed.lags.lowerBound, SpeakerBleed.lags.upperBound)) / SpeakerBleed.framesPerSecond
+        let silent = removed.map { CMTimeRange(start: CMTime(seconds: max(0, $0.start - pad), preferredTimescale: 48_000),
+                                               end: CMTime(seconds: $0.start + $0.duration + pad, preferredTimescale: 48_000)) }
+        try await CloudMedia.mixdown(parts, silencing: silent, to: output)
         return output
     }
 }
@@ -191,7 +200,7 @@ struct MeetingShareSheet: View {
         MeetingShare(record, insights: insights, speakers: speakers, completed: completed, selection: selection)
     }
 
-    private var hasAudio: Bool { !record.segments.isEmpty && record.status != .recording }
+    private var hasAudio: Bool { record.status != .recording && (!record.segments.isEmpty || controller.meetings.store.hasAudio(record.id)) }
 
     var body: some View {
         let share = snapshot(selection)
@@ -233,7 +242,7 @@ struct MeetingShareSheet: View {
                         Link("Open", destination: link)
                         Button("Email link…") { email(link.absoluteString) }
                     } else {
-                        Button("Create link") { publish() }.disabled(share.isEmpty)
+                        Button("Create link") { publish() }.disabled(share.isEmpty && !selection.audio)
                     }
                     Spacer()
                     if busy { ProgressView().controlSize(.small) }
@@ -258,7 +267,8 @@ struct MeetingShareSheet: View {
 
     private func exportAudio() async throws -> URL {
         status = "Preparing audio…"
-        return try await MeetingShareAudio.export(record, directory: controller.meetings.store.directory(for: record.id))
+        let store = controller.meetings.store
+        return try await MeetingShareAudio.export(record, chunks: try store.audioChunks(for: record.id), directory: store.directory(for: record.id))
     }
 
     private func publish() {
@@ -289,6 +299,7 @@ struct MeetingShareSheet: View {
             defer { busy = false }
             do {
                 let audio = try await exportAudio()
+                defer { try? FileManager.default.removeItem(at: audio) }
                 if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
                 try FileManager.default.moveItem(at: audio, to: destination)
                 status = "Audio saved."

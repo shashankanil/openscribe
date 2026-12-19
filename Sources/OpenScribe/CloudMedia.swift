@@ -68,12 +68,14 @@ enum CloudMedia {
     // MARK: Audio
 
     /// Lays each chunk on its track's timeline (silence fills gaps), then mixes both tracks to mono AAC.
-    static func mixdown(_ parts: [ContextAttachment.Part], to output: URL) async throws {
+    /// `silent` time ranges are silenced on every track.
+    static func mixdown(_ parts: [ContextAttachment.Part], silencing silent: [CMTimeRange] = [], to output: URL) async throws {
         let composition = AVMutableComposition()
         let byTrack = Dictionary(grouping: parts) { $0.track ?? "microphone" }
         for (_, chunks) in byTrack.sorted(by: { $0.key < $1.key }) {
             guard let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
             var end = CMTime.zero
+            var muted: [CMTimeRange] = []
             for chunk in chunks.sorted(by: { $0.start < $1.start }) {
                 let asset = AVURLAsset(url: chunk.url)
                 guard let source = try? await asset.loadTracks(withMediaType: .audio).first,
@@ -85,7 +87,16 @@ enum CloudMedia {
                 }
                 // Chunks never overlap in practice; if one does, it follows the previous one instead.
                 try track.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: source, at: end)
+                // Silent ranges are in recorded time; mute them where this chunk actually landed.
+                for range in silent {
+                    let hit = range.intersection(CMTimeRange(start: start, duration: duration))
+                    if hit.duration > .zero { muted.append(CMTimeRange(start: end + (hit.start - start), duration: hit.duration)) }
+                }
                 end = end + duration
+            }
+            for range in muted {
+                track.removeTimeRange(range)
+                track.insertEmptyTimeRange(range)
             }
         }
         let tracks = composition.tracks(withMediaType: .audio).filter { !$0.segments.isEmpty }
