@@ -454,6 +454,8 @@ final class MeetingIntelligence: ObservableObject {
                 }
                 return
             }
+            // An automatic title only replaces a date title: the agent's own suggestion may have arrived meanwhile.
+            if !explicit && latest.effectiveTitleSource != .placeholder { return }
             let changed = explicit ? latest.useGeneratedTitle(title) : latest.receiveTitleSuggestion(title)
             guard changed || latest.titleSuggestion == title else { return }
             do { try meetings.store.save(latest) } catch { return }

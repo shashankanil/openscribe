@@ -154,8 +154,11 @@ enum MeetingShareAudio {
             }
         guard !parts.isEmpty else { throw MeetingPlaybackError.noAudio }
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("OpenScribe-share-\(UUID().uuidString).m4a")
-        let silent = removed.map { CMTimeRange(start: CMTime(seconds: $0.start, preferredTimescale: 48_000),
-                                               duration: CMTime(seconds: $0.duration, preferredTimescale: 48_000)) }
+        // The other track hears a passage a little late (or, with clock offset, early): see SpeakerBleed.lags.
+        let early = Double(-SpeakerBleed.lags.lowerBound) / SpeakerBleed.framesPerSecond
+        let late = Double(SpeakerBleed.lags.upperBound) / SpeakerBleed.framesPerSecond
+        let silent = removed.map { CMTimeRange(start: CMTime(seconds: max(0, $0.start - early), preferredTimescale: 48_000),
+                                               end: CMTime(seconds: $0.start + $0.duration + late, preferredTimescale: 48_000)) }
         try await CloudMedia.mixdown(parts, silencing: silent, to: output)
         return output
     }
