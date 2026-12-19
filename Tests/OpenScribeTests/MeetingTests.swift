@@ -49,17 +49,19 @@ final class MeetingTests: XCTestCase {
         var record = MeetingRecord(title: "Planning", settings: AppSettings())
         try store.save(record)
         // Without headphones the microphone hears the other side too, so both tracks hold the same sound.
-        for track in ["microphone", "system"] { try addTone(store: store, record: record, track: track, starts: [0, 3]) }
+        // The section at 0.9 s overlaps the first by 0.1 s (clock drift), so it plays from 1.0 s.
+        for track in ["microphone", "system"] { try addTone(store: store, record: record, track: track, starts: [0, 0.9, 3]) }
         let chunks = try store.audioChunks(for: record.id)
-        XCTAssertEqual(chunks.count, 4)
-        // The other side's first passage was removed from the transcript; the later sections aren't transcribed yet.
-        var removed = try XCTUnwrap(chunks.first { $0.track == "system" && $0.start == 0 })
+        XCTAssertEqual(chunks.count, 6)
+        // The other side's second passage was removed from the transcript; the other sections aren't transcribed yet.
+        var removed = try XCTUnwrap(chunks.first { $0.track == "system" && abs($0.start - 0.9) < 0.01 })
         removed.text = ""
         removed.edited = true
         record.segments = [removed]
         let audio = try await MeetingShareAudio.export(record, chunks: chunks, directory: store.directory(for: record.id))
         defer { try? FileManager.default.removeItem(at: audio) }
-        XCTAssertLessThan(try loudness(audio, from: 0.2, to: 0.8), 0.01, "the microphone's copy of a removed passage is silent too")
+        XCTAssertLessThan(try loudness(audio, from: 1.05, to: 1.98), 0.01, "the microphone's copy of a removed passage is silent too, where it plays")
+        XCTAssertGreaterThan(try loudness(audio, from: 0.2, to: 0.8), 0.05)
         XCTAssertGreaterThan(try loudness(audio, from: 3.2, to: 3.8), 0.05, "sections not transcribed yet are still shared")
     }
 

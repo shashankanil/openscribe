@@ -75,6 +75,7 @@ enum CloudMedia {
         for (_, chunks) in byTrack.sorted(by: { $0.key < $1.key }) {
             guard let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
             var end = CMTime.zero
+            var muted: [CMTimeRange] = []
             for chunk in chunks.sorted(by: { $0.start < $1.start }) {
                 let asset = AVURLAsset(url: chunk.url)
                 guard let source = try? await asset.loadTracks(withMediaType: .audio).first,
@@ -86,15 +87,16 @@ enum CloudMedia {
                 }
                 // Chunks never overlap in practice; if one does, it follows the previous one instead.
                 try track.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: source, at: end)
+                // Silent ranges are in recorded time; mute them where this chunk actually landed.
+                for range in silent {
+                    let hit = range.intersection(CMTimeRange(start: start, duration: duration))
+                    if hit.duration > .zero { muted.append(CMTimeRange(start: end + (hit.start - start), duration: hit.duration)) }
+                }
                 end = end + duration
             }
-        }
-        for track in composition.tracks(withMediaType: .audio) where !track.segments.isEmpty {
-            for range in silent {
-                let clipped = range.intersection(CMTimeRange(start: .zero, end: track.timeRange.end))
-                guard clipped.duration > .zero else { continue }
-                track.removeTimeRange(clipped)
-                track.insertEmptyTimeRange(clipped)
+            for range in muted {
+                track.removeTimeRange(range)
+                track.insertEmptyTimeRange(range)
             }
         }
         let tracks = composition.tracks(withMediaType: .audio).filter { !$0.segments.isEmpty }

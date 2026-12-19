@@ -660,6 +660,7 @@ final class MeetingIntelligence: ObservableObject {
         // Only a default (or an earlier suggested) title is replaced; manual, calendar and imported titles stay.
         record.receiveTitleSuggestion(insights.suggestedTitle)
         try meetings.store.save(record)
+        titleIfNeeded(record)
         try memoryStore.update { $0.ingest(meetingID: id, title: record.title, date: record.createdAt, invitees: record.invitees ?? [], insights: insights) }
         if let store = settings().intelligence.decisionStore {
             do {

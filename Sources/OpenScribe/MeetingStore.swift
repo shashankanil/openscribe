@@ -7,6 +7,8 @@ final class MeetingStore: ObservableObject {
     @Published private(set) var meetings: [MeetingRecord] = []
     @Published private(set) var storageError: String?
     let root: URL
+    /// Empty failed starts removed while loading, so their day-note entries can go too.
+    private(set) var discarded: [UUID] = []
 
     init(root: URL? = nil) {
         self.root = root ?? AppPaths.root.appendingPathComponent("Meetings")
@@ -18,7 +20,7 @@ final class MeetingStore: ObservableObject {
                     var record = try JSONDecoder().decode(MeetingRecord.self, from: Data(contentsOf: directory.appendingPathComponent("meeting.json")))
                     guard record.id.uuidString == directory.lastPathComponent else { continue }
                     if Self.isEmptyFailedStart(record, directory: directory) {
-                        try? FileManager.default.removeItem(at: directory)
+                        if (try? FileManager.default.removeItem(at: directory)) != nil { discarded.append(record.id) }
                         continue
                     }
                     if [.recording, .paused, .transcribing, .summarizing].contains(record.status) {

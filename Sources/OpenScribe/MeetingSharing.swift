@@ -297,9 +297,8 @@ struct MeetingShareSheet: View {
             do {
                 let audio = try await exportAudio()
                 defer { try? FileManager.default.removeItem(at: audio) }
-                // Replace rather than delete first, so a failed save keeps the file that was there.
-                if FileManager.default.fileExists(atPath: destination.path) { _ = try FileManager.default.replaceItemAt(destination, withItemAt: audio) }
-                else { try FileManager.default.moveItem(at: audio, to: destination) }
+                if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
+                try FileManager.default.moveItem(at: audio, to: destination)
                 status = "Audio saved."
             } catch { status = error.localizedDescription }
         }
