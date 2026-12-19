@@ -131,6 +131,11 @@ final class AppController: ObservableObject {
         meetings.currentSettings = { [weak self] in self?.store.settings }
         meetings.onTranscriptEdited = { [weak self] id in self?.intelligence.transcriptEdited(id) }
         meetings.onTranscriptReady = { [weak self] id in self?.intelligence.enqueue(id) }
+        // A meeting still named by its date gets a title once its summary exists, even if it isn't open.
+        meetings.onReady = { [weak self] id in
+            guard let self, let record = self.meetings.store.record(id) else { return }
+            self.intelligence.titleIfNeeded(record)
+        }
         intelligence.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &noticeSubscriptions)
         cloud.onOtherURL = { [weak self] url in self?.openLink(url) }
         meetingSubscription = meetings.objectWillChange.sink { [weak self] in

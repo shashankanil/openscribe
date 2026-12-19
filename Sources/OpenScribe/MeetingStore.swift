@@ -35,11 +35,42 @@ final class MeetingStore: ObservableObject {
     /// A start that failed before any audio existed (for example, screen recording was refused): the folder
     /// holds only meeting.json and the record has nothing a person wrote or recorded.
     nonisolated static func isEmptyFailedStart(_ record: MeetingRecord, directory: URL) -> Bool {
-        guard record.status == .failed, record.segments.isEmpty, record.duration == 0,
+        record.status == .failed && isEmptyStart(record, directory: directory)
+    }
+
+    /// Nothing was recorded or written: no transcript, notes or summary, and no file but meeting.json
+    /// anywhere in the folder (a source may have created empty folders before failing).
+    nonisolated static func isEmptyStart(_ record: MeetingRecord, directory: URL) -> Bool {
+        guard record.segments.isEmpty, record.duration == 0,
               (record.userNotes ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               record.summary == nil, record.agentSummary == nil, record.editedSummary == nil,
-              let contents = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return false }
-        return contents.allSatisfy { $0 == "meeting.json" || $0 == ".DS_Store" }
+              let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey]) else { return false }
+        for case let url as URL in files where !["meeting.json", ".DS_Store"].contains(url.lastPathComponent) {
+            if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) != false { return false }
+        }
+        return true
+    }
+
+    /// Whether any audio was saved for the meeting.
+    func hasAudio(_ id: UUID) -> Bool {
+        guard let files = FileManager.default.enumerator(at: directory(for: id), includingPropertiesForKeys: nil) else { return false }
+        for case let url as URL in files where url.pathExtension == "wav" { return true }
+        return false
+    }
+
+    /// Where the saved audio ends on the meeting's timeline. After an interruption it can run past the
+    /// saved duration, which is only updated as sections are transcribed.
+    func recordedEnd(_ id: UUID) -> TimeInterval {
+        guard let files = FileManager.default.enumerator(at: directory(for: id), includingPropertiesForKeys: nil) else { return 0 }
+        var end: TimeInterval = 0
+        for case let url as URL in files where url.pathExtension == "wav" {
+            let descriptor = try? JSONDecoder().decode(AudioChunkDescriptor.self, from: Data(contentsOf: url.appendingPathExtension("json")))
+            var duration = descriptor?.duration ?? 0
+            // The section that was still open when recording stopped has no saved duration yet.
+            if duration <= 0, let audio = try? AVAudioFile(forReading: url) { duration = Double(audio.length) / audio.processingFormat.sampleRate }
+            end = max(end, (descriptor?.start ?? 0) + duration)
+        }
+        return end
     }
 
     func directory(for id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }

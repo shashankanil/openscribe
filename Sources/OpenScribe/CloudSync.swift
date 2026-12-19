@@ -537,7 +537,7 @@ final class CloudSyncController: ObservableObject {
 
     /// Uploads the encrypted snapshot and, when given, the audio encrypted with the same key.
     func shareMeeting(_ id: UUID, snapshot: MeetingShare, audio: URL? = nil) async throws -> URL {
-        guard !snapshot.isEmpty, server.scheme == "https" else {
+        guard !snapshot.isEmpty || audio != nil, server.scheme == "https" else {
             throw CloudError.server(400, "Select content and use an HTTPS server to share.")
         }
         guard let token else { throw CloudError.unauthorized }

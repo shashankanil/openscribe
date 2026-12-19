@@ -19,6 +19,8 @@ final class MeetingController: ObservableObject {
     /// summary is queued here, before (and independently of) the language-model summary.
     var onTranscriptReady: ((UUID) -> Void)?
     var onTranscriptEdited: ((UUID) -> Void)?
+    /// A meeting finished processing (transcript and basic summary saved).
+    var onReady: ((UUID) -> Void)?
 
     /// Commit just the sections shown when editing began. More audio may have arrived since.
     /// Echo cleanup may rewrite a section while it is open; the person's text still wins. Only a
@@ -270,7 +272,7 @@ final class MeetingController: ObservableObject {
         // It rejoins as a paused meeting being resumed, so a source that won't start leaves it paused
         // with everything kept (Resume to try again, Stop to save) instead of failing the meeting.
         isPaused = true
-        let recorded = max(0, record.duration)
+        let recorded = max(0, record.duration, store.recordedEnd(id))
         beganAt = Date().addingTimeInterval(-recorded)
         origin = CMClockGetTime(CMClockGetHostTimeClock()).seconds - recorded
         startSources(record)
@@ -350,7 +352,7 @@ final class MeetingController: ObservableObject {
                 await liveTask?.value
                 // A meeting that never recorded anything isn't worth keeping as a "failed" entry:
                 // say why on screen and leave the library as it was.
-                if let latest = store.record(record.id), latest.segments.isEmpty, latest.status != .recording,
+                if let latest = store.record(record.id), MeetingStore.isEmptyStart(latest, directory: store.directory(for: record.id)),
                    (try? store.delete(record.id)) != nil {
                     self.error = "Recording didn’t start: \(error.localizedDescription)"
                 } else {
@@ -591,6 +593,7 @@ final class MeetingController: ObservableObject {
                 record.status = .ready
                 record.lastError = nil
                 try saveProgress(record)
+                onReady?(id)
             } catch {
                 fail(error, id: id)
             }

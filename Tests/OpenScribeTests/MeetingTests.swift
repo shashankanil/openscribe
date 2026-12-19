@@ -19,6 +19,50 @@ final class MeetingTests: XCTestCase {
         return try store.audioChunks(for: record.id)
     }
 
+    /// One-second sections of a 440 Hz tone on `track`, starting at each of `starts`.
+    private func addTone(store: MeetingStore, record: MeetingRecord, track: String, starts: [Double]) throws {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 8_000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8_000))
+        buffer.frameLength = 8_000
+        for i in 0..<8_000 { buffer.floatChannelData![0][i] = 0.3 * Float(sin(2 * Double.pi * 440 * Double(i) / 8_000)) }
+        let chunks = AudioChunkStore(chunkDuration: 1)
+        try chunks.begin(format: format, directoryURL: store.directory(for: record.id).appendingPathComponent("part/\(track)"))
+        for start in starts { chunks.append(buffer, at: start) }
+        _ = chunks.finish()
+    }
+
+    private func loudness(_ url: URL, from start: Double, to end: Double) throws -> Float {
+        let file = try AVAudioFile(forReading: url)
+        let rate = file.processingFormat.sampleRate
+        file.framePosition = AVAudioFramePosition(start * rate)
+        let count = AVAudioFrameCount((end - start) * rate)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: count))
+        try file.read(into: buffer, frameCount: count)
+        let samples = UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength))
+        return (samples.reduce(0) { $0 + $1 * $1 } / Float(max(1, samples.count))).squareRoot()
+    }
+
+    func testSharedAudioSilencesRemovedPassagesOnEveryTrack() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MeetingStore(root: root)
+        var record = MeetingRecord(title: "Planning", settings: AppSettings())
+        try store.save(record)
+        // Without headphones the microphone hears the other side too, so both tracks hold the same sound.
+        for track in ["microphone", "system"] { try addTone(store: store, record: record, track: track, starts: [0, 3]) }
+        let chunks = try store.audioChunks(for: record.id)
+        XCTAssertEqual(chunks.count, 4)
+        // The other side's first passage was removed from the transcript; the later sections aren't transcribed yet.
+        var removed = try XCTUnwrap(chunks.first { $0.track == "system" && $0.start == 0 })
+        removed.text = ""
+        removed.edited = true
+        record.segments = [removed]
+        let audio = try await MeetingShareAudio.export(record, chunks: chunks, directory: store.directory(for: record.id))
+        defer { try? FileManager.default.removeItem(at: audio) }
+        XCTAssertLessThan(try loudness(audio, from: 0.2, to: 0.8), 0.01, "the microphone's copy of a removed passage is silent too")
+        XCTAssertGreaterThan(try loudness(audio, from: 3.2, to: 3.8), 0.05, "sections not transcribed yet are still shared")
+    }
+
     func testOlderMeetingsLoadWithoutNewLabelsAndOptions() throws {
         let record = MeetingRecord(title: "Legacy meeting", settings: AppSettings())
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
@@ -210,7 +254,9 @@ final class MeetingTests: XCTestCase {
         defer { URLProtocol.unregisterClass(MeetingURLProtocol.self) }
         let controller = MeetingController(store: store, speechKey: { "test" }, languageKey: { "test" })
         var aiRequests = 0
+        var ready = 0
         controller.onTranscriptReady = { _ in aiRequests += 1 }
+        controller.onReady = { _ in ready += 1 }
         controller.process(record.id)
         await controller.waitUntilIdle()
         XCTAssertEqual(aiRequests, 0, "a very short meeting doesn't go to the AI agent until confirmed either")
@@ -228,6 +274,7 @@ final class MeetingTests: XCTestCase {
         let result = try XCTUnwrap(store.record(record.id))
         XCTAssertNil(controller.shortMeeting)
         XCTAssertEqual(aiRequests, 1)
+        XCTAssertEqual(ready, 2, "each finished pass can name a meeting still called by its date")
         XCTAssertNil(result.summaryNeedsConfirmation)
         XCTAssertTrue(result.markdown.contains("Ship Friday [00:00]"))
         XCTAssertEqual(MeetingStore(root: root).record(record.id)?.status, .ready)

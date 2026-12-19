@@ -68,7 +68,8 @@ enum CloudMedia {
     // MARK: Audio
 
     /// Lays each chunk on its track's timeline (silence fills gaps), then mixes both tracks to mono AAC.
-    static func mixdown(_ parts: [ContextAttachment.Part], to output: URL) async throws {
+    /// `silent` time ranges are silenced on every track.
+    static func mixdown(_ parts: [ContextAttachment.Part], silencing silent: [CMTimeRange] = [], to output: URL) async throws {
         let composition = AVMutableComposition()
         let byTrack = Dictionary(grouping: parts) { $0.track ?? "microphone" }
         for (_, chunks) in byTrack.sorted(by: { $0.key < $1.key }) {
@@ -86,6 +87,14 @@ enum CloudMedia {
                 // Chunks never overlap in practice; if one does, it follows the previous one instead.
                 try track.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: source, at: end)
                 end = end + duration
+            }
+        }
+        for track in composition.tracks(withMediaType: .audio) where !track.segments.isEmpty {
+            for range in silent {
+                let clipped = range.intersection(CMTimeRange(start: .zero, end: track.timeRange.end))
+                guard clipped.duration > .zero else { continue }
+                track.removeTimeRange(clipped)
+                track.insertEmptyTimeRange(clipped)
             }
         }
         let tracks = composition.tracks(withMediaType: .audio).filter { !$0.segments.isEmpty }

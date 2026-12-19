@@ -300,7 +300,8 @@ final class MeetingCaptureRecoveryTests: XCTestCase {
         XCTAssertFalse(controller.isRecording)
         XCTAssertNil(controller.activeID)
         XCTAssertNotNil(controller.error)
-        XCTAssertEqual(store.meetings.first?.status, .failed)
+        XCTAssertTrue(store.meetings.isEmpty, "a meeting that recorded nothing isn't kept as a failed entry")
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: store.root.path).isEmpty)
     }
 
     func testCastingWithNoDisplayStillStartsTheMeetingAndSystemAudioJoinsLater() async throws {

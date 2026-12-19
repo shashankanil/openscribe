@@ -147,8 +147,11 @@ final class MeetingTitlePolicyTests: XCTestCase {
         meeting.userNotes = "Agenda"
         XCTAssertFalse(MeetingStore.isEmptyFailedStart(meeting, directory: folder), "Notes are worth keeping")
         meeting.userNotes = nil
-        try FileManager.default.createDirectory(at: folder.appendingPathComponent("part"), withIntermediateDirectories: true)
-        XCTAssertFalse(MeetingStore.isEmptyFailedStart(meeting, directory: folder), "Audio folders are never deleted")
+        let part = folder.appendingPathComponent("part/microphone")
+        try FileManager.default.createDirectory(at: part, withIntermediateDirectories: true)
+        XCTAssertTrue(MeetingStore.isEmptyFailedStart(meeting, directory: folder), "A start that never wrote audio leaves only empty folders")
+        try Data([0]).write(to: part.appendingPathComponent("chunk-00000.wav"))
+        XCTAssertFalse(MeetingStore.isEmptyFailedStart(meeting, directory: folder), "Recorded audio is never deleted")
         meeting.status = .ready
         XCTAssertFalse(MeetingStore.isEmptyFailedStart(meeting, directory: folder))
     }

@@ -135,7 +135,6 @@ enum FlowbarLayout {
     /// The glow and fading ends of the hands-free line.
     static let lockEdge = Color(red: 0.43, green: 0.75, blue: 0.78)
     /// The warm red glow of a recording meeting's line.
-    static let coral = Color(red: 1.0, green: 0.50, blue: 0.44)
     static let ink = Color(red: 0.08, green: 0.09, blue: 0.12)
     static let handle = Color(white: 0.43, opacity: 0.52)
     static let cream = Color(red: 1.0, green: 0.98, blue: 0.90)
