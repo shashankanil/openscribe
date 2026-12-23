@@ -67,7 +67,7 @@ final class AppController: ObservableObject {
     @Published private(set) var screenshotInProgress = false
     @Published private(set) var hotkeyFailures: [ShortcutAction] = []
     private var flowbarMessageTask: Task<Void, Never>?
-    private var dictatePressedAt: Date?
+    private var dictatePressedAt: TimeInterval?
     private var overlayPanel: OverlayPanel?
     private var workspaceWindow: NSWindow?
     private var processingTask: Task<Void, Never>?
@@ -79,7 +79,7 @@ final class AppController: ObservableObject {
     private var hasBooted = false
     private var holdToTalkReleasePending = false
     /// Push to talk: hold to record, or double-tap to keep recording hands-free until the next press.
-    private enum TalkKeyState: Equatable { case idle, holding(Date), awaitingSecondTap, locked }
+    private enum TalkKeyState: Equatable { case idle, holding(TimeInterval), awaitingSecondTap, locked }
     private var talkKey: TalkKeyState = .idle
     private var talkTapTask: Task<Void, Never>?
     /// Recording continues without holding the key; the next press finishes it.
@@ -363,7 +363,8 @@ final class AppController: ObservableObject {
                 if let phone { phoneTalkTarget = (recordingSourceApplication, settings.pasteIntoFocusedApp && !onboardingVisible
                                                       && recordingSourceBundleIdentifier != nil) }
                 capturePhase = .recording
-                captureHint = phone.map { "Listening on \($0.phoneName)" } ?? "Speak naturally"
+                captureHint = phone.map { "Listening on \($0.phoneName)" }
+                    ?? (handsFree ? Self.handsFreeHint : "Speak naturally")
                 if job.settings.dictationLiveTranscription {
                     let key = credential(for: .speech, settings: job.settings)
                     let client = providerClient
@@ -692,8 +693,8 @@ final class AppController: ObservableObject {
         for action in ShortcutAction.allCases { bindings[action] = settings.shortcuts(for: action) }
         hotkeys.onEscape = { [weak self] in self?.cancelCapture() }
         hotkeys.start(bindings: bindings, accessibility: hotkeysHaveAccessibility,
-                      onPress: { [weak self] in self?.shortcutPressed($0) },
-                      onRelease: { [weak self] in self?.shortcutReleased($0) },
+                      onPress: { [weak self] in self?.shortcutPressed($0, at: $1) },
+                      onRelease: { [weak self] in self?.shortcutReleased($0, at: $1) },
                       onInterrupt: { [weak self] in self?.shortcutInterrupted($0) })
         hotkeyFailures = hotkeys.failures
         hotkeyFailureReasons = hotkeys.failedShortcuts
@@ -747,6 +748,7 @@ final class AppController: ObservableObject {
 
     // A quick tap of the dictate key keeps recording; holding it records until release.
     private static let holdThreshold = HotkeyCenter.combinationWindow
+    private static let handsFreeHint = "Hands-free · press again to finish"
     /// Time allowed between the two taps of a double-tap.
     private static let doubleTapWindow: TimeInterval = 0.32
     /// Anything shorter is a stray tap, never sent for transcription.
@@ -769,7 +771,7 @@ final class AppController: ObservableObject {
         cancelCapture()
     }
 
-    private func shortcutPressed(_ action: ShortcutAction) {
+    private func shortcutPressed(_ action: ShortcutAction, at time: TimeInterval) {
         switch action {
         case .dictate:
             if capturePhase == .recording || startTask != nil {
@@ -778,10 +780,10 @@ final class AppController: ObservableObject {
                 dictatePressedAt = nil
                 toggleCapture()
             } else if capturePhase != .transcribing && capturePhase != .cleaning {
-                dictatePressedAt = Date()
+                dictatePressedAt = time
                 startCapture()
             }
-        case .holdToTalk: talkKeyPressed()
+        case .holdToTalk: talkKeyPressed(at: time)
         case .meeting: toggleMeeting()
         case .screenshotArea: takeScreenshot(.area)
         case .screenshotWindow: takeScreenshot(.window)
@@ -791,16 +793,16 @@ final class AppController: ObservableObject {
         }
     }
 
-    private func shortcutReleased(_ action: ShortcutAction) {
+    private func shortcutReleased(_ action: ShortcutAction, at time: TimeInterval) {
         switch action {
         case .dictate:
             guard let pressed = dictatePressedAt else { return }
             dictatePressedAt = nil
-            if Date().timeIntervalSince(pressed) >= Self.holdThreshold {
+            if time - pressed >= Self.holdThreshold {
                 lastDictationGesture = DictationGestureEvent(kind: .hold)
                 finishCapture()
             }
-        case .holdToTalk: talkKeyReleased()
+        case .holdToTalk: talkKeyReleased(at: time)
         default: break
         }
     }
@@ -821,7 +823,19 @@ final class AppController: ObservableObject {
         }
     }
 
-    private func talkKeyPressed() {
+    /// Waits out the double-tap window. Waking late means the main thread was busy (opening the microphone)
+    /// and a second tap may still be queued behind this, so give it another moment to arrive first.
+    private static func waitForSecondTap() async throws {
+        var wait = doubleTapWindow
+        while true {
+            let start = ProcessInfo.processInfo.systemUptime
+            try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            guard ProcessInfo.processInfo.systemUptime - start > wait + 0.05 else { return }
+            wait = 0.08
+        }
+    }
+
+    private func talkKeyPressed(at time: TimeInterval) {
         switch talkKey {
         case .locked:
             lastDictationGesture = DictationGestureEvent(kind: .handsFree)
@@ -832,7 +846,7 @@ final class AppController: ObservableObject {
             talkTapTask = nil
             talkKey = .locked
             handsFree = true
-            captureHint = "Hands-free · press again to finish"
+            captureHint = Self.handsFreeHint
             if dictationSoundsOn { sounds.play(.start) }
         case .idle, .holding:
             if capturePhase == .recording || startTask != nil {
@@ -840,14 +854,14 @@ final class AppController: ObservableObject {
                 return
             }
             guard capturePhase != .transcribing && capturePhase != .cleaning else { return }
-            talkKey = .holding(Date())
+            talkKey = .holding(time)
             startCapture()
         }
     }
 
-    private func talkKeyReleased() {
+    private func talkKeyReleased(at time: TimeInterval) {
         guard case let .holding(pressed) = talkKey else { return }
-        if Date().timeIntervalSince(pressed) >= Self.holdThreshold {
+        if time - pressed >= Self.holdThreshold {
             lastDictationGesture = DictationGestureEvent(kind: .hold)
             finishCapture()
             return
@@ -855,7 +869,7 @@ final class AppController: ObservableObject {
         // A tap: wait briefly for a second tap; a single tap on its own is discarded.
         talkKey = .awaitingSecondTap
         talkTapTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(nanoseconds: UInt64(Self.doubleTapWindow * 1_000_000_000)) } catch { return }
+            do { try await Self.waitForSecondTap() } catch { return }
             guard let self, self.talkKey == .awaitingSecondTap else { return }
             self.talkTapTask = nil
             self.discardShortCapture()
