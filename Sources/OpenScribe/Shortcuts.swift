@@ -273,8 +273,10 @@ final class HotkeyCenter {
     private(set) var usingEventTap = false
     var onEscape: (() -> Void)?
 
-    private var onPress: ((ShortcutAction) -> Void)?
-    private var onRelease: ((ShortcutAction) -> Void)?
+    /// Presses and releases carry the time the key physically moved (system uptime). Opening the microphone
+    /// can hold up the main thread, so the time an event is handled says nothing about how long a key was down.
+    private var onPress: ((ShortcutAction, TimeInterval) -> Void)?
+    private var onRelease: ((ShortcutAction, TimeInterval) -> Void)?
     /// A lone modifier that was used as part of a combination (Right ⌘ + C) instead of on its own.
     private var onInterrupt: ((ShortcutAction) -> Void)?
 
@@ -302,7 +304,7 @@ final class HotkeyCenter {
     var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     func start(bindings: [ShortcutAction: [KeyShortcut]], accessibility: Bool,
-               onPress: @escaping (ShortcutAction) -> Void, onRelease: @escaping (ShortcutAction) -> Void,
+               onPress: @escaping (ShortcutAction, TimeInterval) -> Void, onRelease: @escaping (ShortcutAction, TimeInterval) -> Void,
                onInterrupt: @escaping (ShortcutAction) -> Void = { _ in }) {
         stop()
         self.onPress = onPress
@@ -391,7 +393,13 @@ final class HotkeyCenter {
         return true
     }
 
+    /// An event's own time in uptime seconds, or now when it carries none (synthetic events) or an odd one.
+    static func eventTime(_ seconds: TimeInterval, now: TimeInterval) -> TimeInterval {
+        seconds <= now && now - seconds < 10 ? seconds : now
+    }
+
     private func handleTap(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        let time = Self.eventTime(TimeInterval(event.timestamp) / 1_000_000_000, now: clock())
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
@@ -399,11 +407,11 @@ final class HotkeyCenter {
         case .keyDown, .keyUp, .flagsChanged:
             let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
             let consumed = handleKey(type: type, keyCode: keyCode, flags: event.flags.rawValue,
-                                     isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0)
+                                     isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0, at: time)
             return consumed ? nil : Unmanaged.passUnretained(event)
         case .otherMouseDown, .otherMouseUp:
             let button = Int(event.getIntegerValueField(.mouseEventButtonNumber))
-            let consumed = handleMouse(down: type == .otherMouseDown, button: button, flags: event.flags.rawValue)
+            let consumed = handleMouse(down: type == .otherMouseDown, button: button, flags: event.flags.rawValue, at: time)
             return consumed ? nil : Unmanaged.passUnretained(event)
         default:
             return Unmanaged.passUnretained(event)
@@ -413,21 +421,22 @@ final class HotkeyCenter {
     /// Matches one keyboard event against the bindings. Returns true when the event should be swallowed.
     /// Separated from the tap so it can be tested with synthetic input.
     @discardableResult
-    func handleKey(type: CGEventType, keyCode: UInt16, flags: UInt64, isRepeat: Bool = false) -> Bool {
+    func handleKey(type: CGEventType, keyCode: UInt16, flags: UInt64, isRepeat: Bool = false, at eventTime: TimeInterval? = nil) -> Bool {
+        let time = eventTime ?? clock()
         let generic = NSEvent.ModifierFlags(rawValue: UInt(flags)).intersection([.command, .control, .option, .shift, .function])
         switch type {
         case .keyDown:
             // Escape always cancels a held dictation key; any other key only within the combination window.
-            interruptHeldModifier(force: keyCode == UInt16(kVK_Escape))
+            interruptHeldModifier(at: time, force: keyCode == UInt16(kVK_Escape))
             if heldKeys[keyCode] != nil { return true } // Auto-repeat of a held shortcut.
             guard let match = combos.first(where: { matches($0.shortcut, keyCode: keyCode, flags: generic) }) else { return false }
             if isRepeat { return true }
             heldKeys[keyCode] = match.action
-            dispatch { $0.onPress?(match.action) }
+            dispatch { $0.onPress?(match.action, time) }
             return true
         case .keyUp:
             guard let action = heldKeys.removeValue(forKey: keyCode) else { return false }
-            dispatch { $0.onRelease?(action) }
+            dispatch { $0.onRelease?(action, time) }
             return true
         case .flagsChanged:
             guard let key = KeyShortcut.modifierKeys[keyCode] else { return false }
@@ -438,18 +447,18 @@ final class HotkeyCenter {
             if down {
                 if let held = heldModifier {
                     if held.keyCode == keyCode { return globe && held.action.usesRelease }
-                    interruptHeldModifier() // Another modifier joined in: this is a combination.
+                    interruptHeldModifier(at: time) // Another modifier joined in: this is a combination.
                     return false
                 }
                 guard let action = lone[keyCode] else { return false }
                 // Only on its own: no other modifier may already be down.
                 guard generic.subtracting(key.generic).subtracting(.function).isEmpty else { return false }
-                heldModifier = (keyCode, action, false, clock())
-                dispatch { $0.onPress?(action) }
+                heldModifier = (keyCode, action, false, time)
+                dispatch { $0.onPress?(action, time) }
                 return globe && action.usesRelease
             } else if let held = heldModifier, held.keyCode == keyCode {
                 heldModifier = nil
-                if !held.interrupted { dispatch { $0.onRelease?(held.action) } }
+                if !held.interrupted { dispatch { $0.onRelease?(held.action, time) } }
                 return globe && held.action.usesRelease
             }
             return false
@@ -460,11 +469,11 @@ final class HotkeyCenter {
 
     /// Extra mouse buttons behave like keys: press, hold and release.
     @discardableResult
-    func handleMouse(down: Bool, button: Int, flags: UInt64) -> Bool {
+    func handleMouse(down: Bool, button: Int, flags: UInt64, at eventTime: TimeInterval? = nil) -> Bool {
         guard button >= 2 else { return false }
         let code = KeyShortcut.mouseBase + UInt16(clamping: button)
         if !down, heldKeys[code] == nil { return false }
-        return handleKey(type: down ? .keyDown : .keyUp, keyCode: code, flags: flags)
+        return handleKey(type: down ? .keyDown : .keyUp, keyCode: code, flags: flags, at: eventTime)
     }
 
     private func matches(_ shortcut: KeyShortcut, keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool {
@@ -475,9 +484,9 @@ final class HotkeyCenter {
 
     /// Marks a just-pressed lone modifier as part of a combination. An established hold is left alone
     /// unless `force` (Escape), so typing while holding the key never throws the recording away.
-    private func interruptHeldModifier(force: Bool = false) {
+    private func interruptHeldModifier(at time: TimeInterval, force: Bool = false) {
         guard let held = heldModifier, !held.interrupted else { return }
-        guard force || clock() - held.pressedAt < Self.combinationWindow else { return }
+        guard force || time - held.pressedAt < Self.combinationWindow else { return }
         heldModifier?.interrupted = true
         dispatch { $0.onInterrupt?(held.action) }
     }
@@ -491,13 +500,13 @@ final class HotkeyCenter {
 
     // MARK: Carbon
 
-    fileprivate func handle(id: UInt32, released: Bool) {
+    fileprivate func handle(id: UInt32, released: Bool, at time: TimeInterval) {
         if id == Self.escapeID {
             if !released { onEscape?() }
             return
         }
         guard let action = registrations[id]?.action else { return }
-        if released { onRelease?(action) } else { onPress?(action) }
+        if released { onRelease?(action, time) } else { onPress?(action, time) }
     }
 
     private func installHandlerIfNeeded() {
@@ -516,7 +525,10 @@ final class HotkeyCenter {
             let released = GetEventKind(event) == UInt32(kEventHotKeyReleased)
             let center = Unmanaged<HotkeyCenter>.fromOpaque(context).takeUnretainedValue()
             let id = hotKeyID.id
-            MainActor.assumeIsolated { center.handle(id: id, released: released) }
+            let seconds = GetEventTime(event)
+            MainActor.assumeIsolated {
+                center.handle(id: id, released: released, at: HotkeyCenter.eventTime(seconds, now: center.clock()))
+            }
             return noErr
         }, types.count, &types, context, &handlerRef)
     }
@@ -531,8 +543,8 @@ final class HotkeyCenter {
     }
 
     /// Test support: install bindings without a real tap so `handleKey` can be exercised directly.
-    func installForTesting(bindings: [ShortcutAction: [KeyShortcut]], onPress: @escaping (ShortcutAction) -> Void,
-                           onRelease: @escaping (ShortcutAction) -> Void, onInterrupt: @escaping (ShortcutAction) -> Void) {
+    func installForTesting(bindings: [ShortcutAction: [KeyShortcut]], onPress: @escaping (ShortcutAction, TimeInterval) -> Void,
+                           onRelease: @escaping (ShortcutAction, TimeInterval) -> Void, onInterrupt: @escaping (ShortcutAction) -> Void) {
         stop()
         self.onPress = onPress
         self.onRelease = onRelease

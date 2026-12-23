@@ -6,18 +6,20 @@ import XCTest
 @MainActor
 final class ShortcutEngineTests: XCTestCase {
     private var events: [String] = []
+    private var times: [TimeInterval] = []
     private let center = HotkeyCenter()
 
     override func tearDown() {
         center.stop()
         events = []
+        times = []
         super.tearDown()
     }
 
     private func install(_ bindings: [ShortcutAction: [KeyShortcut]]) {
         center.installForTesting(bindings: bindings,
-                                 onPress: { [weak self] in self?.events.append("press \($0.rawValue)") },
-                                 onRelease: { [weak self] in self?.events.append("release \($0.rawValue)") },
+                                 onPress: { [weak self] in self?.events.append("press \($0.rawValue)"); self?.times.append($1) },
+                                 onRelease: { [weak self] in self?.events.append("release \($0.rawValue)"); self?.times.append($1) },
                                  onInterrupt: { [weak self] in self?.events.append("interrupt \($0.rawValue)") })
     }
 
@@ -246,6 +248,42 @@ final class ShortcutEngineTests: XCTestCase {
         }
         drain()
         XCTAssertEqual(events, Array(repeating: ["press holdToTalk", "release holdToTalk"], count: 3).flatMap { $0 })
+    }
+
+    /// Opening the microphone on the first press held up the main thread for ~0.35 s, so a quick tap was
+    /// measured as a hold and the double-tap never went hands-free.
+    func testTapsKeepTheirRealTimesWhenHandledLate() {
+        install([.holdToTalk: [.globe, .mouse4], .dictate: [.optionSpace]])
+        let fn = UInt64(NSEvent.ModifierFlags.function.rawValue)
+        var now: TimeInterval = 100
+        center.clock = { now }
+        center.handleKey(type: .flagsChanged, keyCode: 63, flags: fn, at: 100)
+        now = 100.5 // Everything after the first press is handled half a second late.
+        center.handleKey(type: .flagsChanged, keyCode: 63, flags: 0, at: 100.08)
+        center.handleKey(type: .flagsChanged, keyCode: 63, flags: fn, at: 100.2)
+        center.handleKey(type: .flagsChanged, keyCode: 63, flags: 0, at: 100.28)
+        center.handleMouse(down: true, button: 3, flags: 0, at: 100.3)
+        center.handleMouse(down: false, button: 3, flags: 0, at: 100.4)
+        center.handleKey(type: .keyDown, keyCode: 49, flags: option, at: 100.42)
+        center.handleKey(type: .keyUp, keyCode: 49, flags: option, at: 100.45)
+        drain()
+        XCTAssertEqual(times, [100, 100.08, 100.2, 100.28, 100.3, 100.4, 100.42, 100.45])
+    }
+
+    func testLateCombinationIsJudgedByWhenItWasTyped() {
+        install([.holdToTalk: [.globe]])
+        let fn = UInt64(NSEvent.ModifierFlags.function.rawValue)
+        center.clock = { 101 }
+        center.handleKey(type: .flagsChanged, keyCode: 63, flags: fn, at: 100)
+        center.handleKey(type: .keyDown, keyCode: UInt16(kVK_ANSI_E), flags: fn, at: 100.1)
+        drain()
+        XCTAssertEqual(events, ["press holdToTalk", "interrupt holdToTalk"])
+    }
+
+    func testEventTimesThatMakeNoSenseFallBackToNow() {
+        XCTAssertEqual(HotkeyCenter.eventTime(99.6, now: 100), 99.6)
+        XCTAssertEqual(HotkeyCenter.eventTime(0, now: 100), 100) // Synthetic events carry no time.
+        XCTAssertEqual(HotkeyCenter.eventTime(250, now: 100), 100)
     }
 
     func testUnboundGlobeAndGlobeCombinationsPassThrough() {
