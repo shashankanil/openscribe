@@ -260,6 +260,13 @@ final class MeetingIntelligence: ObservableObject {
 
     func insights(for id: UUID) -> MeetingInsights? {
         if let cached = insightsCache[id] { return cached }
+        let loaded = savedInsights(for: id)?.readable
+        insightsCache.updateValue(loaded, forKey: id)
+        return loaded
+    }
+
+    /// The summary as saved, with speaker ids still in its text. Change and save this one, never the readable copy.
+    private func savedInsights(for id: UUID) -> MeetingInsights? {
         let workspace = workspace(for: id)
         var loaded = workspace.loadInsights()
         // On older meetings the saved turns identify whether the times came from individual voices.
@@ -268,7 +275,6 @@ final class MeetingIntelligence: ObservableObject {
            let transcript = try? JSONDecoder().decode(InsightsTranscript.self, from: data) {
             loaded?.talkTimeIsEstimated = transcript.turns.isEmpty
         }
-        insightsCache.updateValue(loaded, forKey: id)
         return loaded
     }
 
@@ -295,31 +301,69 @@ final class MeetingIntelligence: ObservableObject {
         MeetingSearch.search(query, person: person, memory: memoryStore.load())
     }
 
-    /// The user named a voice: remember it for this meeting and, if allowed, for later meetings.
-    func nameVoice(meetingID: UUID, speakerID: String, name: String, email: String? = nil) {
-        let directory = workspace(for: meetingID).directory
-        var names = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: directory.appendingPathComponent(".speaker-names.json")))) ?? [:]
-        names[speakerID] = name
-        try? JSONEncoder().encode(names).write(to: directory.appendingPathComponent(".speaker-names.json"), options: .atomic)
-        if settings().intelligence.rememberVoices,
-           let voices = try? JSONDecoder().decode([String: [Float]].self, from: Data(contentsOf: directory.appendingPathComponent(".voices.json"))),
-           let embedding = voices[speakerID] {
-            try? voiceprints.update { $0.confirm(name: name, email: email, embedding: embedding) }
+    /// The transcript as the agent received it, with who spoke when.
+    func transcript(for meetingID: UUID) -> InsightsTranscript? {
+        try? JSONDecoder().decode(InsightsTranscript.self, from: Data(contentsOf: workspace(for: meetingID).transcriptJSON))
+    }
+
+    /// Commit one edit or all accepted guesses together. A nil name rejects a guess.
+    func nameVoices(meetingID: UUID, changes: [String: String?]) {
+        guard var insights = savedInsights(for: meetingID), insights.talkTimeIsEstimated != true else { return }
+        let changes = changes.filter { id, _ in insights.talkTime.contains { $0.speakerId == id } }
+        guard !changes.isEmpty else { return }
+        let files = workspace(for: meetingID)
+        let url = files.directory.appendingPathComponent(".speaker-names.json")
+        var names = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: url))) ?? [:]
+        for (id, name) in changes {
+            names[id] = name
+            for index in insights.talkTime.indices where insights.talkTime[index].speakerId == id { insights.talkTime[index].name = name }
+            if let index = insights.speakers.firstIndex(where: { $0.speakerId == id }) {
+                insights.speakers[index].name = name
+                insights.speakers[index].confidence = name == nil ? 0 : 1
+            } else if let name {
+                insights.speakers.append(.init(speakerId: id, name: name, confidence: 1, evidence: "Named by you"))
+            }
         }
-        if var insights = insights(for: meetingID) {
-            for index in insights.talkTime.indices where insights.talkTime[index].speakerId == speakerID { insights.talkTime[index].name = name }
-            if let index = insights.speakers.firstIndex(where: { $0.speakerId == speakerID }) {
-                insights.speakers[index].name = name; insights.speakers[index].confidence = 1
-            } else {
-                insights.speakers.append(.init(speakerId: speakerID, name: name, confidence: 1, evidence: "Named by you"))
+        if let invitees = meetings.store.record(meetingID)?.invitees, !invitees.isEmpty {
+            let speakerNames = Dictionary(insights.talkTime.compactMap { t in t.name.map { (t.speakerId, $0) } }, uniquingKeysWith: { a, _ in a })
+            insights.attendees = AttendanceMatcher.reconcile(invitees: invitees, speakerNames: speakerNames, talk: insights.talkTime)
+        }
+        do {
+            try JSONEncoder().encode(names).write(to: url, options: .atomic)
+            try files.save(insights)
+        } catch { meetings.error = error.localizedDescription; return }
+        if settings().intelligence.rememberVoices,
+           let voices = try? JSONDecoder().decode([String: [Float]].self, from: Data(contentsOf: files.directory.appendingPathComponent(".voices.json"))) {
+            try? voiceprints.update { library in
+                for (id, name) in changes {
+                    if let name, let embedding = voices[id] { library.confirm(name: name, embedding: embedding) }
+                }
             }
-            if let invitees = meetings.store.record(meetingID)?.invitees, !invitees.isEmpty {
-                let speakerNames = Dictionary(insights.talkTime.compactMap { t in t.name.map { (t.speakerId, $0) } }, uniquingKeysWith: { a, _ in a })
-                insights.attendees = AttendanceMatcher.reconcile(invitees: invitees, speakerNames: speakerNames, talk: insights.talkTime)
-            }
-            try? workspace(for: meetingID).save(insights)
-            insightsCache[meetingID] = insights
-            insightsRevision += 1
+        }
+        let readable = insights.readable
+        insightsCache[meetingID] = readable
+        if insights.schemaVersion >= 2 { refreshNames(meetingID, insights: readable) }
+        insightsRevision += 1
+    }
+
+    /// A name appears throughout the text, so what was copied out of the summary is written again.
+    private func refreshNames(_ id: UUID, insights: MeetingInsights) {
+        guard var record = meetings.store.record(id) else { return }
+        record.agentSummary = insights.document
+        do {
+            try meetings.store.save(record)
+            try memoryStore.update { $0.refreshText(meetingID: id.uuidString, invitees: record.invitees ?? [], insights: insights) }
+        } catch { meetings.error = error.localizedDescription }
+        if decisionNoteURL(for: record, insights: insights) != nil { logDecisions(record, insights: insights) }
+    }
+
+    private func logDecisions(_ record: MeetingRecord, insights: MeetingInsights) {
+        guard let store = settings().intelligence.decisionStore else { return }
+        do {
+            try store.log(DecisionLogEntry(meetingID: record.id.uuidString, meetingTitle: record.title, date: record.createdAt, insights: insights))
+            lastDecisionLogError = nil
+        } catch {
+            lastDecisionLogError = "Decisions couldn't be written to \(store.name): \(error.localizedDescription)"
         }
     }
 
@@ -658,20 +702,14 @@ final class MeetingIntelligence: ObservableObject {
             insightsRevision += 1
             return
         }
+        let insights = insights.readable
         record.agentSummary = insights.document
         // Only a default (or an earlier suggested) title is replaced; manual, calendar and imported titles stay.
         record.receiveTitleSuggestion(insights.suggestedTitle)
         try meetings.store.save(record)
         titleIfNeeded(record)
         try memoryStore.update { $0.ingest(meetingID: id, title: record.title, date: record.createdAt, invitees: record.invitees ?? [], insights: insights) }
-        if let store = settings().intelligence.decisionStore {
-            do {
-                try store.log(DecisionLogEntry(meetingID: id, meetingTitle: record.title, date: record.createdAt, insights: insights))
-                lastDecisionLogError = nil
-            } catch {
-                lastDecisionLogError = "Decisions couldn't be written to \(store.name): \(error.localizedDescription)"
-            }
-        }
+        logDecisions(record, insights: insights)
         insightsCache[uuid] = insights
         insightsRevision += 1
     }

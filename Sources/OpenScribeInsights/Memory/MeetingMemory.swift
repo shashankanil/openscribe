@@ -174,7 +174,7 @@ public struct MeetingMemory: Codable, Equatable, Sendable {
         }
         let topicTitles = Dictionary(insights.topics.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
         for decision in insights.decisions {
-            decisions.append(DecisionRecord(ref: "\(meetingID)/\(decision.id)", text: decision.text, meetingID: meetingID, meetingTitle: title,
+            decisions.append(DecisionRecord(ref: "\(meetingID)/\(decision.id)", text: decision.sentence, meetingID: meetingID, meetingTitle: title,
                                             date: date, at: decision.at, topicTitle: decision.topicId.flatMap { topicTitles[$0] },
                                             threadID: decision.topicId.flatMap { threadForTopic[$0] }, people: people))
         }
@@ -198,6 +198,23 @@ public struct MeetingMemory: Codable, Equatable, Sendable {
             case .dropped: items[index].status = .dropped; items[index].resolvedIn = meetingID
             case .stillOpen: break
             }
+        }
+    }
+
+    /// The same summary after a voice was named: only the wording and people change. Statuses, tickets and threads stay.
+    public mutating func refreshText(meetingID: String, invitees: [Invitee], insights: MeetingInsights) {
+        let people = Self.keys(for: insights.attendees, invitees: invitees)
+        var items: [String: (text: String, owner: String?)] = [:]
+        for item in insights.actionItems { items["\(meetingID)/\(item.id)"] = (item.text, item.owner) }
+        for item in insights.openQuestions { items["\(meetingID)/\(item.id)"] = (item.text, item.raisedBy) }
+        for item in insights.parkingLot { items["\(meetingID)/\(item.id)"] = (item.text, nil) }
+        for index in self.items.indices {
+            guard let new = items[self.items[index].ref] else { continue }
+            self.items[index].text = new.text; self.items[index].owner = new.owner; self.items[index].people = people
+        }
+        for decision in insights.decisions {
+            guard let index = decisions.firstIndex(where: { $0.ref == "\(meetingID)/\(decision.id)" }) else { continue }
+            decisions[index].text = decision.sentence; decisions[index].people = people
         }
     }
 

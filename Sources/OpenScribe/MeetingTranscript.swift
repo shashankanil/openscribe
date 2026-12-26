@@ -11,7 +11,8 @@ struct MeetingTranscriptPassage: Identifiable, Equatable {
 }
 
 enum MeetingTranscript {
-    static func passages(_ segments: [MeetingSegment], track: String? = nil) -> [MeetingTranscriptPassage] {
+    /// - Parameter breaks: times where a new passage starts, such as the start of each discussion.
+    static func passages(_ segments: [MeetingSegment], track: String? = nil, breaks: [Double] = []) -> [MeetingTranscriptPassage] {
         let sorted = segments.filter { (track == nil || $0.track == track) && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
         // Combine each source's contiguous audio, even when the other source has matching upload times.
@@ -21,7 +22,8 @@ enum MeetingTranscript {
         for segment in sorted {
             let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if let index = lastByTrack[segment.track], let end = ends[segment.track],
-               segment.start - end <= 3, segment.start - passages[index].start < 90 {
+               segment.start - end <= 3, segment.start - passages[index].start < 90,
+               !breaks.contains(where: { $0 > passages[index].start && $0 <= segment.start }) {
                 passages[index].text += " " + text
                 passages[index].segmentIDs.append(segment.id)
             } else {

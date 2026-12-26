@@ -74,7 +74,7 @@ public struct MeetingHighlights: Equatable, Sendable {
 /// Lenient mirror of `MeetingInsights` (OpenScribeInsights), keeping only what the tools expose.
 struct StoredInsights: Decodable {
     struct Topic: Decodable { var id: String?; var title: String?; var summary: String?; var start: Double?; var end: Double? }
-    struct Decision: Decodable { var id: String?; var text: String?; var at: Double?; var topicId: String? }
+    struct Decision: Decodable { var id: String?; var text: String?; var condition: String?; var at: Double?; var topicId: String? }
     struct Action: Decodable {
         var id: String?; var text: String?; var owner: String?; var due: String?; var dueText: String?; var at: Double?; var topicId: String?
     }
@@ -153,7 +153,8 @@ extension MeetingHighlights {
             return Topic(title: title, summary: clean(topic.summary) ?? "", start: topic.start, end: topic.end)
         }
         highlights.decisions = insights.decisions.enumerated().compactMap { index, decision in
-            guard let text = clean(decision.text) else { return nil }
+            guard var text = clean(decision.text) else { return nil }
+            if let condition = clean(decision.condition), !text.localizedCaseInsensitiveContains(condition) { text += " (condition: \(condition))" }
             return Decision(id: decision.id ?? "d\(index + 1)", text: text, at: decision.at, topic: decision.topicId.flatMap { topicTitles[$0] })
         }
         highlights.actionItems = insights.actionItems.enumerated().compactMap { index, item in

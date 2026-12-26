@@ -84,7 +84,7 @@ struct MeetingShare: Codable, Equatable {
             .init(text: $0.text, owner: $0.owner.map(people.name), due: $0.due.flatMap(DueDate.short) ?? $0.dueText,
                   at: $0.at, done: completed.contains($0.id) ? true : nil)
         }
-        decisions = insights.decisions.map { .init(text: $0.text, by: $0.madeBy.isEmpty ? nil : people.names($0.madeBy), at: $0.at) }
+        decisions = insights.decisions.map { .init(text: $0.sentence, by: $0.madeBy.isEmpty ? nil : people.names($0.madeBy), at: $0.at) }
         openQuestions = insights.openQuestions.map { .init(text: $0.text, by: $0.raisedBy.map(people.name), at: $0.at) }
         parkingLot = insights.parkingLot.map { .init(text: $0.text, by: $0.raisedBy.map(people.name), at: $0.at) }
         keyQuote = insights.keyQuote.map { .init(text: $0.text, speaker: $0.speaker.map(people.name), at: $0.at) }

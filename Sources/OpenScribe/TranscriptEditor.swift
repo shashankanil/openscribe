@@ -1,3 +1,4 @@
+import OpenScribeInsights
 import SwiftUI
 
 /// Freeze the displayed segment IDs when the sheet opens. Saving a passage must not
@@ -70,6 +71,9 @@ struct TranscriptReader: View {
     let record: MeetingRecord
     var playingID: String?
     var play: ((MeetingSegment) -> Void)?
+    var outline: MeetingOutline?
+    /// The discussion to open at.
+    var startAt: MeetingInsights.Topic?
     @State private var search = ""
     @State private var source = "all"
     @State private var editing: PassageSelection?
@@ -83,7 +87,7 @@ struct TranscriptReader: View {
 
     private var active: Bool { meetings.activeID == record.id }
     private var passages: [MeetingTranscriptPassage] {
-        MeetingTranscript.passages(record.segments, track: source == "all" ? nil : source)
+        MeetingTranscript.passages(record.segments, track: source == "all" ? nil : source, breaks: outline?.topics.map(\.start) ?? [])
             .filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) }
     }
 
@@ -164,7 +168,26 @@ struct TranscriptReader: View {
                             Text(emptyText).font(.system(size: 14)).foregroundStyle(FlowTheme.inkMuted)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
                         }
-                        ForEach(passages) { passage in row(passage) }
+                        ForEach(Array(passages.enumerated()), id: \.element.id) { index, passage in
+                            let previous = index > 0 ? passages[index - 1] : nil
+                            let topic = outline?.topic(at: passage.start)
+                            let newTopic = topic != nil && topic?.id != previous.flatMap { outline?.topic(at: $0.start) }?.id
+                            VStack(alignment: .leading, spacing: 10) {
+                                if newTopic, let topic {
+                                    Text(topic.title).font(.system(size: 15, weight: .semibold)).padding(.top, index > 0 ? 12 : 0)
+                                        .accessibilityAddTraits(.isHeader)
+                                }
+                                TranscriptRow(passage: passage, name: name(passage.track),
+                                              showsName: newTopic || previous?.track != passage.track, textSize: CGFloat(textSize),
+                                              isPlaying: playingID == passage.id,
+                                              play: play.flatMap { play in
+                                                  record.segments.first { $0.id == passage.id }.map { first in { play(first) } }
+                                              }) {
+                                    let ids = Set(passage.segmentIDs)
+                                    editing = PassageSelection(segments: record.segments.filter { ids.contains($0.id) })
+                                }
+                            }
+                        }
                         ForEach(live) { line in
                             VStack(alignment: .leading, spacing: 7) {
                                 HStack(spacing: 8) {
@@ -180,6 +203,11 @@ struct TranscriptReader: View {
                         Color.clear.frame(height: 1).id("end")
                     }
                     .padding(.bottom, 12)
+                }
+                .task {
+                    if let startAt, let passage = passages.first(where: { outline?.topic(at: $0.start)?.id == startAt.id }) {
+                        proxy.scrollTo(passage.id, anchor: .top)
+                    }
                 }
                 .onChange(of: live.map(\.text) + [String(record.segments.count), String(following), source, search, String(textSize)], initial: true) { _, _ in
                     if active && following && search.isEmpty && editing == nil { proxy.scrollTo("end", anchor: .bottom) }
@@ -205,31 +233,54 @@ struct TranscriptReader: View {
         return record.clearedTranscript ? "All text was removed. The audio is still available." : "Transcribe the recording to read it here."
     }
 
-    private func row(_ passage: MeetingTranscriptPassage) -> some View {
-        let mic = passage.track == "microphone"
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Text(mic ? record.microphoneLabel : record.systemLabel)
-                    .font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                    .foregroundStyle(mic ? FlowTheme.accent : FlowTheme.success)
-                if let play, let first = record.segments.first(where: { $0.id == passage.id }) {
-                    Button { play(first) } label: {
-                        Label(first.timestamp, systemImage: playingID == first.id ? "stop.fill" : "play.fill")
-                    }.buttonStyle(.plain).help("Listen from here")
-                } else { Text(MeetingSegment.timestamp(passage.start)) }
-                Spacer(minLength: 0)
-                FlowIconButton(symbol: "pencil", help: "Edit or remove this passage", size: 24) {
-                    let ids = Set(passage.segmentIDs)
-                    editing = PassageSelection(segments: record.segments.filter { ids.contains($0.id) })
-                }
-            }.font(.system(size: 11)).monospacedDigit().foregroundStyle(FlowTheme.inkMuted)
-            words(passage.text)
-        }
+    private func name(_ track: String) -> String {
+        track == "microphone" ? record.microphoneLabel : record.systemLabel
     }
 
-    private func words(_ text: String) -> some View {
-        Text(text).font(.system(size: CGFloat(textSize))).lineSpacing(CGFloat(textSize) * 0.28)
+    private func words(_ text: String) -> some View { TranscriptText(text: text, size: CGFloat(textSize)) }
+}
+
+private struct TranscriptText: View {
+    let text: String
+    let size: CGFloat
+    var body: some View {
+        Text(text).font(.system(size: size)).lineSpacing(size * 0.28)
             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct TranscriptRow: View {
+    let passage: MeetingTranscriptPassage
+    let name: String
+    let showsName: Bool
+    let textSize: CGFloat
+    let isPlaying: Bool
+    /// Nil in the floating panel, where the time sits next to the name instead of in its own column.
+    let play: (() -> Void)?
+    let edit: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let time = Text(MeetingSegment.timestamp(passage.start)).monospacedDigit()
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            if let play {
+                Button(action: play) { time.foregroundStyle(isPlaying || hovering ? FlowTheme.accent : FlowTheme.inkFaint).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).help("Listen from here").accessibilityLabel("Listen from \(MeetingSegment.timestamp(passage.start))")
+                    .frame(width: 52, alignment: .leading)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                if showsName || play == nil {
+                    HStack(spacing: 8) {
+                        Text(name).fontWeight(.medium).lineLimit(1)
+                        if play == nil { time }
+                    }
+                }
+                TranscriptText(text: passage.text, size: textSize).foregroundStyle(FlowTheme.ink)
+            }
+            FlowIconButton(symbol: "pencil", help: "Edit or remove this passage", size: 24, action: edit).opacity(hovering ? 1 : 0.25)
+        }
+        .font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted)
+        .onHover { hovering = $0 }
     }
 }
