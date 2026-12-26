@@ -212,7 +212,7 @@ public extension HarnessSession {
 /// and call OpenScribe's own tools; shell, network and writes are always refused, so no dialog is needed.
 public struct PermissionPolicy: Sendable, Equatable {
     public var readableRoots: [URL]
-    /// Tool title prefixes that are always allowed (OpenScribe's own MCP tools).
+    /// Tool name prefixes that are always allowed (OpenScribe's own MCP tools).
     public var allowedToolPrefixes: [String]
 
     public init(readableRoots: [URL], allowedToolPrefixes: [String] = ["mcp__openscribe"]) {
@@ -230,9 +230,10 @@ public struct PermissionPolicy: Sendable, Equatable {
         let toolCall = params?["toolCall"]
         let options = params?["options"]?.arrayValue ?? []
         let kind = toolCall?["kind"]?.stringValue ?? "other"
-        let title = toolCall?["title"]?.stringValue ?? ""
+        // The title is for people and may be reworded, so it only counts when the agent sends no name.
+        let tool = toolCall?["name"]?.stringValue ?? toolCall?["title"]?.stringValue ?? ""
         let paths = (toolCall?["locations"]?.arrayValue ?? []).compactMap { $0["path"]?.stringValue }
-        let ownTool = allowedToolPrefixes.contains { title.hasPrefix($0) }
+        let ownTool = allowedToolPrefixes.contains { tool.hasPrefix($0) }
             || (toolCall?["rawInput"]?["server"]?.stringValue).map { name in allowedToolPrefixes.contains { "mcp__\(name)".hasPrefix($0) } } == true
         let safeRead = ["read", "search", "think"].contains(kind) && !paths.isEmpty && paths.allSatisfy(canRead)
         let allow = ownTool || safeRead
