@@ -337,13 +337,15 @@ extension MeetingInsights {
     /// Keep the narrative readable without opening the timeline or a single topic card.
     var document: String {
         var blocks = [overview].compactMap { $0 }.filter { !$0.isEmpty }
-        for topic in topics where !topic.summary.isEmpty {
-            blocks.append("### \(topic.title)\n\(topic.summary)")
+        for topic in topics {
+            let text = topic.summary.isEmpty ? topic.line ?? "" : topic.summary
+            if !text.isEmpty { blocks.append("### \(topic.title)\n\(text)") }
         }
         let actions = actionItems.map { item in
             [item.text, item.owner, item.due.flatMap(DueDate.short) ?? item.due ?? item.dueText].compactMap { $0 }.joined(separator: " · ")
         }
-        for (heading, lines) in [("Decisions", decisions.map(\.text)), ("Action items", actions),
+        for (heading, lines) in [("Decisions", decisions.map(\.sentence)), ("Action items", actions),
+                                 ("Blockers", (blockers ?? []).map(\.text)),
                                  ("Open questions", openQuestions.map(\.text)), ("Deferred", parkingLot.map(\.text))] where !lines.isEmpty {
             blocks.append("### \(heading)\n" + lines.map { "- \($0)" }.joined(separator: "\n"))
         }

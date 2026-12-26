@@ -135,6 +135,18 @@ public struct InsightsContext: Codable, Equatable, Sendable {
     public var userNotes: String?
     public var redactionApplied: Bool
 
+    /// What OpenScribe itself can call each voice, without the agent's guesses.
+    public var speakerNames: [String: String] {
+        var names: [String: String] = [:]
+        // With one voice on the microphone it's the user's. In a room, the loudest voice may be someone else.
+        let alone = speakers.filter { $0.track == "microphone" }.count == 1
+        for profile in speakers {
+            if let known = profile.knownName { names[profile.id] = known }
+            else if profile.isUser, alone, let userName { names[profile.id] = userName }
+        }
+        return names
+    }
+
     public init(meetingTitle: String, meetingDate: Date, timeZone: String = TimeZone.current.identifier, userName: String? = nil,
                 speakers: [SpeakerProfile] = [], invitees: [Invitee] = [], carriedOver: [CarriedItem] = [], topicCandidates: [TopicCandidate] = [],
                 audioCues: [AudioCue] = [], connectedPlatforms: [MeetingInsights.TicketPlatform] = [], summaryLanguage: String = "en",

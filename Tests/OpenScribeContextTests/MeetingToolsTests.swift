@@ -123,6 +123,12 @@ final class MeetingToolsTests: XCTestCase {
         XCTAssertEqual(try call("list_decisions", ["meetingId": .string(retro)]).structured?["decisions"]?.arrayValue?.count, 0)
     }
 
+    func testDecisionKeepsItsCondition() throws {
+        try fixture.writeJSON(["schemaVersion": 2, "decisions": [["id": "d1", "text": "Release on Friday", "condition": "QA approves it"]]] as [String: Any], to: insightsURL)
+        XCTAssertTrue(try call("list_decisions").text.contains("Release on Friday (condition: QA approves it)"))
+        XCTAssertEqual(try call("list_decisions", ["query": "QA"]).structured?["decisions"]?.arrayValue?.count, 1)
+    }
+
     func testListMeetings() throws {
         let result = try call("list_meetings")
         let rows = try XCTUnwrap(result.structured?["meetings"]?.arrayValue)

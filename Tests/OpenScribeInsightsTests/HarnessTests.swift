@@ -250,7 +250,8 @@ final class SummaryCoordinatorTests: XCTestCase {
         XCTAssertEqual(insights.topics.count, 2)
         XCTAssertEqual(insights.talkTimeIsEstimated, sampleTranscript().turns.isEmpty)
         XCTAssertEqual(insights.talkTime.first { $0.speakerId == "M1" }?.name, "Shashank")
-        XCTAssertEqual(insights.talkTime.first { $0.speakerId == "S1" }?.name, "Priya")
+        XCTAssertNil(insights.talkTime.first { $0.speakerId == "S1" }?.name, "the agent's name is a guess until the user accepts it")
+        XCTAssertTrue(insights.guesses.isEmpty, "Without voice separation S1 represents the entire system audio track")
         XCTAssertNotNil(InsightsWorkspace(meetingDirectory: root.appendingPathComponent("m1")).loadInsights())
     }
 

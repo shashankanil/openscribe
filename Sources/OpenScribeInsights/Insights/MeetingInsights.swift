@@ -1,10 +1,13 @@
 import Foundation
 import OpenScribeContext
 
-/// The structured summary an agent produces for one meeting (schema v1). Times are seconds from the
-/// start of the recording. Talk time is computed locally from diarized audio, never by the model.
+/// The structured summary an agent produces for one meeting. Times are seconds from the start of the
+/// recording. Talk time is computed locally from diarized audio, never by the model.
+///
+/// Version 2 added groups, lines, points and blockers, and writes speakers as "{S2}" (see `SpeakerText`).
+/// Version 1 files stay as they are, so everything added since is optional.
 public struct MeetingInsights: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 1
+    public static let currentSchemaVersion = 2
 
     public struct Language: Codable, Equatable, Sendable {
         public var primary: String
@@ -44,6 +47,21 @@ public struct MeetingInsights: Codable, Equatable, Sendable {
         public init(kind: Kind, at: Double, note: String) { self.kind = kind; self.at = at; self.note = note }
     }
 
+    /// A project, or a subject the meeting came back to, that several topics belong to.
+    public struct Group: Codable, Equatable, Sendable, Identifiable {
+        public var id: String
+        public var title: String
+        /// Where it stands at the end of the meeting.
+        public var update: String?
+        public init(id: String, title: String, update: String? = nil) { self.id = id; self.title = title; self.update = update }
+    }
+
+    public struct Point: Codable, Equatable, Sendable {
+        public var text: String
+        public var at: Double?
+        public init(text: String, at: Double? = nil) { self.text = text; self.at = at }
+    }
+
     public struct Topic: Codable, Equatable, Sendable, Identifiable {
         public enum Sentiment: String, Codable, Sendable { case positive, neutral, tense, mixed, agreement }
         public enum Energy: String, Codable, Sendable { case low, medium, high }
@@ -58,6 +76,12 @@ public struct MeetingInsights: Codable, Equatable, Sendable {
         public var cues: [Cue]
         /// Links this topic to a thread of the same subject in earlier meetings.
         public var recurringTopicId: String?
+        public var groupId: String?
+        public var shortTitle: String?
+        /// The result of the topic in one sentence.
+        public var line: String?
+        public var points: [Point]?
+        public var sideDiscussion: Bool?
         public init(id: String, title: String, summary: String, start: Double, end: Double, segmentIds: [String] = [],
                     sentiment: Sentiment = .neutral, energy: Energy = .medium, cues: [Cue] = [], recurringTopicId: String? = nil) {
             self.id = id; self.title = title; self.summary = summary; self.start = start; self.end = end; self.segmentIds = segmentIds
@@ -72,6 +96,13 @@ public struct MeetingInsights: Codable, Equatable, Sendable {
         public var at: Double?
         public var madeBy: [String]
         public var segmentIds: [String]
+        /// What has to be true first, when they agreed on one.
+        public var condition: String?
+        /// The decision with its condition, for places that show one line.
+        public var sentence: String {
+            guard let condition, !text.localizedCaseInsensitiveContains(condition) else { return text }
+            return "\(text) (condition: \(condition))"
+        }
         public init(id: String, text: String, topicId: String? = nil, at: Double? = nil, madeBy: [String] = [], segmentIds: [String] = []) {
             self.id = id; self.text = text; self.topicId = topicId; self.at = at; self.madeBy = madeBy; self.segmentIds = segmentIds
         }
@@ -104,15 +135,16 @@ public struct MeetingInsights: Codable, Equatable, Sendable {
         }
     }
 
-    /// Open questions and parking-lot items: raised, but neither decided nor assigned.
+    /// Blockers, open questions and parking-lot items: raised, but neither decided nor assigned.
     public struct OpenItem: Codable, Equatable, Sendable, Identifiable {
         public var id: String
         public var text: String
         public var topicId: String?
         public var raisedBy: String?
         public var at: Double?
-        public init(id: String, text: String, topicId: String? = nil, raisedBy: String? = nil, at: Double? = nil) {
-            self.id = id; self.text = text; self.topicId = topicId; self.raisedBy = raisedBy; self.at = at
+        public var segmentIds: [String]?
+        public init(id: String, text: String, topicId: String? = nil, raisedBy: String? = nil, at: Double? = nil, segmentIds: [String]? = nil) {
+            self.id = id; self.text = text; self.topicId = topicId; self.raisedBy = raisedBy; self.at = at; self.segmentIds = segmentIds
         }
     }
 
@@ -158,13 +190,19 @@ public struct MeetingInsights: Codable, Equatable, Sendable {
     /// Two or three sentences: what was decided and who owns what. Optional so summaries saved before
     /// it existed still decode.
     public var overview: String?
+    /// The words of the overview shown in bold.
+    public var overviewHighlight: String?
     /// A short, specific title for the meeting ("Pricing for the Pro tier"), already cleaned by
     /// `MeetingTitleSuggestion`. The app applies it only to meetings that still have a default title.
     public var suggestedTitle: String?
     public var keyQuote: KeyQuote?
     public var attendees: [Attendee] = []
     public var speakers: [SpeakerName] = []
+    /// "project" or "topic": what `groups` are.
+    public var groupBy: String?
+    public var groups: [Group]?
     public var topics: [Topic] = []
+    public var blockers: [OpenItem]?
     public var decisions: [Decision] = []
     public var actionItems: [ActionItem] = []
     public var openQuestions: [OpenItem] = []
@@ -182,10 +220,12 @@ public struct MeetingInsights: Codable, Equatable, Sendable {
 
 public enum InsightsParseError: Error, Equatable, LocalizedError {
     case noJSON
+    case invalidJSON(String)
     case noTopics
     public var errorDescription: String? {
         switch self {
         case .noJSON: return "The reply contained no JSON object."
+        case .invalidJSON(let problem): return "The reply was not valid JSON: \(problem)"
         case .noTopics: return "The reply contained no topics."
         }
     }
@@ -196,7 +236,7 @@ extension MeetingInsights {
     /// strings, "mm:ss" timestamps) and validates it against the transcript: times are clamped to the
     /// recording, topics are ordered and made non-overlapping, and citations of unknown segments are dropped.
     public static func parse(_ reply: String, transcript: InsightsTranscript) throws -> MeetingInsights {
-        guard let root = extractJSONObject(reply) else { throw InsightsParseError.noJSON }
+        let root = try extractJSONObject(reply)
         let validIDs = Set(transcript.entries.map(\.id))
         let duration = max(transcript.duration, transcript.entries.map(\.end).max() ?? 0)
         func list(_ keys: String...) -> [JSONValue] { keys.lazy.compactMap { root[$0]?.arrayValue }.first ?? [] }
@@ -225,19 +265,24 @@ extension MeetingInsights {
             }
             return []
         }
+        /// A speaker id, which some agents wrap in braces here as they do in text.
+        func speaker(_ value: JSONValue?, _ keys: String...) -> String? {
+            keys.lazy.compactMap { str(value, $0) }.first?.trimmingCharacters(in: CharacterSet(charactersIn: "{}"))
+        }
 
         var insights = MeetingInsights()
         if let language = root["language"] {
             insights.language = Language(primary: str(language, "primary") ?? language.stringValue ?? "en", others: strings(language, "others"))
         }
         insights.overview = str(root, "overview", "tldr", "summary")
+        if let highlight = str(root, "overviewHighlight"), insights.overview?.contains(highlight) == true { insights.overviewHighlight = highlight }
         insights.suggestedTitle = MeetingTitleSuggestion.clean(str(root, "title", "suggestedTitle", "suggested_title", "meetingTitle", "meeting_title"))
         if let quote = root["keyQuote"] ?? root["key_quote"], let text = str(quote, "text", "quote") {
             insights.keyQuote = KeyQuote(text: text, speaker: str(quote, "speaker", "by"), at: time(quote, "at", "time"),
                                          translation: str(quote, "translation", "english"))
         }
         insights.speakers = list("speakers").compactMap { item in
-            guard let id = str(item, "id", "speakerId", "speaker_id") else { return nil }
+            guard let id = speaker(item, "id", "speakerId", "speaker_id") else { return nil }
             return SpeakerName(speakerId: id, name: str(item, "name"), confidence: item["confidence"].flatMap(number) ?? 0.5,
                                evidence: str(item, "evidence") ?? "")
         }
@@ -245,6 +290,10 @@ extension MeetingInsights {
             guard let name = str(item, "name") else { return nil }
             return Attendee(name: name, email: str(item, "email"), source: Attendee.Source(rawValue: str(item, "source") ?? "") ?? .transcript,
                             attended: item["attended"]?.boolValue ?? true, speakerIds: strings(item, "speakerIds", "speaker_ids"))
+        }
+        let groups = list("groups").compactMap { item -> Group? in
+            guard let id = str(item, "id"), let title = str(item, "title", "name") else { return nil }
+            return Group(id: id, title: title, update: str(item, "update"))
         }
         var topics: [Topic] = []
         for (index, item) in list("topics").enumerated() {
@@ -258,27 +307,40 @@ extension MeetingInsights {
                 guard let at = time(cue, "at", "time") else { return nil }
                 return Cue(kind: Cue.Kind(rawValue: str(cue, "kind", "type") ?? "") ?? .other, at: at, note: str(cue, "note", "text") ?? "")
             }
-            topics.append(Topic(id: str(item, "id") ?? "t\(index + 1)", title: title, summary: str(item, "summary", "text") ?? "",
+            var topic = Topic(id: str(item, "id") ?? "t\(index + 1)", title: title, summary: str(item, "summary", "text") ?? "",
                                 start: start, end: end, segmentIds: segmentIDs,
                                 sentiment: Topic.Sentiment(rawValue: str(item, "sentiment") ?? "") ?? .neutral,
                                 energy: Topic.Energy(rawValue: str(item, "energy") ?? "") ?? .medium,
-                                cues: cues, recurringTopicId: str(item, "recurringTopicId", "recurring_topic_id")))
+                                cues: cues, recurringTopicId: str(item, "recurringTopicId", "recurring_topic_id"))
+            topic.groupId = str(item, "groupId").flatMap { id in groups.contains { $0.id == id } ? id : nil }
+            topic.shortTitle = str(item, "shortTitle")
+            topic.line = str(item, "line")
+            topic.points = item["points"]?.arrayValue?.compactMap { point in
+                (str(point, "text") ?? point.stringValue).map { Point(text: $0, at: time(point, "at", "time")) }
+            }
+            topic.sideDiscussion = item["sideDiscussion"]?.boolValue
+            topics.append(topic)
         }
         insights.topics = normalizeTimeline(topics, duration: duration)
         guard !insights.topics.isEmpty else { throw InsightsParseError.noTopics }
+        let used = groups.filter { group in insights.topics.contains { $0.groupId == group.id } }
+        if !used.isEmpty { insights.groups = used; insights.groupBy = str(root, "groupBy") }
         let topicIDs = Set(insights.topics.map(\.id))
         func topicRef(_ item: JSONValue) -> String? { str(item, "topicId", "topic_id").flatMap { topicIDs.contains($0) ? $0 : nil } }
 
         insights.decisions = list("decisions").enumerated().compactMap { index, item in
             guard let text = str(item, "text", "decision") ?? item.stringValue else { return nil }
-            return Decision(id: str(item, "id") ?? "d\(index + 1)", text: text, topicId: topicRef(item), at: time(item, "at", "time"),
-                            madeBy: strings(item, "madeBy", "made_by"), segmentIds: ids(item, "segmentIds", "segment_ids", "sources"))
+            var decision = Decision(id: str(item, "id") ?? "d\(index + 1)", text: text, topicId: topicRef(item), at: time(item, "at", "time"),
+                                    madeBy: strings(item, "madeBy", "made_by"), segmentIds: ids(item, "segmentIds", "segment_ids", "sources"))
+            decision.condition = str(item, "condition")
+            return decision
         }
         insights.actionItems = list("actionItems", "action_items", "actions").enumerated().compactMap { index, item in
             guard let text = str(item, "text", "action", "title") ?? item.stringValue else { return nil }
-            let owner = item["owner"]
+            let owner = str(item, "owner") ?? str(item["owner"], "name")
+            let ownerID = speaker(item, "ownerSpeakerId", "owner_speaker_id") ?? speaker(item["owner"], "speakerId", "speaker_id")
             return ActionItem(id: str(item, "id") ?? "a\(index + 1)", text: text,
-                              owner: owner?.stringValue ?? str(owner, "name"), ownerSpeakerId: str(owner, "speakerId", "speaker_id") ?? str(item, "ownerSpeakerId"),
+                              owner: owner, ownerSpeakerId: ownerID,
                               due: str(item, "due", "dueDate", "due_date").flatMap(isoDate), dueText: str(item, "dueText", "due_text"),
                               topicId: topicRef(item), at: time(item, "at", "time"), segmentIds: ids(item, "segmentIds", "segment_ids", "sources"),
                               carriedOverFrom: str(item, "carriedOverFrom", "carried_over_from"),
@@ -290,9 +352,11 @@ extension MeetingInsights {
             return raw.enumerated().compactMap { index, item in
                 guard let text = str(item, "text", "question") ?? item.stringValue else { return nil }
                 return OpenItem(id: str(item, "id") ?? "\(prefix)\(index + 1)", text: text, topicId: topicRef(item),
-                                raisedBy: str(item, "raisedBy", "raised_by"), at: time(item, "at", "time"))
+                                raisedBy: str(item, "raisedBy", "raised_by"), at: time(item, "at", "time"),
+                                segmentIds: ids(item, "segmentIds", "segment_ids", "sources"))
             }
         }
+        insights.blockers = openItems(["blockers"], prefix: "b")
         insights.openQuestions = openItems(["openQuestions", "open_questions"], prefix: "q")
         insights.parkingLot = openItems(["parkingLot", "parking_lot"], prefix: "p")
         insights.followUpEmails = list("followUpEmails", "follow_up_emails").compactMap { item in
@@ -321,17 +385,42 @@ extension MeetingInsights {
         }
     }
 
-    static func extractJSONObject(_ text: String) -> JSONValue? {
+    static func extractJSONObject(_ text: String) throws -> JSONValue {
         var candidates: [Substring] = []
         // Prefer a fenced block; fall back to the outermost braces.
         if let fence = text.range(of: "```json") ?? text.range(of: "```"), let close = text.range(of: "```", range: fence.upperBound..<text.endIndex) {
             candidates.append(text[fence.upperBound..<close.lowerBound])
         }
         if let open = text.firstIndex(of: "{"), let close = text.lastIndex(of: "}"), open < close { candidates.append(text[open...close]) }
+        var problem = InsightsParseError.noJSON
         for candidate in candidates {
-            if let value = try? JSONDecoder().decode(JSONValue.self, from: Data(candidate.utf8)), value.objectValue != nil { return value }
+            do {
+                let value = try JSONDecoder().decode(JSONValue.self, from: Data(candidate.utf8))
+                if value.objectValue != nil { return value }
+            } catch DecodingError.dataCorrupted(let context) {
+                // Foundation says what is wrong and where ("… around line 12, column 4"), which the agent can act on.
+                let detail = (context.underlyingError as NSError?)?.userInfo["NSDebugDescription"] as? String
+                problem = .invalidJSON(detail ?? context.debugDescription)
+            }
         }
-        return nil
+        throw problem
+    }
+
+    /// The summary as people read it: "{S2}" is the accepted name, or "Speaker 2" until there is one.
+    /// The saved file keeps the ids, so a name can still change.
+    public var readable: MeetingInsights { mappingJSON(SpeakerText.resolve) }
+
+    func mappingJSON(_ transform: (JSONValue) -> JSONValue) -> MeetingInsights {
+        guard let value = try? JSONValue.encoding(self), let data = try? JSONEncoder().encode(transform(value)),
+              let mapped = try? JSONDecoder().decode(MeetingInsights.self, from: data) else { return self }
+        return mapped
+    }
+
+    /// Names the agent suggested for voices nobody has named yet. Shown as guesses, never as facts.
+    public var guesses: [SpeakerName] {
+        // Estimated rows stand for entire audio sources, which may contain several people.
+        guard schemaVersion >= 2, talkTimeIsEstimated != true else { return [] }
+        return speakers.filter { guess in guess.name != nil && talkTime.contains { $0.speakerId == guess.speakerId && $0.name == nil } }
     }
 
     static func number(_ value: JSONValue) -> Double? {

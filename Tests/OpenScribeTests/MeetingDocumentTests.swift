@@ -164,6 +164,7 @@ final class MeetingDocumentTests: XCTestCase {
 
     func testTalkTimeRanksVoicesAndRecognizesUserWhenAnotherSpeakerLeads() {
         var insights = MeetingInsights()
+        insights.schemaVersion = 1
         insights.talkTime = speakers
         let data = MeetingParticipation(record: sample(), insights: insights)
         XCTAssertFalse(data.estimated)
@@ -216,7 +217,7 @@ final class MeetingDocumentTests: XCTestCase {
             XCTAssertEqual(data.estimated, !measured)
             XCTAssertEqual(data.rows.count, measured ? 4 : 2)
             if measured {
-                app.intelligence.nameVoice(meetingID: record.id, speakerID: "S1", name: "Mira")
+                app.intelligence.nameVoices(meetingID: record.id, changes: ["S1": "Mira"])
                 XCTAssertEqual(workspace.loadInsights()?.talkTime.first { $0.speakerId == "S1" }?.name, "Mira")
             } else {
                 XCTAssertEqual(data.rows.map(\.name), ["Microphone", "Mira · System audio"])
@@ -225,8 +226,38 @@ final class MeetingDocumentTests: XCTestCase {
         }
     }
 
+    func testAcceptingNamesSavesOnceAndSkipsEstimatedTracks() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppController(rootURL: root)
+        let record = sample()
+        try app.meetings.store.save(record)
+        let files = app.intelligence.workspace(for: record.id)
+        try FileManager.default.createDirectory(at: files.directory, withIntermediateDirectories: true)
+        var summary = MeetingInsights()
+        summary.overview = "{S1} spoke to {S2}."
+        summary.talkTime = ["S1", "S2"].map { .init(speakerId: $0, name: nil, seconds: 5, share: 0.5) }
+        summary.talkTimeIsEstimated = true
+        try files.save(summary)
+        let revision = app.intelligence.insightsRevision
+        let names = ["S1": "Ana", "S2": "Sam"]
+        app.intelligence.nameVoices(meetingID: record.id, changes: names)
+        XCTAssertEqual(app.intelligence.insightsRevision, revision)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: files.directory.appendingPathComponent(".speaker-names.json").path))
+
+        summary.talkTimeIsEstimated = false
+        try files.save(summary)
+        app.intelligence.nameVoices(meetingID: record.id, changes: names)
+        XCTAssertEqual(app.intelligence.insightsRevision, revision + 1)
+        XCTAssertEqual(files.loadInsights()?.talkTime.map(\.name), ["Ana", "Sam"])
+        XCTAssertEqual(app.meetings.store.record(record.id)?.agentSummary, "Ana spoke to Sam.")
+        app.intelligence.nameVoices(meetingID: record.id, changes: ["S1": nil])
+        XCTAssertEqual(app.intelligence.insights(for: record.id)?.overview, "Speaker 1 spoke to Sam.")
+    }
+
     func testSummaryPeopleUseTalkTimeNamesAndColours() {
         var insights = MeetingInsights()
+        insights.schemaVersion = 1
         insights.talkTime = speakers
         let people = MeetingPeople(record: sample(), insights: insights)
         // Decisions arrive as speaker IDs, sometimes mixed with names the model already resolved.
@@ -235,6 +266,52 @@ final class MeetingDocumentTests: XCTestCase {
         XCTAssertEqual(people.color("S1"), InsightsStyle.speakerPalette[0])
         XCTAssertEqual(people.color("Ravi"), InsightsStyle.speakerPalette[1])
         XCTAssertEqual(people.color("Bob"), FlowTheme.accent)
+    }
+
+    func testNewSummariesCallVoicesSpeakerAndKeepGuessesApart() {
+        var insights = MeetingInsights()
+        insights.talkTime = speakers
+        insights.talkTime[3].name = nil
+        insights.speakers = [.init(speakerId: "S2", name: "Samira", confidence: 0.9, evidence: "Addressed by name")]
+        let data = MeetingParticipation(record: sample(), insights: insights)
+        XCTAssertEqual(data.rows.map(data.label), ["Mira Sharma", "Ravi", "Speaker 2", "Speaker 4"])
+        XCTAssertEqual(data.guesses, ["S2": "Samira"])
+        XCTAssertNil(data.userID, "two people shared the microphone")
+        insights.talkTime.removeFirst()
+        XCTAssertEqual(MeetingParticipation(record: sample(), insights: insights).userID, "M1")
+    }
+
+    func testOutlineGroupsDiscussionsAndKeepsOlderSummariesWhole() {
+        var insights = MeetingInsights()
+        insights.topics = [
+            .init(id: "a", title: "Rollout", summary: "", start: 0, end: 60),
+            .init(id: "b", title: "Lunch", summary: "Pizza.", start: 60, end: 90),
+            .init(id: "c", title: "Refund delays", summary: "", start: 90, end: 200)
+        ]
+        let old = MeetingOutline(record: sample(), insights: insights)
+        XCTAssertEqual(old.sections.map(\.title), ["Rollout", "Lunch", "Refund delays"])
+        XCTAssertEqual(old.title, "What was discussed")
+        XCTAssertFalse(old.hasGroups)
+        XCTAssertEqual(old.sections[1].update, "Pizza.")
+        insights.groupBy = "project"
+        insights.groups = [.init(id: "g", title: "Checkout", update: "At 50%.")]
+        insights.topics[0].groupId = "g"
+        insights.topics[2].groupId = "g"
+        let new = MeetingOutline(record: sample(), insights: insights)
+        XCTAssertEqual(new.sections.map(\.title), ["Checkout", "Lunch"])
+        XCTAssertEqual(new.sections[0].seconds, 170)
+        XCTAssertEqual(new.section(topicID: nil, at: 100)?.title, "Checkout")
+        XCTAssertEqual(new.section(topicID: "b", at: 100)?.title, "Lunch")
+        XCTAssertEqual(new.title, "Project updates")
+        let parts = new.splitAtDiscussions([.init(speakerId: "S1", track: "system", start: 55, end: 100)])
+        XCTAssertEqual(parts.map { $0.end - $0.start }, [5, 30, 10])
+        XCTAssertEqual(parts.map { new.section(topicID: nil, at: $0.start)?.title }, ["Checkout", "Lunch", "Checkout"])
+    }
+
+    func testPassagesStartAtEachDiscussion() {
+        let segments = (0..<4).map { MeetingSegment(id: "\($0)", track: "system", start: Double($0 * 10), duration: 10, text: "Part \($0).") }
+        XCTAssertEqual(MeetingTranscript.passages(segments).map(\.segmentIDs), [["0", "1", "2", "3"]])
+        XCTAssertEqual(MeetingTranscript.passages(segments, breaks: [0, 30]).map(\.segmentIDs), [["0", "1", "2"], ["3"]])
     }
 
     func testDocumentLayoutAtCompactAndWideWidths() throws {
