@@ -77,7 +77,8 @@ jobs:
           projectPath: desktop
           tagName: desktop-v__VERSION__
           releaseName: OpenScribe Desktop v__VERSION__
-          releaseBody: Windows and Linux installers are attached. See docs/RELEASE-v0.4.0.md for setup and platform notes.
+          releaseBody: Windows and Linux installers are attached. See docs/CROSS-PLATFORM.md for setup and platform notes.
           releaseDraft: true
-          prerelease: false
+          # Keep desktop builds out of releases/latest: installed Mac apps read their Sparkle feed from there (docs/UPDATES.md).
+          prerelease: true
           args: ${{ matrix.args }}
