@@ -10,6 +10,7 @@ import org.opensource.openscribe.link.CloudConfig
 import org.opensource.openscribe.link.LinkProtocol
 import org.opensource.openscribe.link.PairingLink
 import org.opensource.openscribe.speech.SpeechConfig
+import org.opensource.openscribe.sync.AccountStore
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -154,6 +155,8 @@ object PairingStore {
 
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    /** Synchronized: two first uses at once must not make two keys, or whatever the first one sealed is lost. */
+    @Synchronized
     private fun key(): SecretKey {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (keyStore.getKey(ALIAS, null) as? SecretKey)?.let { return it }
@@ -198,6 +201,9 @@ object PairingStore {
 
     /** Cloud access and speech settings per Mac. */
     fun secrets(context: Context) = MacSecrets(PrefsStore(context), KeystoreBox)
+
+    /** The person's own account, encrypted the same way but separate from what any Mac granted. */
+    fun account(context: Context) = AccountStore(PrefsStore(context), KeystoreBox)
 
     fun loadAll(context: Context): List<PairingLink> {
         val prefs = prefs(context)
