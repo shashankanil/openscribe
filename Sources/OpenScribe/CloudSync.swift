@@ -243,6 +243,7 @@ final class CloudSyncController: ObservableObject {
         access = .unknown
         // The person may be someone else now, so the choices made for the last account wait for the answer.
         let consent = app?.settings
+        let accountKnown = state.server == server.absoluteString && state.account != nil
         turnOffUploads()
         account = .signedIn(email: "your account")
         showApp()
@@ -250,20 +251,21 @@ final class CloudSyncController: ObservableObject {
         guard self.token == token else { return }
         let same = me.map { me in state.server == server.absoluteString && state.account?.matches(me.account) == true } ?? false
         if previous != nil && !same { onAccountReplaced?() }
+        // The same account signed in again: its choices still stand. Without an answer they do too, because nothing
+        // moves before `syncNow` has checked the account, and it turns them off for another one.
+        if same || (me == nil && accountKnown), let consent {
+            app?.updateSettings {
+                $0.cloudSyncEnabled = consent.cloudSyncEnabled
+                $0.cloudSyncScreenshots = consent.cloudSyncScreenshots
+                $0.cloudSyncRecordings = consent.cloudSyncRecordings
+            }
+        }
         if let me {
             show(me)
-            if same, let consent {
-                // The same account signed in again: its choices still stand.
-                app?.updateSettings {
-                    $0.cloudSyncEnabled = consent.cloudSyncEnabled
-                    $0.cloudSyncScreenshots = consent.cloudSyncScreenshots
-                    $0.cloudSyncRecordings = consent.cloudSyncRecordings
-                }
-            }
             adopt(me.account)
             verifiedToken = token
-            scheduleSync(after: 0)
         }
+        scheduleSync(after: 0)
         if let previous, previous != token { _ = try? await request("api/v1/logout", method: "POST", token: previous) }
     }
 
@@ -342,8 +344,9 @@ final class CloudSyncController: ObservableObject {
         state.account = .init(id: nil, email: email)
     }
 
-    /// Ties the sync state to an account. Returns false when it was another account's (or server's): then everything
-    /// already on this Mac is held back, and nothing of it uploads until someone asks for it.
+    /// Ties the sync state to an account. Returns false when it was another account's (or server's): then syncing is
+    /// a new choice. If anything was synced before, everything already on this Mac is held back too, and nothing of it
+    /// uploads until someone asks for it.
     @discardableResult
     private func adopt(_ account: CloudSyncState.Account) -> Bool {
         let serverID = server.absoluteString
@@ -355,7 +358,7 @@ final class CloudSyncController: ObservableObject {
             try? state.save(root: dataRoot)
             return true
         }
-        let changed = state.used || !state.held.isEmpty
+        let changed = state.used || !state.held.isEmpty || !known
         state = state.switched(server: serverID, account: account, existing: localKeys())
         try? state.save(root: dataRoot)
         lastSync = nil
