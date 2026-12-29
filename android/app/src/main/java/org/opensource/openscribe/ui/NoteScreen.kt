@@ -71,7 +71,7 @@ fun NoteScreen(note: OpenDocument.Note, onBack: () -> Unit, onDelete: () -> Unit
             input = InputTransformation.byValue { _, typed -> if ('\n' in typed) typed.toString().replace('\n', ' ') else typed },
             limits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3), action = ImeAction.Next, onNext = { bodyFocus.requestFocus() },
         )
-        base?.let { Text(days.moment(it.createdAt), Modifier.padding(horizontal = Gutter), style = FlowText.small, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        base?.let { Text(days.moment(it.document.createdAt), Modifier.padding(horizontal = Gutter), style = FlowText.small, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         Field(note.body, "Write something", FlowText.body, Modifier.weight(1f).fillMaxWidth().focusRequester(bodyFocus))
     }
 
@@ -89,6 +89,7 @@ fun NoteScreen(note: OpenDocument.Note, onBack: () -> Unit, onDelete: () -> Unit
 private fun saveProblem(error: WriteError): String = when (error) {
     WriteError.TOO_LONG -> "It is too long to save. Move part of it to another note."
     WriteError.STORAGE -> "This phone couldn't save it. Free up some space, then try again."
+    WriteError.NO_LIBRARY -> "The account it belongs to isn't on this phone anymore. Copy the text to keep it."
     else -> "It couldn't be saved."
 }
 

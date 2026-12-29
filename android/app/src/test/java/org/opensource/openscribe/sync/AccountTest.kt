@@ -51,10 +51,10 @@ class AccountTest {
         val after = manager()
         after.load()
         assertEquals(SignInState.InBrowser, after.signIn.value)
-        assertEquals(SignInResult.SignedIn(Account("ann@example.com", "Ann")), after.handleRedirect(redirect))
-        assertEquals(AccountState.SignedIn(Account("ann@example.com", "Ann")), after.account.value)
+        assertEquals(SignInResult.SignedIn(Account("ann@example.com", "Ann", "a1b2")), after.handleRedirect(redirect))
+        assertEquals(AccountState.SignedIn(Account("ann@example.com", "Ann", "a1b2")), after.account.value)
         assertEquals(SignInState.Idle, after.signIn.value)
-        assertEquals(listOf<Pair<Account, Boolean?>>(Account("ann@example.com", "Ann") to true), signedIn)
+        assertEquals(listOf<Pair<Account, Boolean?>>(Account("ann@example.com", "Ann", "a1b2") to true), signedIn)
 
         val restarted = manager()
         assertEquals("osk_test", restarted.current()!!.token)
@@ -165,7 +165,7 @@ class AccountTest {
         signIn(manager)
         assertTrue(manager.signOut())
         assertEquals("POST /api/v1/logout", cloud.requests.last())
-        assertEquals(AccountState.SignedOut(Account("ann@example.com", "Ann")), manager.account.value)
+        assertEquals(AccountState.SignedOut(Account("ann@example.com", "Ann", "a1b2")), manager.account.value)
         assertNull(manager().current())
 
         signIn(manager)
@@ -180,7 +180,7 @@ class AccountTest {
         val old = manager.current()!!
         cloud.token = "osk_new"
         assertEquals(CloudResult.Failed(CloudError.Unauthorized), manager.cloudAccount())
-        val expired = AccountState.SignedOut(Account("ann@example.com", "Ann"), expired = true)
+        val expired = AccountState.SignedOut(Account("ann@example.com", "Ann", "a1b2"), expired = true)
         assertEquals(expired, manager.account.value)
         manager().let { it.load(); assertEquals(expired, it.account.value) }
 
@@ -200,7 +200,7 @@ class AccountTest {
         cloud.before = { if (it == "POST /api/v1/logout") { revoked = it; null } else null }
         signIn(manager)
         assertEquals("POST /api/v1/logout", revoked)
-        assertEquals("bob@example.com", (manager.account.value as AccountState.SignedIn).account.library)
+        assertEquals("bob@example.com", (manager.account.value as AccountState.SignedIn).account.libraryByEmail)
     }
 
     @Test fun theServersIdOutlivesAChangeOfAddress() = runBlocking {
@@ -227,6 +227,7 @@ class AccountTest {
     }
 
     @Test fun anAccountStoredByAddressLearnsItsId() = runBlocking {
+        cloud.accountId = null
         signIn(manager())
         val manager = manager()
         cloud.before = { cloud.error(500) }
@@ -243,6 +244,60 @@ class AccountTest {
         manager.learnId()
         assertEquals("asked once", asked, cloud.requests.size)
         assertEquals("id:a1b2", manager().current()!!.account.library)
+    }
+
+    /** Signs in and syncs the way the app does. */
+    private inner class Phone {
+        val store = MemoryLibrary()
+        val library = Library(store, { "Pixel" })
+        val manager = AccountManager(AccountStore(strings, TestBox), cloud.api()) { account, uploads ->
+            store.activate(account.library, formerly = account.libraryByEmail)
+            if (uploads != null) store.setUploads(account.library, uploads)
+        }
+        suspend fun signInAndSync(): SyncResult { signIn(manager); return sync() }
+        suspend fun sync() = SyncEngine(store, cloud.api(), manager, { "Pixel" }).sync()
+        fun bodies() = store.recent(store.active(), null, 10, 0).map { it.preview }.sorted()
+    }
+
+    @Test fun unsyncedEditsSurviveAChangeOfAddress() = runBlocking {
+        cloud.accountId = "a1b2"
+        val phone = Phone()
+        cloud.write(note("a", "one"))
+        phone.signInAndSync()
+        phone.library.editNote(phone.library.get("a")!!, body = "edited")
+        cloud.email = "ann@new.example"
+        assertEquals(SyncResult.Done(downloaded = 0, uploaded = 1), phone.signInAndSync())
+        assertEquals(listOf("edited"), phone.bodies())
+        assertEquals(listOf("edited"), cloud.live().map { it.getString("body") })
+    }
+
+    @Test fun aReusedAddressNeverOpensTheFirstPersonsLibrary() = runBlocking {
+        cloud.accountId = "a1b2"; cloud.email = "info@corp.example"
+        val phone = Phone()
+        cloud.write(note("a", "first person's"))
+        phone.signInAndSync()
+        phone.library.createNote("", "first person's, not uploaded")
+
+        cloud.accountId = "c3d4"; cloud.startOver("lib-2"); cloud.uploads.clear()
+        assertEquals(SyncResult.Done(), phone.signInAndSync())
+        assertEquals(emptyList<String>(), phone.bodies())
+        assertTrue("nothing uploaded", cloud.uploads.isEmpty())
+        assertEquals("still on the phone", 2, phone.store.recent("id:a1b2", null, 10, 0).size)
+    }
+
+    @Test fun aLibraryKeptByAddressMovesToTheId() = runBlocking {
+        cloud.accountId = null
+        val phone = Phone()
+        cloud.write(note("a", "one"))
+        phone.signInAndSync()
+        phone.library.createNote("", "not uploaded yet")
+        assertEquals("ann@example.com", phone.store.active())
+        cloud.accountId = "a1b2"
+        phone.manager.learnId()
+        assertEquals("id:a1b2", phone.store.active())
+        assertEquals(SyncResult.Done(uploaded = 1), phone.sync())
+        assertEquals(listOf("not uploaded yet", "one"), phone.bodies())
+        assertTrue(phone.store.recent("ann@example.com", null, 10, 0).isEmpty())
     }
 
     @Test fun secretsAreSealedAndNeverPrinted() = runBlocking {

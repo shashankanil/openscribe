@@ -42,7 +42,8 @@ class MergeTest {
         assertEquals("our own upload coming back", Merge.NOTHING, merge(synced(edited), server(theirs, rev = 5)))
         assertEquals("nothing new on the server", Merge.RECORD_REV, merge(synced(edited), server(base)))
         assertEquals("nothing new on the server", Merge.RECORD_REV, merge(deletedHere, server(base)))
-        // Sent "two", the reply was lost, and then it was edited again or deleted.
+        // Sent "two", the reply was lost, and then it was edited again, changed back or deleted.
+        assertEquals(Merge.RECORD_REV, merge(synced().copy(sentHash = edited.contentHash), server(edited)))
         assertEquals(Merge.RECORD_REV, merge(synced(note("n", "four")).copy(sentHash = edited.contentHash), server(edited)))
         assertEquals(Merge.RECORD_REV, merge(deletedHere.copy(sentHash = edited.contentHash), server(edited)))
     }

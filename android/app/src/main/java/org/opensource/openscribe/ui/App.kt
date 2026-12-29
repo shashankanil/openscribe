@@ -160,7 +160,7 @@ private fun Tabs(model: AppModel, account: AccountState, paired: Boolean, onOpen
                     is OpenDocument.Note -> NoteScreen(open, onBack = { model.leaveDocument() }, onDelete = { model.deleteNote(open) }, onDiscard = { model.leaveDocument(withoutSaving = true) })
                 }
                 Tab.TALK -> screens.SaveableStateProvider("talk") {
-                    TalkScreen(paired, accountButton, onOpenNote = { id -> model.openDocument(id); model.select(Tab.LIBRARY) }, onOpenClipboard = { model.select(Tab.CLIPBOARD) })
+                    TalkScreen(paired, accountButton, onOpenNote = { note -> model.openDocument(note.id, note.library); model.select(Tab.LIBRARY) }, onOpenClipboard = { model.select(Tab.CLIPBOARD) })
                 }
                 Tab.CLIPBOARD -> screens.SaveableStateProvider("clipboard") {
                     if (paired) ClipboardScreen(onOpenSettings, onAddMac, accountButton)

@@ -27,7 +27,7 @@ The server gives every accepted write (create, edit or deletion) a `rev`: an int
 ```
 
 - Ordered by `rev`, only documents with `rev > since`. Start from `0`. Send `cursor` back as the next `since`, and repeat while `hasMore` is true.
-- `library` is an opaque id. If it differs from the one stored with the cursor, the cloud library was deleted and started over, so revisions did too: forget the cursor and every stored `rev`, start again from `0`, and delete nothing locally.
+- `library` is an opaque id. If it differs from the one stored with the cursor, the cloud library was deleted and started over, so revisions did too: forget the cursor, every stored `rev` and the hash each note was last synced as, start again from `0`, and delete nothing locally.
 - Deletions arrive as documents with `deleted: true` and empty content.
 - A page may hold fewer than `limit` documents, because pages are also capped at about 4 MB.
 - Save the cursor only after every document in the page has been saved locally.
@@ -67,10 +67,11 @@ For each document, keep the last synced `rev` and a hash of the content as synce
 | deleted | changed | keep the local text as a new note with a new id |
 | unchanged | deleted | upload `deleted: true` with `baseRev` |
 | changed | deleted | the server's copy comes back |
-| changed, but the same as this device last synced or sent | changed or deleted | keep the local change and upload it on the new `rev` |
+| changed, but the same as this device last synced | changed or deleted | keep the local change and upload it on the new `rev` |
+| changed, but the same as this device last sent without seeing the reply | anything, even back to the text last synced | keep what is here and, if it differs, upload it on the new `rev` |
 
 - A `conflict` reply means: download again, then apply the table.
-- A lost reply also shows up as a `conflict`. The "same content" row resolves it, so uploads are safe to retry.
+- A lost reply also shows up as a `conflict`. The "same content" row resolves it, so uploads are safe to retry. Remember the hash of what was sent until the reply is recorded, and check the server's copy against it first: an edit that was sent and then undone looks unchanged here. Forget it when the reply is `invalid`.
 - **Never infer a deletion from absence** unless this device held that document and the person removed it. A missing or unreadable local file, a fresh install, a profile switch or a downloaded document the app can't show are not deletions.
 - Skip content a device can't represent, but keep it stored and don't upload a reduced version. A Mac meeting has more in it than a document, so other devices treat meetings they didn't record as read-only.
 - Unknown fields are ignored.

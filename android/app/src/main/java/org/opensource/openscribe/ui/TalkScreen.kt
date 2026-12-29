@@ -66,12 +66,13 @@ import org.opensource.openscribe.NoteTalkState
 import org.opensource.openscribe.R
 import org.opensource.openscribe.TalkUi
 import org.opensource.openscribe.link.LinkPhase
+import org.opensource.openscribe.sync.LibraryDocument
 
 private const val MIC_OFF = "Microphone access is off. Allow it in Settings → Apps → OpenScribe → Permissions."
 
 /** Hold to talk: into a note on this phone, or into whatever is open on the Mac. */
 @Composable
-fun TalkScreen(paired: Boolean, accountButton: @Composable () -> Unit, onOpenNote: (String) -> Unit, onOpenClipboard: () -> Unit) {
+fun TalkScreen(paired: Boolean, accountButton: @Composable () -> Unit, onOpenNote: (LibraryDocument) -> Unit, onOpenClipboard: () -> Unit) {
     val context = LocalContext.current
     val talk by LinkHub.talk.collectAsStateWithLifecycle()
     val note by LibraryHub.noteTalk.state.collectAsStateWithLifecycle()
@@ -244,17 +245,17 @@ private fun SpeechNeeded(speech: LinkHub.NoteSpeech, onOpenClipboard: () -> Unit
 
 /** The note that was just saved, or the recording that still has to become one. */
 @Composable
-private fun NoteResult(state: NoteTalkState, onOpenNote: (String) -> Unit) {
+private fun NoteResult(state: NoteTalkState, onOpenNote: (LibraryDocument) -> Unit) {
     if (state.phase != NoteTalkState.Phase.Idle) return
     val days = rememberDays()
     val result = state.result
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val live = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (result is NoteTalkState.Result.Saved) FlowCard(live, onClick = { onOpenNote(result.note.id) }) {
+        if (result is NoteTalkState.Result.Saved) FlowCard(live, onClick = { onOpenNote(result.note) }) {
             Column(Modifier.padding(horizontal = 15.dp, vertical = 13.dp)) {
                 Text("Saved to Library, ${days.time(result.at)}", Modifier.padding(bottom = 3.dp), style = FlowText.small, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(result.note.body, style = FlowText.body, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                Text(result.note.document.body, style = FlowText.body, maxLines = 4, overflow = TextOverflow.Ellipsis)
             }
         }
         val problem = (result as? NoteTalkState.Result.Failed)?.problem
@@ -292,6 +293,7 @@ private fun talkProblem(problem: NoteTalkState.Problem): String = when (problem)
     NoteTalkState.Problem.UNREACHABLE -> "Couldn't reach the speech service. Check your connection, then try again."
     NoteTalkState.Problem.SERVICE -> "The speech service couldn't write it down."
     NoteTalkState.Problem.TOO_LONG -> "It is too long for one note."
+    NoteTalkState.Problem.NO_LIBRARY -> "The account it was recorded for isn't on this phone anymore."
 }
 
 // MARK: Type on Mac

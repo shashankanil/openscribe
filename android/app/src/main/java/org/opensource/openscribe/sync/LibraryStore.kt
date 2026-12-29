@@ -13,6 +13,8 @@ data class DocumentSummary(
     val durationSeconds: Double,
     /** The start of the text, or the matching part in search results. */
     val preview: String,
+    /** The server refused it, so it is only on this phone until it changes. */
+    val refused: Boolean = false,
 ) {
     override fun toString() = "DocumentSummary(id=$id, kind=$kind)"
 }
@@ -46,10 +48,19 @@ interface LibraryStore {
      */
     fun activate(library: String, formerly: String? = null)
 
+    /**
+     * What the library that was called [library] is called now, or null if it isn't on this phone. [activate] renames
+     * libraries, also under an open editor or a recording that isn't a note yet, and this remembers where each one went.
+     */
+    fun resolve(library: String): String?
+
     fun syncPoint(library: String): SyncPoint
     fun saveSyncPoint(library: String, point: SyncPoint)
 
-    /** The cloud library started over: forget the cursor and every `rev`, and keep every document. */
+    /**
+     * The cloud library started over: forget the cursor, every `rev` and what notes were last synced as, and keep every
+     * document. A note counts as changed here again, so an older version from another device can't replace it unnoticed.
+     */
     fun startOver(library: String, cloudLibrary: String)
 
     /** Off until a sign-in or the person sets it. */
@@ -81,7 +92,7 @@ interface LibraryStore {
         const val PREVIEW = 300
 
         /** The searchable words in what someone typed. */
-        fun words(query: String): List<String> = query.split(Regex("\\s+"))
+        fun words(query: String): List<String> = query.map { if (it.isISOControl()) ' ' else it }.joinToString("").split(Regex("\\s+"))
             .map { word -> word.replace("\"", " ").trim { !it.isLetterOrDigit() } }
             .filter { it.isNotEmpty() }
     }

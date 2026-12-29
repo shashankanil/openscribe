@@ -86,6 +86,8 @@ dependencies {
     // Only for SqliteLibraryTest: the real Android SQLite, with FTS, on the JVM.
     testImplementation("org.robolectric:robolectric:4.17")
     testImplementation("androidx.test:core:1.7.0")
+    // Only for SyncWorkerTest.
+    testImplementation("androidx.work:work-testing:2.10.5")
 
     // DeviceStorageTest: the phone's own SQLite and Keystore.
     androidTestImplementation("androidx.test:core:1.7.0")

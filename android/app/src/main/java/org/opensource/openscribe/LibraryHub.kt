@@ -8,8 +8,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -46,6 +48,10 @@ object LibraryHub {
 
     /** Notes and meetings on this phone. */
     lateinit var library: Library
+        private set
+
+    /** [Library.active] without waiting. Null until it has been read, a moment after launch. */
+    lateinit var home: StateFlow<String?>
         private set
 
     /** Speech to a note on this phone. Main thread only. */
@@ -90,6 +96,7 @@ object LibraryHub {
             store, api, account, deviceName = { LinkHub.deviceName(app) }, onChanged = library::changed,
             onCopies = { count -> prefs.unseenCopies = _copies.updateAndGet { it + count } },
         )
+        home = library.active.stateIn(scope, SharingStarted.Eagerly, null)
         online = networkState(app)
         runner = SyncRunner(scope, online) { syncNow() }
         this.app = app
@@ -106,7 +113,8 @@ object LibraryHub {
                     override fun stop() = recorder.stop()
                 }
             },
-            save = { text, at -> library.saveAsNote(text, at = at) },
+            save = { home, text, at -> library.saveAsNote(home, text, at = at) },
+            home = { home.value },
             paceMs = LinkHub::notePaceMs,
         )
         scope.launch {
@@ -143,7 +151,7 @@ object LibraryHub {
 
     private fun onEdited() = ifSignedIn {
         runner.edited()
-        SyncWorker.afterEdit(app)
+        scope.launch { SyncWorker.afterEdit(app) }
     }
 
     private fun ifSignedIn(block: () -> Unit) {

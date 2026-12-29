@@ -34,7 +34,7 @@ class FakeCloud {
     var token = "osk_test"
     var email = "ann@example.com"
     /** The account's stable id. Null plays a server from before it had one. */
-    var accountId: String? = null
+    var accountId: String? = "a1b2"
     /** Documents per page. */
     var pageSize = 100
     val requests = mutableListOf<String>()

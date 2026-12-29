@@ -116,6 +116,53 @@ open class LibraryTest {
         assertTrue(store.recent(old, null, 10, 0).isEmpty())
     }
 
+    @Test fun whatWasBegunStaysWithItsAccount() = runBlocking {
+        val early = saved(library.createNote("", "before signing in")).saved
+        val home = library.active.first()
+        assertEquals(LibraryStore.LOCAL, home)
+        // Ann signs in, and her library gets its account's id. Then Bob does, with uploads on.
+        store.activate("ann@example.com")
+        val ann = library.get(early.id)!!
+        store.activate("id:1", formerly = "ann@example.com")
+        store.activate("id:2", formerly = "bob@example.com")
+        store.setUploads("id:2", true)
+
+        assertTrue(saved(library.createNote(home, "", "a draft from before signing in")).saved.library == "id:1")
+        assertTrue(saved(library.saveAsNote("ann@example.com", "a recording")).saved.library == "id:1")
+        assertFalse(saved(library.editNote(early, body = "edited")).keptAsCopy)
+        assertEquals("edited", library.get(early.id, ann.library)!!.body)
+        assertEquals("edited", library.document(early.id, LibraryStore.LOCAL).first()!!.body)
+        val deleted = library.get(early.id, ann.library)!!
+        assertNull(library.deleteNote(ann))
+        assertNull(library.get(early.id, "id:1"))
+        assertEquals("id:1", saved(library.restoreNote(deleted)).saved.library)
+
+        assertTrue("nothing reaches Bob", store.recent("id:2", null, 10, 0).isEmpty() && store.toUpload("id:2").isEmpty())
+        assertEquals(3, store.recent("id:1", null, 10, 0).size)
+    }
+
+    @Test fun textForALibraryThatIsGoneIsRefused() = runBlocking {
+        store.activate("ann")
+        val gone = LibraryDocument("carl", note("a", "one"))
+        val before = edits
+        assertEquals(WriteResult.Failed(WriteError.NO_LIBRARY), library.editNote(gone, body = "two"))
+        assertEquals(WriteResult.Failed(WriteError.NO_LIBRARY), library.createNote("carl", "", "new"))
+        assertEquals(WriteResult.Failed(WriteError.NO_LIBRARY), library.restoreNote(gone))
+        assertEquals(WriteError.NO_LIBRARY, library.deleteNote(gone))
+        assertNull(library.get("a", "carl"))
+        assertEquals(before, edits)
+        assertTrue(store.recent("ann", null, 10, 0).isEmpty() && store.recent("carl", null, 10, 0).isEmpty())
+    }
+
+    @Test fun refusedNotesAreMarkedInLists() = runBlocking {
+        store.put(LibraryStore.LOCAL, StoredDocument(note("a", "milk"), rejected = true))
+        store.put(LibraryStore.LOCAL, StoredDocument(note("b", "milk")))
+        assertEquals(mapOf("a" to true, "b" to false), library.recent().first().associate { it.id to it.refused })
+        assertEquals(mapOf("a" to true, "b" to false), library.search("milk").first().associate { it.id to it.refused })
+        library.editNote(library.get("a")!!, body = "less milk")
+        assertFalse(library.recent().first().any { it.refused })
+    }
+
     @Test fun badTextIsRefusedWithAReason() = runBlocking {
         assertEquals(WriteResult.Failed(WriteError.EMPTY), library.createNote(" ", "\n"))
         assertEquals(WriteResult.Failed(WriteError.TOO_LONG), library.createNote("x".repeat(2_001), ""))
@@ -156,6 +203,55 @@ open class LibraryTest {
         store.put(me, store.get(me, "n1")!!.copy(deleted = true))
         store.remove(me, "m")
         assertEquals(emptyList<String>(), find("tea") + find("priya"))
+    }
+
+    @Test fun oddSearchesNeverThrow() {
+        store.put("me", StoredDocument(note("a", "tea OR milk title:x हिन्दी में नोट don't stop 日本語 e\u0301te\u0301")))
+        val odd = listOf(
+            "\"", "*", "tea*", "tea OR", "NOT tea", "title:x", "NEAR/2 tea", "(tea", "-tea", "a\"b", "don't", "日本語", "é", "😀", "²", "\u0000", "tea\u0000x",
+            "\uD83D", "𐐷", "ⅷ", "𞤀", "\uA7D0", "a^b", "^tea", "x".repeat(100_000), "ﷺ", "…", "\u0345", "\u0001\u007f\u0085",
+        ) + (0x80..0x1FFFF step 97).filter(Character::isLetterOrDigit).map { String(Character.toChars(it)) }
+        assertEquals(emptyList<String>(), odd.mapNotNull { q -> try { store.search("me", q, null, 5); null } catch (e: Exception) { "${q.take(20)}: ${e.javaClass.simpleName}" } })
+        listOf("tea\u0000milk", "\u0000tea", "milk\u0007").forEach { assertEquals(it, 1, store.search("me", it, null, 5).size) }
+    }
+
+    @Test fun aDatabaseErrorIsNotACrash() = runBlocking {
+        var broken = true
+        val failing = object : LibraryStore by store {
+            override fun recent(library: String, kind: String?, limit: Int, offset: Int) =
+                if (broken) throw android.database.SQLException("disk I/O error") else store.recent(library, kind, limit, offset)
+        }
+        store.put(LibraryStore.LOCAL, StoredDocument(note("a", "x")))
+        val library = Library(failing, { "Pixel" })
+        assertNull("nothing yet, and no exception", kotlinx.coroutines.withTimeoutOrNull(500) { library.recent().first() })
+        assertTrue(library.unreadable.value)
+        broken = false
+        assertEquals(1, library.recent().first().size)
+        assertFalse(library.unreadable.value)
+    }
+
+    @Test fun brokenCharactersAreStoredAsTheyAreReturned() = runBlocking {
+        val first = saved(library.createNote("a\uD83D", "x\uD83Dy 😀", listOf("\uDC00t")))
+        assertEquals("x\uFFFDy 😀", first.document.body)
+        assertEquals(library.get(first.document.id)!!, first.saved)
+        val second = saved(library.editNote(first.document, body = "x\uD83Dyz"))
+        assertFalse("a copy of a note nobody else changed", second.keptAsCopy)
+        assertEquals(library.get(first.document.id)!!, second.saved)
+        // The same from the server.
+        val sent = DocumentJson.parse(org.json.JSONObject().put("id", "s").put("rev", 1).put("body", "a\uDC00").put("transcript", "\uD83D"))!!.document
+        store.put(LibraryStore.LOCAL, StoredDocument(sent, 1, sent.contentHash))
+        assertFalse(store.get(LibraryStore.LOCAL, "s")!!.changedLocally)
+    }
+
+    @Test fun theWholeNoteHasToFitOnTheServer() = runBlocking {
+        val tags = List(200) { "g".repeat(197) + it }
+        assertEquals(WriteResult.Failed(WriteError.TOO_LONG), library.createNote("T".repeat(2_000), "x".repeat(600_000), tags))
+        val fits = saved(library.createNote("T".repeat(2_000), "x".repeat(600_000))).document
+        assertEquals(WriteResult.Failed(WriteError.TOO_LONG), library.editNote(fits, tags = tags))
+        // A summary the phone can't edit counts too.
+        val summary = note("s", "x").copy(summary = "s".repeat(600_000))
+        store.put(LibraryStore.LOCAL, StoredDocument(summary, 1, summary.contentHash))
+        assertEquals(WriteResult.Failed(WriteError.TOO_LONG), library.editNote(library.get("s")!!, body = "x".repeat(40_000)))
     }
 
     @Test fun listsAreNewestFirstAndByKind() {
@@ -216,7 +312,7 @@ open class LibraryTest {
         store.saveSyncPoint("me", SyncPoint(7, "one"))
         store.startOver("me", "two")
         assertEquals(SyncPoint(0, "two"), store.syncPoint("me"))
-        assertEquals(StoredDocument(a, 0, a.contentHash), store.get("me", "a"))
+        assertEquals(StoredDocument(a, 0), store.get("me", "a"))
         assertEquals(0L to true, store.get("me", "d")!!.let { it.rev to it.deleted })
         assertEquals(0L, store.get("me", "m")!!.rev)
         assertEquals(listOf("a"), store.toUpload("me"))
@@ -263,5 +359,31 @@ class SqliteLibraryTest : LibraryTest() {
         assertEquals(3L, second.get("ann", "a")!!.rev)
         assertEquals(SyncPoint(3, "lib"), second.syncPoint("ann"))
         assertEquals(99L, second.lastSyncedAt("ann"))
+    }
+
+    @Test fun aLibraryFromTheFirstVersionIsUpgraded() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val first = SqliteLibrary(context)
+        first.activate("ann")
+        first.put("ann", StoredDocument(note("a", "x"), 3, "h"))
+        first.close()
+        // Version 1 is version 2 without this table.
+        android.database.sqlite.SQLiteDatabase.openDatabase(context.getDatabasePath("library.db").path, null, 0).use {
+            it.execSQL("DROP TABLE moved")
+            it.version = 1
+        }
+        val second = createStore()
+        assertEquals(3L, second.get("ann", "a")!!.rev)
+        second.activate("id:1", formerly = "ann")
+        assertEquals("id:1", second.resolve("ann"))
+    }
+
+    @Test fun anUpgradeWithoutAStepStops() {
+        android.database.sqlite.SQLiteDatabase.create(null).use { db ->
+            try {
+                SqliteLibrary.upgrade(db, 1, SqliteLibrary.VERSION + 1)
+                org.junit.Assert.fail("skipped a version")
+            } catch (_: IllegalStateException) {}
+        }
     }
 }

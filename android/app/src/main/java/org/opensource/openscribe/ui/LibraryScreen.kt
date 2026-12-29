@@ -101,6 +101,8 @@ fun LibraryScreen(model: AppModel, account: AccountState, accountButton: @Compos
     val sync by LibraryHub.sync.collectAsStateWithLifecycle()
     val online by LibraryHub.online.collectAsStateWithLifecycle()
     val copies by LibraryHub.copies.collectAsStateWithLifecycle()
+    val refused by remember { library.pending.map { it.refused } }.collectAsStateWithLifecycle(0)
+    val unreadable by library.unreadable.collectAsStateWithLifecycle()
     val signedIn = account is AccountState.SignedIn
     val days = rememberDays()
 
@@ -150,7 +152,7 @@ fun LibraryScreen(model: AppModel, account: AccountState, accountButton: @Compos
             Filters(filter) { filter = it }
             val content: @Composable () -> Unit = {
                 LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(start = Gutter, end = Gutter, bottom = 88.dp)) {
-                    notice(account, sync, online, copies, onSignIn)
+                    notice(account, sync, online, copies, refused, unreadable, onSignIn)
                     when {
                         rows == null -> {}
                         rows.isEmpty() -> item("empty") { Empty(query, filter, account, sync) }
@@ -239,9 +241,12 @@ private fun Filters(selected: LibraryFilter, onSelect: (LibraryFilter) -> Unit) 
 }
 
 /** At most one card, for what matters most. Nothing while all is well. */
-private fun androidx.compose.foundation.lazy.LazyListScope.notice(account: AccountState, sync: SyncState, online: Boolean, copies: Int, onSignIn: () -> Unit) {
+private fun androidx.compose.foundation.lazy.LazyListScope.notice(
+    account: AccountState, sync: SyncState, online: Boolean, copies: Int, refused: Int, unreadable: Boolean, onSignIn: () -> Unit,
+) {
     val signedIn = account is AccountState.SignedIn
     val (text, action, onAction) = when {
+        unreadable -> Triple("This phone couldn't read your library. Free up some space, then open the app again.", null, {})
         (account as? AccountState.SignedOut)?.expired == true -> Triple("Sign in again to keep your notes in sync.", "Sign in", onSignIn)
         signedIn && sync.error == CloudError.SignInAgain -> Triple("Sign in again to get notes from your other devices.", "Sign in", onSignIn)
         copies > 0 -> Triple(
@@ -250,6 +255,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.notice(account: Accou
             "OK", LibraryHub::copiesSeen,
         )
         signedIn && sync.error == CloudError.Storage -> Triple("This phone couldn't save everything. Free up some space.", null, {})
+        signedIn && refused > 0 -> Triple(
+            if (refused == 1) "1 note can't be uploaded. It is marked in the list, and still on this phone."
+            else "$refused notes can't be uploaded. They are marked in the list, and still on this phone.",
+            null, {},
+        )
         signedIn && !online -> Triple("Offline. Changes sync when you're connected again.", null, {})
         else -> return
     }
@@ -288,6 +298,7 @@ private fun EntryRow(summary: DocumentSummary, days: Days, onClick: () -> Unit) 
         OneLine(title, FlowText.strong)
         if (preview != null) OneLine(preview, FlowText.small, muted)
         OneLine(listOfNotNull(days.time(summary.createdAt), if (meeting) durationLabel(summary.durationSeconds) else null).joinToString(", "), FlowText.small, muted)
+        if (summary.refused) Text("Can't be uploaded. Try making it shorter.", style = FlowText.small, color = MaterialTheme.colorScheme.error)
     }
 }
 

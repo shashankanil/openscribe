@@ -9,6 +9,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -17,6 +18,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
@@ -25,6 +28,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.opensource.openscribe.LibraryHub
 import org.opensource.openscribe.NoteDraft
 import org.opensource.openscribe.sync.Document
+import org.opensource.openscribe.sync.LibraryDocument
 import org.opensource.openscribe.sync.WriteError
 import org.opensource.openscribe.sync.WriteResult
 
@@ -65,7 +69,7 @@ class AppModel(private val saved: SavedStateHandle) : ViewModel() {
 
     init {
         val id = saved.get<String>(OPEN)
-        if (id == NEW) newNote() else if (id != null) openDocument(id)
+        if (id == NEW) newNote(saved.get<String>(HOME)) else if (id != null) openDocument(id, saved.get<String>(HOME))
     }
 
     fun show(message: Message) { _messages.trySend(message) }
@@ -75,46 +79,65 @@ class AppModel(private val saved: SavedStateHandle) : ViewModel() {
         saved[TAB] = tab.name
     }
 
-    fun newNote() = write(null)
+    fun newNote() = newNote(LibraryHub.home.value)
 
-    fun openDocument(id: String) {
+    /** [home] is null only in the first moments after launch. */
+    private fun newNote(home: String?) {
+        if (home != null) return write(null, home)
+        following?.cancel()
+        open = OpenDocument.Loading
+        following = viewModelScope.launch { write(null, LibraryHub.home.filterNotNull().first()) }
+    }
+
+    /** [home] is the library it was read from, or null for the one shown now. */
+    fun openDocument(id: String, home: String? = null) {
         following?.cancel()
         open = OpenDocument.Loading
         saved[OPEN] = id
+        saved[HOME] = home
         following = viewModelScope.launch {
-            val document = library.get(id)
+            val document = try {
+                library.get(id, home)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                close()
+                show(Message("This phone couldn't open it. Free up some space, then try again."))
+                return@launch
+            }
             when {
                 document == null -> {
                     close()
                     show(Message("That isn't on this phone anymore"))
                 }
-                document.isReadOnly -> library.document(id).collect { latest ->
+                document.document.isReadOnly -> library.document(id, document.library).collect { latest ->
                     if (latest == null) {
                         close()
                         show(Message("This meeting was deleted on another device"))
-                    } else open = OpenDocument.Meeting(latest)
+                    } else open = OpenDocument.Meeting(latest.document)
                 }
-                else -> write(document)
+                else -> write(document, document.library)
             }
         }
     }
 
     @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
-    private fun write(document: Document?) {
+    private fun write(opened: LibraryDocument?, home: String) {
+        val document = opened?.document
         val title = TextFieldState(document?.title.orEmpty())
         // At the top: an existing note is opened to be read first.
         val body = TextFieldState(document?.body.orEmpty(), androidx.compose.ui.text.TextRange.Zero)
-        val draft = NoteDraft(library, document) { NoteDraft.Text(title.text.toString(), body.text.toString()) }
+        val draft = NoteDraft(library, opened, home) { NoteDraft.Text(title.text.toString(), body.text.toString()) }
         val note = OpenDocument.Note(draft, title, body, isNew = document == null)
         following?.cancel()
         open = note
         saved[OPEN] = document?.id ?: NEW
+        saved[HOME] = home
         following = viewModelScope.launch {
             launch { snapshotFlow { title.text to body.text }.debounce(SAVE_DELAY_MS).collect { draft.save() } }
             launch { draft.base.collect { base -> if (base != null && open === note) saved[OPEN] = base.id } }
             launch {
                 draft.base.distinctUntilChangedBy { it?.id }
-                    .flatMapLatest { base -> if (base == null) emptyFlow() else library.document(base.id) }
+                    .flatMapLatest { base -> if (base == null) emptyFlow() else library.document(base.id, base.library) }
                     .collect { follow(note) }
             }
         }
@@ -129,8 +152,8 @@ class AppModel(private val saved: SavedStateHandle) : ViewModel() {
                 show(Message("This note was deleted on another device"))
             }
             is NoteDraft.Incoming.Changed -> {
-                note.title.setTextAndPlaceCursorAtEnd(incoming.document.title)
-                note.body.setTextAndPlaceCursorAtEnd(incoming.document.body)
+                note.title.setTextAndPlaceCursorAtEnd(incoming.document.document.title)
+                note.body.setTextAndPlaceCursorAtEnd(incoming.document.document.body)
                 note.draft.shown(incoming.document)
             }
         }
@@ -175,7 +198,7 @@ class AppModel(private val saved: SavedStateHandle) : ViewModel() {
         }
     }
 
-    private fun offerUndo(deleted: Document) = show(Message("Note deleted", "Undo") {
+    private fun offerUndo(deleted: LibraryDocument) = show(Message("Note deleted", "Undo") {
         LibraryHub.saves.launch {
             if (library.restoreNote(deleted) is WriteResult.Failed) show(Message("The note couldn't be brought back"))
         }
@@ -186,6 +209,7 @@ class AppModel(private val saved: SavedStateHandle) : ViewModel() {
         following = null
         open = null
         saved.remove<String>(OPEN)
+        saved.remove<String>(HOME)
     }
 
     /**
@@ -207,6 +231,7 @@ class AppModel(private val saved: SavedStateHandle) : ViewModel() {
     private companion object {
         const val TAB = "tab"
         const val OPEN = "open"
+        const val HOME = "home"
         const val NEW = ""
         const val SAVE_DELAY_MS = 500L
         const val MAX_WAIT_MS = 1_500L

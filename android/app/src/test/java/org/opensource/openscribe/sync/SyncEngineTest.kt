@@ -201,6 +201,33 @@ open class SyncEngineTest {
         assertSettled()
     }
 
+    @Test fun undoingAnEditAfterALostReplyIsKept() {
+        synced("a", "one"); synced("b", "one"); synced("c", "one")
+        listOf("a", "b", "c").forEach { edit(it, "two") }
+        cloud.loseReply = { true }
+        assertEquals(SyncResult.Failed(CloudError.Network), sync())
+        cloud.loseReply = { false }
+        // Back to the text that was last synced, although the server has "two" by now.
+        listOf("a", "b", "c").forEach { edit(it, "one") }
+        runBlocking {
+            library.deleteNote("b")
+            library.get("c")!!.let { library.deleteNote("c"); library.restoreNote(it) }
+        }
+        val result = sync() as SyncResult.Done
+        assertEquals("one", local("a")!!.document.body)
+        assertEquals("nothing of ours is taken for somebody else's", 0, result.copies)
+        assertEquals(mapOf("a" to "one", "c" to "one"), cloud.live().associate { it.getString("id") to it.getString("body") })
+        assertSettled()
+    }
+
+    @Test fun aRefusedUploadIsNotRememberedAsSent() {
+        synced("a", "one")
+        runBlocking { library.editNote(library.get("a")!!, title = "INVALID") }
+        sync()
+        assertTrue(local("a")!!.rejected)
+        assertNull(local("a")!!.sentHash)
+    }
+
     @Test fun aConflictReplyDownloadsAgainAndAppliesTheTable() {
         synced("a", "one")
         edit("a", "mine")
@@ -264,11 +291,32 @@ open class SyncEngineTest {
         assertEquals("lib-2", store.syncPoint(ann).cloudLibrary)
         assertEquals("newer", local("c")!!.document.body)
         assertEquals("the meeting stays, and isn't uploaded", 0L, local("m")!!.rev)
-        assertEquals(setOf("a", "b", "c"), cloud.live().map { it.getString("id") }.toSet())
+        // Which of the two is newer can't be known, since the revisions began again.
+        assertEquals(listOf("mine", "newer", "one", "one"), cloud.live().map { it.getString("body") }.sorted())
         assertTrue("uploaded as created here", cloud.uploads.all { it.getLong("baseRev") == 0L })
         assertEquals("mine", cloud.documents["b"]!!.getString("body"))
-        assertEquals(setOf("m", "a", "b", "c"), notes().map { it.id }.toSet())
+        assertEquals(5, notes().size)
+        assertTrue(notes().map { it.id }.containsAll(listOf("m", "a", "b", "c")))
         assertEquals(PendingUploads(), store.pending(ann))
+    }
+
+    @Test fun anOlderVersionInARestartedLibraryNeverReplacesOurs() {
+        synced("a", "one"); synced("same", "one"); synced("gone", "one")
+        listOf("a", "same", "gone").forEach { cloud.write(note(it, "two")) }
+        cloud.write(Document("m", Document.MEETING, "Standup", 1, 1, "", transcript = "words"))
+        assertDone(sync())
+        runBlocking { library.deleteNote("gone") }
+        // Cloud data is deleted, and a computer that was offline uploads what it had.
+        cloud.startOver("lib-2")
+        cloud.write(note("a", "one")); cloud.write(note("same", "two")); cloud.write(note("gone", "two"))
+        cloud.write(Document("m", Document.MEETING, "Standup", 1, 1, "", transcript = "older words"))
+        assertEquals(1, (sync() as SyncResult.Done).copies)
+        assertEquals("one", local("a")!!.document.body)
+        assertEquals(listOf("one", "two", "two"), cloud.live().filter { it.getString("kind") == "note" }.map { it.getString("body") }.sorted())
+        assertNull("the deletion stands", local("gone"))
+        assertEquals("a meeting can't have changed here", 1, store.recent(ann, Document.MEETING, 10, 0).size)
+        assertEquals(PendingUploads(), store.pending(ann))
+        assertEquals(SyncResult.Done(), sync())
     }
 
     @Test fun theFirstPageOfANewLibraryIsDiscardedEvenIfItHasDocuments() {
@@ -408,6 +456,23 @@ open class SyncEngineTest {
         assertSettled()
     }
 
+    @Test fun anEditorLeftOpenAcrossAnAccountSwitchStaysWithItsAccount() = runBlocking {
+        synced("a", "Ann's private text"); synced("b", "Ann's other text")
+        val open = library.get("a")!!
+        val other = library.get("b")!!
+        val bobs = FakeCloud().apply { token = "osk_bob" }
+        sessions.session = Session(Account("bob@example.com", "Bob"), "osk_bob")
+        store.activate("bob@example.com")
+        store.setUploads("bob@example.com", true)
+        assertTrue(library.editNote(open, body = "Ann's private text, edited") is WriteResult.Saved)
+        library.restoreNote(other)
+        assertDone(SyncEngine(store, bobs.api(), sessions, { "Pixel" }).sync())
+        assertEquals(emptyList<String>(), store.recent("bob@example.com", null, 10, 0).map { it.preview })
+        assertTrue("nothing reaches Bob's cloud", bobs.uploads.isEmpty())
+        assertEquals("Ann's private text, edited", local("a")!!.document.body)
+        bobs.server.close()
+    }
+
     @Test fun aSyncStopsWhenItsAccountSignsOutAndStaysInItsOwnLibrary() {
         cloud.pageSize = 1
         cloud.write(note("a", "one")); cloud.write(note("b", "two"))
@@ -437,7 +502,7 @@ open class SyncEngineTest {
     }
 
     @Test fun anUndoneDeletionSurvivesEveryPointOfTheUpload() {
-        fun undo(document: Document) = runBlocking { saved(library.restoreNote(document)) }
+        fun undo(document: LibraryDocument) = runBlocking { saved(library.restoreNote(document)) }
         fun delete(id: String) = runBlocking { library.get(id)!!.also { assertNull(library.deleteNote(id)) } }
 
         synced("a", "before the upload")
@@ -453,10 +518,10 @@ open class SyncEngineTest {
         assertSettled()
         assertEquals("during the upload", 1, cloud.live().size)
 
-        var lose = true
         val lost = delete("a")
-        cloud.loseReply = { lose.also { lose = false } }
+        cloud.loseReply = { true }
         assertEquals(SyncResult.Failed(CloudError.Network), sync())
+        cloud.loseReply = { false }
         undo(lost)
         assertDone(sync())
         assertSettled()

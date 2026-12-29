@@ -18,7 +18,7 @@ import kotlinx.coroutines.withTimeout
 import org.opensource.openscribe.speech.SpeechException
 import org.opensource.openscribe.speech.Transcriber
 import org.opensource.openscribe.speech.TranscriberListener
-import org.opensource.openscribe.sync.Document
+import org.opensource.openscribe.sync.LibraryDocument
 import org.opensource.openscribe.sync.WriteError
 import org.opensource.openscribe.sync.WriteResult
 import java.io.File
@@ -50,12 +50,12 @@ data class NoteTalkState(
 
     sealed interface Result {
         /** What the person said is this note, begun at [at]. */
-        data class Saved(val note: Document, val at: Long) : Result
+        data class Saved(val note: LibraryDocument, val at: Long) : Result
         data class Failed(val problem: Problem) : Result
     }
 
     enum class Problem {
-        MICROPHONE, STORAGE, NOTHING_HEARD, NO_SPEECH_SETTINGS, KEY_REFUSED, UNREACHABLE, SERVICE, TOO_LONG;
+        MICROPHONE, STORAGE, NOTHING_HEARD, NO_SPEECH_SETTINGS, KEY_REFUSED, UNREACHABLE, SERVICE, TOO_LONG, NO_LIBRARY;
         /** Trying the same recording again might work. */
         val keepsRecording: Boolean get() = this != MICROPHONE && this != NOTHING_HEARD
     }
@@ -75,7 +75,9 @@ class NoteTalk(
     private val transcriber: () -> TranscriberFactory?,
     /** Gets the audio callback and a callback for a microphone that stops by itself. */
     private val recorder: (onFrame: (ByteArray, Int) -> Unit, onLost: () -> Unit) -> NoteRecorder,
-    private val save: suspend (text: String, at: Long) -> WriteResult,
+    private val save: suspend (library: String, text: String, at: Long) -> WriteResult,
+    /** The library shown now, or null if the database can't be read. A recording belongs to it however late it becomes a note. */
+    private val home: () -> String?,
     private val now: () -> Long = System::currentTimeMillis,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     /** Pause between the 100 ms pieces of a recording sent again. Live services can't take it all at once. */
@@ -119,8 +121,11 @@ class NoteTalk(
             NoteTalkState.Phase.Idle -> {}
         }
         val startedAt = now()
+        val home = home() ?: return false.also { failed(NoteTalkState.Problem.STORAGE) }
         val current = try {
             dir.mkdirs()
+            // Before the audio, so there is never a recording without its owner.
+            homeOf(File(dir, "$startedAt$SUFFIX")).writeText(home)
             Recording(File(dir, "$startedAt$SUFFIX"), startedAt)
         } catch (e: IOException) {
             return false.also { failed(NoteTalkState.Problem.STORAGE) }
@@ -176,7 +181,7 @@ class NoteTalk(
         try { current.microphone.stop() } catch (_: Exception) {}
         current.live?.cancel()
         try { current.out.close() } catch (_: IOException) {}
-        current.file.delete()
+        delete(current.file)
     }
 
     /** Stops recording and turns it into a note. A press too short to say anything is dropped. */
@@ -218,7 +223,7 @@ class NoteTalk(
     fun discard() {
         if (_state.value.phase != NoteTalkState.Phase.Idle) return
         scope.launch {
-            withContext(io) { files().forEach { it.delete() } }
+            withContext(io) { files().forEach(::delete) }
             _state.update { it.copy(result = null) }
             count()
         }
@@ -241,6 +246,14 @@ class NoteTalk(
 
     private fun files(): List<File> =
         dir.listFiles().orEmpty().filter { it.name.endsWith(SUFFIX) && it != recording?.file }.sortedBy { startOf(it) }
+
+    /** Which library [recording] belongs to, in a file next to it. */
+    private fun homeOf(recording: File) = File(recording.path.removeSuffix(SUFFIX) + HOME_SUFFIX)
+
+    private fun delete(recording: File) {
+        // The owner last: a recording without one can't be saved.
+        if (recording.delete() || !recording.exists()) homeOf(recording).delete()
+    }
 
     private fun startOf(file: File): Long = file.name.removeSuffix(SUFFIX).toLongOrNull() ?: file.lastModified()
 
@@ -277,17 +290,22 @@ class NoteTalk(
         if (text.isBlank()) {
             // Nothing in a few seconds is a slip. Nothing in a long recording may be the service's mistake.
             if (withContext(io) { file.length() } > KEEP_SILENT_BYTES) return NoteTalkState.Problem.SERVICE
-            withContext(io) { file.delete() }
+            withContext(io) { delete(file) }
             return NoteTalkState.Problem.NOTHING_HEARD
         }
         val at = startOf(file)
-        return when (val result = save(text, at)) {
+        val home = withContext(io) { try { homeOf(file).readText() } catch (e: IOException) { null } } ?: return NoteTalkState.Problem.NO_LIBRARY
+        return when (val result = save(home, text, at)) {
             is WriteResult.Saved -> {
-                withContext(io) { file.delete() }
-                _state.update { it.copy(result = NoteTalkState.Result.Saved(result.document, at)) }
+                withContext(io) { delete(file) }
+                _state.update { it.copy(result = NoteTalkState.Result.Saved(result.saved, at)) }
                 null
             }
-            is WriteResult.Failed -> if (result.error == WriteError.TOO_LONG) NoteTalkState.Problem.TOO_LONG else NoteTalkState.Problem.STORAGE
+            is WriteResult.Failed -> when (result.error) {
+                WriteError.TOO_LONG -> NoteTalkState.Problem.TOO_LONG
+                WriteError.NO_LIBRARY -> NoteTalkState.Problem.NO_LIBRARY
+                else -> NoteTalkState.Problem.STORAGE
+            }
         }
     }
 
@@ -323,6 +341,7 @@ class NoteTalk(
 
     private companion object {
         const val SUFFIX = ".pcm"
+        const val HOME_SUFFIX = ".library"
         const val MIN_MS = 300L
         /** 100 ms of 16 kHz PCM16. */
         const val PIECE_BYTES = 3_200

@@ -19,6 +19,7 @@ import org.opensource.openscribe.speech.SpeechException
 import org.opensource.openscribe.speech.Transcriber
 import org.opensource.openscribe.speech.TranscriberListener
 import org.opensource.openscribe.sync.Document
+import org.opensource.openscribe.sync.LibraryDocument
 import org.opensource.openscribe.sync.WriteError
 import org.opensource.openscribe.sync.WriteResult
 
@@ -44,6 +45,8 @@ class NoteTalkTest {
     private val notes = mutableListOf<Pair<String, Long>>()
     private lateinit var speak: (Int) -> Unit
     private var time = 1_000L
+    private var home: String? = "ann"
+    private val homes = mutableListOf<String>()
 
     private fun TestScope.talk(): NoteTalk {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -57,16 +60,17 @@ class NoteTalkTest {
                     override fun stop() {}
                 }
             },
-            save = { text, at ->
+            save = { library, text, at ->
                 saveError?.let { WriteResult.Failed(it) }
-                    ?: WriteResult.Saved(Document("n", Document.NOTE, "", at, at, text)).also { notes += text to at }
+                    ?: WriteResult.Saved(LibraryDocument(library, Document("n", Document.NOTE, "", at, at, text))).also { notes += text to at; homes += library }
             },
+            home = { home },
             now = { time }, io = dispatcher, paceMs = { 0 },
         )
     }
 
     private fun NoteTalk.say(bytes: Int = 32_000) { assertTrue(start()); speak(bytes); end() }
-    private fun files() = folder.root.list()!!.toList()
+    private fun files() = folder.root.list()!!.filter { it.endsWith(".pcm") }
 
     @Test fun whatIsSaidBecomesANoteFromWhenItBegan() = runTest {
         val talk = talk()
@@ -163,5 +167,33 @@ class NoteTalkTest {
         assertEquals(Result.Failed(Problem.MICROPHONE), talk.state.value.result)
         assertFalse(talk.isRecording)
         assertTrue(files().isEmpty())
+    }
+
+    @Test fun aRecordingBelongsToTheAccountItWasMadeFor() = runTest {
+        answer = { kotlin.Result.failure(SpeechException("offline")) }
+        val talk = talk()
+        talk.say()
+        advanceUntilIdle()
+        // Someone else signs in, and the app starts again, before it can be written up.
+        home = "bob"
+        answer = { kotlin.Result.success("Ann's words") }
+        val later = talk()
+        later.retry()
+        advanceUntilIdle()
+        assertEquals(listOf("ann"), homes)
+        assertEquals("ann", (later.state.value.result as Result.Saved).note.library)
+        assertEquals("nothing left behind", 0, folder.root.list()!!.size)
+
+        later.say()
+        advanceUntilIdle()
+        assertEquals(listOf("ann", "bob"), homes)
+        home = null
+        assertFalse(later.start())
+        home = "gone"
+        saveError = WriteError.NO_LIBRARY
+        later.say()
+        advanceUntilIdle()
+        assertEquals(Result.Failed(Problem.NO_LIBRARY), later.state.value.result)
+        assertEquals("the recording is kept", 1, files().size)
     }
 }

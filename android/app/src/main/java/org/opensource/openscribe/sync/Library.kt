@@ -1,13 +1,16 @@
 package org.opensource.openscribe.sync
 
 import android.database.SQLException
+import android.util.Log
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -20,22 +23,29 @@ enum class WriteError {
     /** Meetings can't be changed or deleted on the phone. */
     READ_ONLY,
     NOT_FOUND,
+    /** The library the text belongs to isn't on this phone anymore. It is never saved to another one instead. */
+    NO_LIBRARY,
     /** The database failed, for example because the phone is full. */
     STORAGE,
 }
 
 sealed interface WriteResult {
     /**
-     * [document] is what is stored now: pass it to the next edit. [keptAsCopy] means the note had changed or gone in the
+     * [saved] is what is stored now: pass it to the next edit. [keptAsCopy] means the note had changed or gone in the
      * meantime, so the text was saved as a new note with its own id.
      */
-    data class Saved(val document: Document, val keptAsCopy: Boolean = false) : WriteResult
+    data class Saved(val saved: LibraryDocument, val keptAsCopy: Boolean = false) : WriteResult {
+        val document: Document get() = saved.document
+    }
     data class Failed(val error: WriteError) : WriteResult
 }
 
 /**
  * The library on this phone, for the UI. It works signed out and offline. The flows follow both edits and syncs, and
  * switch when another account signs in.
+ *
+ * Writes don't switch. An edit goes to the library its [LibraryDocument] was read from, and something new to the library
+ * that was shown when the person began it ([active]), whoever has signed in since.
  */
 class Library(
     private val store: LibraryStore,
@@ -51,8 +61,25 @@ class Library(
     /** The store changed: every flow looks again. */
     internal fun changed() = version.update { it + 1 }
 
-    private fun <T> watch(read: (String) -> T): Flow<T> =
-        version.map { read(store.active()) }.distinctUntilChanged().flowOn(io)
+    private val _unreadable = MutableStateFlow(false)
+    /** The last read failed, for example because the phone is full or the database is damaged. */
+    val unreadable: StateFlow<Boolean> = _unreadable.asStateFlow()
+
+    /** A read that fails is left out: what is on screen stays until the next one works. */
+    private fun <T> watch(read: (String) -> T): Flow<T> = version.transform {
+        val value = try {
+            read(store.active()).also { _unreadable.value = false }
+        } catch (e: Exception) {
+            // Without the message, which could quote a document or a search.
+            Log.w("OpenScribe", "Library could not be read (${e.javaClass.simpleName})")
+            _unreadable.value = true
+            return@transform
+        }
+        emit(value)
+    }.distinctUntilChanged().flowOn(io)
+
+    /** The key of the library shown now. Take it when someone starts something new, and pass it along when that is saved. */
+    val active: Flow<String> = watch { it }
 
     // Reading
 
@@ -64,15 +91,19 @@ class Library(
     fun search(query: String, kind: String? = null, limit: Int = 50): Flow<List<DocumentSummary>> =
         watch { store.search(it, query, kind, limit) }
 
-    /** The whole document, or null if it isn't there or was deleted. */
-    fun document(id: String): Flow<Document?> = watch { shown(it, id) }
+    /** The whole document, or null if it isn't there or was deleted. Looks in [library], or in the one shown now. */
+    fun document(id: String, library: String? = null): Flow<LibraryDocument?> = watch { shown(library ?: it, id) }
 
-    suspend fun get(id: String): Document? = withContext(io) { shown(store.active(), id) }
+    /** Like [document], once. Unlike it, this throws if the database fails, which must not look like a missing document. */
+    suspend fun get(id: String, library: String? = null): LibraryDocument? = withContext(io) { shown(library ?: store.active(), id) }
 
     /** Action items of every meeting, newest meeting first. Documents don't say which are done, so this is all of them. */
     fun actionItems(limit: Int = 200): Flow<List<ActionItem>> = watch { store.actionItems(it, limit) }
 
-    private fun shown(library: String, id: String) = store.get(library, id)?.takeIf { !it.deleted }?.document
+    private fun shown(library: String, id: String): LibraryDocument? {
+        val name = store.resolve(library) ?: return null
+        return store.get(name, id)?.takeIf { !it.deleted }?.let { LibraryDocument(name, it.document) }
+    }
 
     // Sync settings and state
 
@@ -92,33 +123,38 @@ class Library(
 
     // Writing
 
-    suspend fun createNote(title: String, body: String, tags: List<String> = emptyList()): WriteResult =
-        write(title, body, tags) { create(it, title, body, tags) }
+    /** [library] is [active] from when the person began writing. */
+    suspend fun createNote(library: String, title: String, body: String, tags: List<String> = emptyList()): WriteResult =
+        write(library, title, body, tags) { name, text -> create(name, text) }
 
     /**
-     * Saves an edit of [base], the document as the person opened it (or as the last [WriteResult.Saved] returned it). If a
+     * Saves an edit of [opened], the document as the person opened it (or as the last [WriteResult.Saved] returned it). If a
      * sync brought another version meanwhile, neither text is lost: the edit becomes a copy, as in a conflict.
      */
-    suspend fun editNote(base: Document, title: String = base.title, body: String = base.body, tags: List<String> = base.tags): WriteResult =
-        write(title, body, tags) { library ->
+    suspend fun editNote(
+        opened: LibraryDocument, title: String = opened.document.title, body: String = opened.document.body, tags: List<String> = opened.document.tags,
+    ): WriteResult =
+        write(opened.library, title, body, tags) { library, text ->
+            val base = opened.document
             val stored = store.get(library, base.id)
             val current = stored?.takeIf { !it.deleted }?.document
-            val untouched = title == base.title && body == base.body && tags == base.tags
+            val untouched = text == Text(base.title, base.body, base.tags)
             when {
                 base.isReadOnly || current?.isReadOnly == true -> WriteResult.Failed(WriteError.READ_ONLY)
                 current == null && untouched -> WriteResult.Failed(WriteError.NOT_FOUND)
-                current == null -> create(library, title, body, tags, base).copy(keptAsCopy = true)
+                current == null -> create(library, text, base, copy = true)
                 else -> {
-                    val edited = current.copy(title = title, body = body, tags = tags, updatedAt = now())
+                    val edited = current.copy(title = text.title, body = text.body, tags = text.tags, updatedAt = now())
                     when {
-                        edited.contentHash == current.contentHash -> WriteResult.Saved(current)
+                        edited.contentHash == current.contentHash -> WriteResult.Saved(LibraryDocument(library, current))
                         // Nothing was typed; there's only the newer version to show.
-                        untouched -> WriteResult.Saved(current)
+                        untouched -> WriteResult.Saved(LibraryDocument(library, current))
                         current.contentHash != base.contentHash ->
-                            create(library, copyTitle(title, deviceName()), body, tags, base).copy(keptAsCopy = true)
+                            create(library, text.copy(title = copyTitle(text.title, deviceName())), base, copy = true)
+                        !NoteLimits.fit(edited) -> WriteResult.Failed(WriteError.TOO_LONG)
                         else -> {
                             store.put(library, stored.copy(document = edited, rejected = false))
-                            WriteResult.Saved(edited)
+                            WriteResult.Saved(LibraryDocument(library, edited))
                         }
                     }
                 }
@@ -126,9 +162,12 @@ class Library(
         }
 
     /** Deletes a note here and, if uploads are on, everywhere. Returns null, or why it couldn't. */
-    suspend fun deleteNote(id: String): WriteError? = stored { library ->
-        val stored = store.get(library, id)
+    suspend fun deleteNote(opened: LibraryDocument): WriteError? = stored {
+        val library = store.resolve(opened.library)
+        val id = opened.id
+        val stored = library?.let { store.get(it, id) }
         when {
+            library == null -> WriteError.NO_LIBRARY
             stored == null || stored.deleted -> WriteError.NOT_FOUND
             stored.document.isReadOnly -> WriteError.READ_ONLY
             else -> {
@@ -147,45 +186,53 @@ class Library(
      * Undoes [deleteNote] with [deleted], the note as it was. The deletion may have reached the server already, or may be on
      * its way there, so the note counts as changed here and is uploaded again.
      */
-    suspend fun restoreNote(deleted: Document): WriteResult = write(deleted.title, deleted.body, deleted.tags) { library ->
+    suspend fun restoreNote(opened: LibraryDocument): WriteResult = write(
+        opened.library, opened.document.title, opened.document.body, opened.document.tags,
+    ) { library, text ->
+        val deleted = opened.document
         val stored = store.get(library, deleted.id)
         when {
-            stored == null -> create(library, deleted.title, deleted.body, deleted.tags, deleted)
+            stored == null -> create(library, text, deleted)
             stored.deleted -> {
                 val back = deleted.copy(updatedAt = now())
-                store.put(library, stored.copy(document = back, deleted = false, syncedHash = null, sentHash = null, rejected = false))
-                WriteResult.Saved(back)
+                // An edit sent before the deletion, with its reply lost, is still recognized as ours by its `sentHash`.
+                store.put(library, stored.copy(document = back, deleted = false, syncedHash = null, rejected = false))
+                WriteResult.Saved(LibraryDocument(library, back))
             }
             // Another device had changed it, so the sync brought that version back.
-            stored.document.contentHash == deleted.contentHash -> WriteResult.Saved(stored.document)
-            else -> create(library, copyTitle(deleted.title, deviceName()), deleted.body, deleted.tags, deleted).copy(keptAsCopy = true)
+            stored.document.contentHash == deleted.contentHash -> WriteResult.Saved(LibraryDocument(library, stored.document))
+            else -> create(library, text.copy(title = copyTitle(deleted.title, deviceName())), deleted, copy = true)
         }
     }
 
     /**
      * Saves something dictated on this phone, or a clip it received, as a note. [title] stays empty unless given.
+     * [library] is [active] from when it began.
      */
-    suspend fun saveAsNote(text: String, title: String = "", at: Long = now()): WriteResult =
+    suspend fun saveAsNote(library: String, text: String, title: String = "", at: Long = now()): WriteResult =
         text.trim().let { body ->
             if (body.isEmpty()) WriteResult.Failed(WriteError.EMPTY)
-            else write(title, body, emptyList()) { library -> create(library, title, body, emptyList(), createdAt = at) }
+            else write(library, title, body, emptyList()) { name, note -> create(name, note, createdAt = at) }
         }
 
-    private fun create(library: String, title: String, body: String, tags: List<String>, base: Document? = null, createdAt: Long? = null): WriteResult.Saved {
+    private data class Text(val title: String, val body: String, val tags: List<String>)
+
+    private fun create(library: String, text: Text, base: Document? = null, createdAt: Long? = null, copy: Boolean = false): WriteResult {
         val time = now()
         // Content this phone can't edit, like a summary, moves along with the text.
         val document = (base ?: Document("", Document.NOTE, "", createdAt ?: time, time, ""))
-            .copy(id = newId(), title = title, body = body, tags = tags, updatedAt = time)
+            .copy(id = newId(), title = text.title, body = text.body, tags = text.tags, updatedAt = time)
+        if (!NoteLimits.fit(document)) return WriteResult.Failed(WriteError.TOO_LONG)
         store.put(library, StoredDocument(document))
-        return WriteResult.Saved(document)
+        return WriteResult.Saved(LibraryDocument(library, document), copy)
     }
 
-    private suspend fun write(title: String, body: String, tags: List<String>, block: (String) -> WriteResult): WriteResult {
+    /** Runs [block] with the text as it can be stored and the current name of [library]. */
+    private suspend fun write(library: String, title: String, body: String, tags: List<String>, block: (String, Text) -> WriteResult): WriteResult {
         if (title.isBlank() && body.isBlank()) return WriteResult.Failed(WriteError.EMPTY)
-        if (title.length > NoteLimits.TITLE || body.length > NoteLimits.BODY || tags.size > NoteLimits.TAGS || tags.any { it.length > NoteLimits.TAG }) {
-            return WriteResult.Failed(WriteError.TOO_LONG)
-        }
-        return when (val outcome = stored(block)) {
+        val text = Text(title.wellFormed(), body.wellFormed(), tags.map(String::wellFormed))
+        val outcome = stored { store.resolve(library)?.let { block(it, text) } ?: WriteResult.Failed(WriteError.NO_LIBRARY) }
+        return when (outcome) {
             is Outcome.Ok -> outcome.value
             Outcome.Failed -> WriteResult.Failed(WriteError.STORAGE)
         }
@@ -196,10 +243,10 @@ class Library(
         data object Failed : Outcome<Nothing>
     }
 
-    private suspend fun <T> stored(block: (String) -> T): Outcome<T> {
+    private suspend fun <T> stored(block: () -> T): Outcome<T> {
         val outcome = withContext(io) {
             try {
-                Outcome.Ok(store.transaction { block(store.active()) })
+                Outcome.Ok(store.transaction(block))
             } catch (e: SQLException) {
                 Outcome.Failed
             }

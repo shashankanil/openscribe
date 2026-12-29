@@ -56,6 +56,31 @@ data class Document(
     }
 }
 
+/**
+ * A document as it was read, and the library it was read from. The library goes along with every edit, so what someone
+ * types never lands in the account that happens to be signed in by the time it is saved.
+ */
+data class LibraryDocument(val library: String, val document: Document) {
+    val id: String get() = document.id
+}
+
+/** This text without halves of surrogate pairs, which neither the database nor UTF-8 can hold. */
+fun String.wellFormed(): String {
+    var i = 0
+    while (i < length) {
+        val pair = this[i].isHighSurrogate() && i + 1 < length && this[i + 1].isLowSurrogate()
+        if (!pair && this[i].isSurrogate()) break
+        i += if (pair) 2 else 1
+    }
+    if (i >= length) return this
+    val out = StringBuilder(length).append(this, 0, i)
+    while (i < length) {
+        if (this[i].isHighSurrogate() && i + 1 < length && this[i + 1].isLowSurrogate()) out.append(this[i++]).append(this[i++])
+        else out.append(if (this[i].isSurrogate()) '\uFFFD' else this[i]).also { i++ }
+    }
+    return out.toString()
+}
+
 /** One document from a download page. */
 data class ServerDocument(val document: Document, val deleted: Boolean, val rev: Long)
 
@@ -91,12 +116,12 @@ object DocumentJson {
         val document = Document(
             id = id,
             kind = json.string("kind") ?: "unknown",
-            title = json.string("title").orEmpty(),
+            title = json.string("title").orEmpty().wellFormed(),
             createdAt = created ?: updated ?: 0,
             updatedAt = updated ?: created ?: 0,
-            body = json.string("body").orEmpty(),
-            summary = json.string("summary"),
-            transcript = json.string("transcript"),
+            body = json.string("body").orEmpty().wellFormed(),
+            summary = json.string("summary")?.wellFormed(),
+            transcript = json.string("transcript")?.wellFormed(),
             actionItems = strings(json.optJSONArray("actionItems")),
             durationSeconds = json.optDouble("durationSeconds", 0.0).takeIf { it.isFinite() } ?: 0.0,
             tags = strings(json.optJSONArray("tags")),
@@ -120,7 +145,7 @@ object DocumentJson {
     }
 
     fun strings(array: JSONArray?): List<String> =
-        if (array == null) emptyList() else (0 until array.length()).mapNotNull { array.opt(it) as? String }
+        if (array == null) emptyList() else (0 until array.length()).mapNotNull { (array.opt(it) as? String)?.wellFormed() }
 
     fun time(text: String?): Long? = try {
         text?.let { OffsetDateTime.parse(it).toInstant().toEpochMilli() }

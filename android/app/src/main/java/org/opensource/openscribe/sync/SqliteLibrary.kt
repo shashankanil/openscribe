@@ -14,7 +14,7 @@ import org.json.JSONArray
  * Android documents it for every version; FTS5 isn't promised.) Excluded from backups with everything else.
  */
 class SqliteLibrary(context: Context, name: String? = "library.db") : LibraryStore {
-    private val helper = object : SQLiteOpenHelper(context.applicationContext, name, null, 1) {
+    private val helper = object : SQLiteOpenHelper(context.applicationContext, name, null, VERSION) {
         // Readers don't wait while a page of downloads is written.
         init { setWriteAheadLoggingEnabled(true) }
 
@@ -31,6 +31,7 @@ class SqliteLibrary(context: Context, name: String? = "library.db") : LibrarySto
                     "rev INTEGER NOT NULL, synced_hash TEXT, sent_hash TEXT, deleted INTEGER NOT NULL, " +
                     "rejected INTEGER NOT NULL, dirty INTEGER NOT NULL, UNIQUE (library, id))"
             )
+            upgrade(db, 1, VERSION)
             db.execSQL("CREATE INDEX documents_recent ON documents (library, deleted, created_at)")
             db.execSQL("CREATE INDEX documents_dirty ON documents (library) WHERE dirty = 1")
             db.execSQL("CREATE VIRTUAL TABLE documents_fts USING fts4(content=\"documents\", $INDEXED, tokenize=unicode61)")
@@ -42,7 +43,7 @@ class SqliteLibrary(context: Context, name: String? = "library.db") : LibrarySto
             db.execSQL("CREATE TRIGGER documents_au AFTER UPDATE OF $INDEXED ON documents BEGIN $add")
         }
 
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = upgrade(db, oldVersion, newVersion)
     }
 
     private val db: SQLiteDatabase get() = helper.writableDatabase
@@ -64,8 +65,11 @@ class SqliteLibrary(context: Context, name: String? = "library.db") : LibrarySto
 
     override fun activate(library: String, formerly: String?) = transaction {
         val local = LibraryStore.LOCAL
+        if (library != local) db.execSQL("DELETE FROM moved WHERE library = ?", arrayOf(library))
         if (formerly != null && formerly != local && formerly != library) {
             val names = arrayOf(library, formerly)
+            if (exists(formerly)) db.execSQL("INSERT OR REPLACE INTO moved (now, library) VALUES (?, ?)", names)
+            db.execSQL("UPDATE moved SET now = ? WHERE now = ?", names)
             db.execSQL("UPDATE OR IGNORE libraries SET library = ? WHERE library = ?", names)
             db.execSQL("UPDATE OR IGNORE documents SET library = ? WHERE library = ?", names)
             // What is left was in both. An edit that was never uploaded stays, as a note of its own.
@@ -83,9 +87,19 @@ class SqliteLibrary(context: Context, name: String? = "library.db") : LibrarySto
                 arrayOf(library, local),
             )
             db.execSQL("UPDATE OR IGNORE documents SET library = ? WHERE library = ?", arrayOf(library, local))
+            // The first account to sign in got them. What is still being written from before belongs there too.
+            db.execSQL("INSERT OR IGNORE INTO moved (now, library) VALUES (?, ?)", arrayOf(library, local))
             db.delete("libraries", "library = ?", arrayOf(local))
         }
         db.execSQL("INSERT OR REPLACE INTO active (one, library) VALUES (1, ?)", arrayOf(library))
+    }
+
+    private fun exists(library: String) =
+        query("SELECT 1 FROM libraries WHERE library = ? UNION SELECT 1 FROM documents WHERE library = ?", library, library) { true }.isNotEmpty()
+
+    override fun resolve(library: String): String? {
+        val name = query("SELECT now FROM moved WHERE library = ?", library) { it.getString(0) }.firstOrNull() ?: library
+        return name.takeIf { it == LibraryStore.LOCAL || it == active() || exists(it) }
     }
 
     override fun syncPoint(library: String): SyncPoint =
@@ -98,7 +112,10 @@ class SqliteLibrary(context: Context, name: String? = "library.db") : LibrarySto
     override fun startOver(library: String, cloudLibrary: String) = transaction {
         // `dirty` follows StoredDocument.dirty with rev 0.
         db.execSQL(
-            "UPDATE documents SET rev = 0, sent_hash = NULL, rejected = 0, dirty = (kind = 'note' AND deleted = 0) WHERE library = ?",
+            // What a deleted note was last synced as stays: it only decides whether the deletion still stands. Other kinds
+            // can't have changed here.
+            "UPDATE documents SET rev = 0, sent_hash = NULL, rejected = 0, dirty = (kind = 'note' AND deleted = 0), " +
+                "synced_hash = CASE WHEN kind = 'note' AND deleted = 0 THEN NULL ELSE synced_hash END WHERE library = ?",
             arrayOf(library),
         )
         saveSyncPoint(library, SyncPoint(0, cloudLibrary))
@@ -199,7 +216,7 @@ class SqliteLibrary(context: Context, name: String? = "library.db") : LibrarySto
     private fun shown(kind: String?) = "d.deleted = 0 AND " + if (kind == null) "d.kind IN ('note', 'meeting')" else "d.kind = ?"
 
     private fun summary(it: Cursor) =
-        DocumentSummary(it.getString(0), it.getString(1), it.getString(2), it.getLong(3), it.getLong(4), it.getDouble(5), it.getString(6))
+        DocumentSummary(it.getString(0), it.getString(1), it.getString(2), it.getLong(3), it.getLong(4), it.getDouble(5), it.getString(7), it.getInt(6) != 0)
 
     private fun <T> query(sql: String, vararg args: String, window: Long? = null, read: (Cursor) -> T): List<T> =
         db.rawQuery(sql, args).use { cursor ->
@@ -211,9 +228,19 @@ class SqliteLibrary(context: Context, name: String? = "library.db") : LibrarySto
 
     private fun strings(json: String): List<String> = DocumentJson.strings(JSONArray(json))
 
-    private companion object {
-        const val INDEXED = "title, body, summary, transcript, action_items, tags"
-        const val SUMMARY = "d.id, d.kind, d.title, d.created_at, d.updated_at, d.duration"
-        const val MAX_ROW = 16L * 1024 * 1024
+    internal companion object {
+        const val VERSION = 2
+
+        /** Every version from [from] to [to] has its step. A missing one must stop here, not surface later as odd data. */
+        fun upgrade(db: SQLiteDatabase, from: Int, to: Int) {
+            for (version in from until to) when (version) {
+                1 -> db.execSQL("CREATE TABLE moved (library TEXT PRIMARY KEY, now TEXT NOT NULL)")
+                else -> throw IllegalStateException("No upgrade of the library from version $version")
+            }
+        }
+
+        private const val INDEXED = "title, body, summary, transcript, action_items, tags"
+        private const val SUMMARY = "d.id, d.kind, d.title, d.created_at, d.updated_at, d.duration, d.rejected"
+        private const val MAX_ROW = 16L * 1024 * 1024
     }
 }

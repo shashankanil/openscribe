@@ -260,6 +260,8 @@ object Markdown {
                 val after = end + marker.length
                 val partOfDouble = marker.length == 1 && (s[end - 1] == c || after < s.length && s[after] == c)
                 val insideWord = c == '_' && after < s.length && s[after].isLetterOrDigit()
+                // In "**a *b***" the first of the three closes what is inside.
+                if (marker.length == 2 && after < s.length && s[after] == c && s.getOrNull(after + 1) != c) end++
                 if (!partOfDouble && !insideWord && !s[end - 1].isWhitespace()) return end
                 end = s.indexOf(marker, end + 1)
             }

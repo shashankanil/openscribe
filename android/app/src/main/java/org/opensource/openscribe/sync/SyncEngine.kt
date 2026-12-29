@@ -222,8 +222,11 @@ class SyncEngine(
             val hash = sent.document.contentHash
             when (result.status) {
                 UploadStatus.CONFLICT -> return
-                UploadStatus.INVALID ->
-                    if (current.deleted == sent.deleted && current.document.contentHash == hash) store.put(library, current.copy(rejected = true))
+                UploadStatus.INVALID -> {
+                    val same = current.deleted == sent.deleted && current.document.contentHash == hash
+                    // The server never had it, so it mustn't be recognized as ours later.
+                    store.put(library, current.copy(rejected = current.rejected || same, sentHash = if (sent.deleted) current.sentHash else null))
+                }
                 UploadStatus.ACCEPTED -> {
                     uploaded++
                     if (sent.deleted) {
