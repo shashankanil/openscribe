@@ -22,11 +22,15 @@ public struct ContextLibrary: Sendable {
     public let searchExtras: [String: String]
     /// Screenshots and recordings by document id, oldest first.
     public let attachments: [String: [ContextAttachment]]
+    /// Screenshots each note lists, by document id, whether or not their files are on disk.
+    public let screenshotReferences: [String: Set<String>]
     /// Problems encountered while loading (unreadable files). Never fatal.
     public let warnings: [String]
 
     public init(root: URL, documents: [ContextDocument], meetingInfo: [String: MeetingInfo] = [:],
-                searchExtras: [String: String] = [:], attachments: [String: [ContextAttachment]] = [:], warnings: [String] = []) {
+                searchExtras: [String: String] = [:], attachments: [String: [ContextAttachment]] = [:],
+                screenshotReferences: [String: Set<String>] = [:], warnings: [String] = []) {
+        self.screenshotReferences = screenshotReferences
         self.root = root
         self.documents = documents.sorted { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt > $1.createdAt }
         self.meetingInfo = meetingInfo
@@ -49,6 +53,26 @@ public struct ContextLibrary: Sendable {
     /// files are skipped and reported in `warnings`.
     public static func load(root: URL) -> ContextLibrary {
         ContextLibraryCache(root: root).library()
+    }
+
+    /// What this Mac itself holds, for uploading: nothing downloaded from other devices' recordings, and notes
+    /// whose text was cleared are included, so clearing a note isn't mistaken for losing it.
+    public static func loadForSync(root: URL) -> ContextLibrary {
+        ContextLibraryCache(root: root, forSync: true).library()
+    }
+
+    /// Meetings and other documents from other devices, one JSON file each, as the server sent them. Read-only.
+    public static let cloudFolder = "CloudLibrary"
+
+    /// The document for one note in the shape `notes.json` stores it, exactly as `loadForSync` would produce it.
+    public static func noteDocument(from data: Data) throws -> ContextDocument? {
+        let note = try JSONDecoder().decode(StoredNote.self, from: data)
+        return ContextNormalizer.document(for: note, fallbackDate: .distantPast, keepEmpty: true)?.document
+    }
+
+    /// The document for one local meeting, or nil when it's missing or unreadable.
+    public static func meetingDocument(root: URL, id: String) -> ContextDocument? {
+        ContextLibraryCache.meetingDocument(root: root, id: id)
     }
 
     public func document(id: String) -> ContextDocument? {
@@ -78,6 +102,7 @@ public final class ContextLibraryCache {
         var documents: [ContextDocument]
         var extras: [String: String]
         var attachments: [String: [ContextAttachment]]
+        var references: [String: Set<String>]
         var warning: String?
     }
 
@@ -100,8 +125,17 @@ public final class ContextLibraryCache {
     private var lastSignature: [String: Stamp] = [:]
     private var lastIndex: SearchIndex?
 
+    private let forSync: Bool
+    private var cloudDocuments: [String: (stamp: Stamp, document: ContextDocument?)] = [:]
+
     public init(root: URL) {
         self.root = root
+        forSync = false
+    }
+
+    init(root: URL, forSync: Bool) {
+        self.root = root
+        self.forSync = forSync
     }
 
     public func library() -> ContextLibrary {
@@ -117,7 +151,7 @@ public final class ContextLibraryCache {
         if let stamp = Self.stamp(notesURL) {
             signature[notesURL.path] = stamp
             if notes?.stamp != stamp {
-                notes = Self.loadNotes(notesURL, root: root, stamp: stamp)
+                notes = Self.loadNotes(notesURL, root: root, stamp: stamp, keepEmpty: forSync)
             }
             noteDocuments = notes?.documents ?? []
             extras = notes?.extras ?? [:]
@@ -168,10 +202,16 @@ public final class ContextLibraryCache {
             }
         }
         meetings = meetings.filter { seen.contains($0.key) }
+        if !forSync {
+            // A recording on this Mac always wins over a downloaded copy with the same id.
+            let local = Set((noteDocuments + meetingDocuments).map { $0.id.lowercased() })
+            meetingDocuments += downloadedDocuments(signature: &signature).filter { !local.contains($0.id.lowercased()) }
+        }
 
         if let lastLibrary, signature == lastSignature { return lastLibrary }
         let library = ContextLibrary(root: root, documents: noteDocuments + meetingDocuments, meetingInfo: info,
-                                     searchExtras: extras, attachments: attachments, warnings: warnings)
+                                     searchExtras: extras, attachments: attachments,
+                                     screenshotReferences: notes?.references ?? [:], warnings: warnings)
         lastLibrary = library
         lastSignature = signature
         lastIndex = nil
@@ -187,6 +227,28 @@ public final class ContextLibraryCache {
         return (library, index)
     }
 
+    private func downloadedDocuments(signature: inout [String: Stamp]) -> [ContextDocument] {
+        let folder = root.appendingPathComponent(ContextLibrary.cloudFolder, isDirectory: true)
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        var current: [String: (stamp: Stamp, document: ContextDocument?)] = [:]
+        for file in files where file.pathExtension == "json" {
+            guard let stamp = Self.stamp(file) else { continue }
+            signature[file.path] = stamp
+            if let known = cloudDocuments[file.path], known.stamp == stamp { current[file.path] = known; continue }
+            // A kind this version doesn't know stays on disk for a later one and is skipped here.
+            let document = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(ContextDocument.self, from: $0) }
+            current[file.path] = (stamp, document?.deleted == false ? document : nil)
+        }
+        cloudDocuments = current
+        return current.values.compactMap(\.document)
+    }
+
+    static func meetingDocument(root: URL, id: String) -> ContextDocument? {
+        let url = root.appendingPathComponent("Meetings/\(id)/meeting.json")
+        guard let stamp = stamp(url) else { return nil }
+        return loadMeeting(url, directoryID: id, stamp: stamp).document
+    }
+
     private static func stamp(_ url: URL) -> Stamp? {
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
               (attributes[.type] as? FileAttributeType) != .typeDirectory else { return nil }
@@ -194,23 +256,25 @@ public final class ContextLibraryCache {
                      size: (attributes[.size] as? NSNumber)?.intValue ?? 0)
     }
 
-    private static func loadNotes(_ url: URL, root: URL, stamp: Stamp) -> NotesEntry {
+    private static func loadNotes(_ url: URL, root: URL, stamp: Stamp, keepEmpty: Bool) -> NotesEntry {
         do {
             let data = try Data(contentsOf: url)
             let notes = try JSONDecoder().decode(LossyArray<StoredNote>.self, from: data).elements
             var documents: [ContextDocument] = []
             var extras: [String: String] = [:]
             var attachments: [String: [ContextAttachment]] = [:]
+            var references: [String: Set<String>] = [:]
             for note in notes {
-                guard let normalized = ContextNormalizer.document(for: note, fallbackDate: stamp.modified) else { continue }
+                guard let normalized = ContextNormalizer.document(for: note, fallbackDate: stamp.modified, keepEmpty: keepEmpty) else { continue }
                 documents.append(normalized.document)
                 if !normalized.searchExtra.isEmpty { extras[normalized.document.id] = normalized.searchExtra }
+                references[normalized.document.id] = Set((note.captures ?? []).filter { $0.isVisible && $0.entryKind == "screenshot" }.map(\.id))
                 let screenshots = AttachmentScanner.screenshots(in: note, documentID: normalized.document.id, root: root)
                 if !screenshots.isEmpty { attachments[normalized.document.id] = screenshots.sorted { $0.createdAt < $1.createdAt } }
             }
-            return NotesEntry(stamp: stamp, documents: documents, extras: extras, attachments: attachments, warning: nil)
+            return NotesEntry(stamp: stamp, documents: documents, extras: extras, attachments: attachments, references: references, warning: nil)
         } catch {
-            return NotesEntry(stamp: stamp, documents: [], extras: [:], attachments: [:],
+            return NotesEntry(stamp: stamp, documents: [], extras: [:], attachments: [:], references: [:],
                               warning: "Could not read \(url.lastPathComponent): \(error.localizedDescription)")
         }
     }

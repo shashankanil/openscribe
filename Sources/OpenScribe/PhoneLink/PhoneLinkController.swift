@@ -60,6 +60,7 @@ final class PhoneLinkController: ObservableObject {
     private weak var cloud: CloudSyncController?
     private var cloudSubscription: AnyCancellable?
     private var relays: [String: PhoneLinkRelay] = [:]
+    private var relayToken: String?
 
     let store: PhoneLinkStore
     private let bridge = ClipboardBridge()
@@ -83,7 +84,10 @@ final class PhoneLinkController: ObservableObject {
     /// One relay socket per phone that has connected before, while Phone Link is on and the Mac is signed in.
     private func updateRelays() {
         let wanted: Set<String> = enabled && cloudAccess != nil ? Set(store.phones.filter(\.hasConnected).map(\.id)) : []
-        for (id, relay) in relays where !wanted.contains(id) {
+        // Signing in again replaces the token, and the last one stops working.
+        let sameToken = relayToken == cloudAccess?.token
+        relayToken = cloudAccess?.token
+        for (id, relay) in relays where !wanted.contains(id) || !sameToken {
             relay.stop()
             relays[id] = nil
         }
@@ -145,6 +149,10 @@ final class PhoneLinkController: ObservableObject {
         cloudSubscription = cloud.$account.map { if case .signedIn = $0 { true } else { false } }.removeDuplicates()
             .dropFirst()
             .sink { [weak self] _ in Task { @MainActor in self?.cloudAccountChanged() } }
+        cloud.onAccountReplaced = { [weak self] in
+            self?.store.clearCloudTokens()
+            self?.cloudAccountChanged()
+        }
         updateRelays()
     }
 

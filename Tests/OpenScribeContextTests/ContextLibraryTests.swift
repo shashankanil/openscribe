@@ -137,4 +137,29 @@ final class ContextLibraryTests: XCTestCase {
         try FileManager.default.removeItem(at: fixture.meetingURL(FixtureProfile.retroMeetingID).deletingLastPathComponent())
         XCTAssertNil(cache.library().document(id: FixtureProfile.retroMeetingID))
     }
+
+    func testDownloadedMeetingsAreSearchableAndNeverReplaceLocalOnes() throws {
+        let fixture = try FixtureProfile()
+        defer { fixture.remove() }
+        let cache = ContextLibraryCache(root: fixture.root)
+        let before = cache.library().documents
+        let folder = fixture.root.appendingPathComponent(ContextLibrary.cloudFolder)
+        func meeting(_ id: String, _ title: String) -> [String: Any] {
+            ["id": id, "kind": "meeting", "title": title, "createdAt": fixture.iso(fixture.now), "body": "", "rev": 7,
+             "summary": "## Summary\n\nChose the heliotrope palette.", "transcript": "[00:01] Ann\nheliotrope it is"]
+        }
+        try fixture.writeJSON(meeting("BBBBBBBB-0000-0000-0000-000000000001", "From the phone"), to: folder.appendingPathComponent("a.json"))
+        try fixture.writeJSON(meeting(FixtureProfile.planningMeetingID.lowercased(), "Copy of a local one"), to: folder.appendingPathComponent("b.json"))
+        try fixture.writeJSON(["id": "c", "kind": "whiteboard", "createdAt": fixture.iso(fixture.now)], to: folder.appendingPathComponent("c.json"))
+        let library = cache.library()
+        XCTAssertEqual(library.documents.count, before.count + 1)
+        XCTAssertTrue(library.warnings.elementsEqual(ContextLibrary.loadForSync(root: fixture.root).warnings))
+        let found = try ContextTools.call("search", arguments: ["query": "heliotrope"], library: library, now: fixture.now)
+        XCTAssertTrue(found.text.contains("From the phone"))
+        let transcript = try ContextTools.call("get_transcript", arguments: ["id": "BBBBBBBB-0000-0000-0000-000000000001"], library: library, now: fixture.now)
+        XCTAssertTrue(transcript.text.contains("heliotrope it is"))
+        XCTAssertFalse(ContextLibrary.loadForSync(root: fixture.root).documents.contains { $0.title == "From the phone" })
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("a.json"))
+        XCTAssertEqual(cache.library().documents.count, before.count, "The cache notices")
+    }
 }
