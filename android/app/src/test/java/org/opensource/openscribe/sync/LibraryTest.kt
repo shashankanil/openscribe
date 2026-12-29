@@ -1,0 +1,209 @@
+package org.opensource.openscribe.sync
+
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** What [Library] and every [LibraryStore] promise. [SqliteLibraryTest] runs the same tests on the real database. */
+open class LibraryTest {
+    protected open fun createStore(): LibraryStore = MemoryLibrary()
+
+    private val store by lazy { createStore() }
+    private var time = 10_000L
+    private var edits = 0
+    private val library by lazy { Library(store, { "Pixel" }, now = { ++time }, onEdited = { edits++ }) }
+    private fun saved(result: WriteResult) = result as WriteResult.Saved
+    private fun meeting(id: String, at: Long, vararg items: String) =
+        Document(id, Document.MEETING, "Meeting $id", at, at, "", "Decided on Zürich", "[00:01] a long transcript", items.toList(), 60.0)
+
+    @Test fun createEditDeleteWithoutAnAccount() = runBlocking {
+        val created = saved(library.createNote("Groceries", "milk")).document
+        val edited = saved(library.editNote(created, body = "milk, eggs")).document
+        assertEquals(created.id, edited.id)
+        assertEquals("milk, eggs", library.document(created.id).first()!!.body)
+        assertEquals(listOf("milk, eggs"), library.recent().first().map { it.preview })
+        assertEquals(created.createdAt, edited.createdAt)
+        assertEquals(PendingUploads(1), library.pending.first())
+        assertNull(library.deleteNote(created.id))
+        assertNull("never sent, so nothing is left", store.get(LibraryStore.LOCAL, created.id))
+        assertEquals(WriteError.NOT_FOUND, library.deleteNote(created.id))
+        assertEquals(WriteResult.Failed(WriteError.NOT_FOUND), library.editNote(edited))
+        assertEquals(3, edits)
+    }
+
+    @Test fun anEditOfAnOutdatedVersionKeepsBothTexts() = runBlocking {
+        val opened = saved(library.createNote("Plan", "one")).document
+        // A sync brings a newer version while the editor is open.
+        val newer = opened.copy(body = "from the Mac")
+        store.put(LibraryStore.LOCAL, StoredDocument(newer, 4, newer.contentHash))
+        val copy = saved(library.editNote(opened, body = "from the phone"))
+        assertTrue(copy.keptAsCopy)
+        assertEquals("Plan (copy from Pixel)", copy.document.title)
+        assertEquals("from the Mac", library.get(opened.id)!!.body)
+        assertEquals("nothing typed, nothing copied", newer, saved(library.editNote(opened)).document)
+
+        store.remove(LibraryStore.LOCAL, opened.id)
+        val kept = saved(library.editNote(opened, body = "still typing"))
+        assertTrue(kept.keptAsCopy)
+        assertFalse(kept.document.id == opened.id)
+        assertEquals("Plan", kept.document.title)
+    }
+
+    @Test fun badTextIsRefusedWithAReason() = runBlocking {
+        assertEquals(WriteResult.Failed(WriteError.EMPTY), library.createNote(" ", "\n"))
+        assertEquals(WriteResult.Failed(WriteError.TOO_LONG), library.createNote("x".repeat(2_001), ""))
+        assertEquals(WriteResult.Failed(WriteError.TOO_LONG), library.createNote("", "x".repeat(600_001)))
+        assertEquals(WriteResult.Failed(WriteError.EMPTY), library.saveAsNote("  "))
+        assertEquals(0, edits)
+    }
+
+    @Test fun aDictationOrClipBecomesANote() = runBlocking {
+        val saved = saved(library.saveAsNote(" call the bank \n", at = 500)).document
+        assertEquals(Document.NOTE to "call the bank", saved.kind to saved.body)
+        assertEquals("" to 500L, saved.title to saved.createdAt)
+    }
+
+    @Test fun searchFindsEveryFieldAndOnlyWhatIsShown() {
+        val me = "me"
+        store.put(me, StoredDocument(note("n1", "Buy oat-milk and \"bread\"", "Groceries", 1)))
+        store.put(me, StoredDocument(note("n2", "हिन्दी नोट", "x", 2).copy(tags = listOf("travel"))))
+        store.put(me, StoredDocument(meeting("m", 3, "Email Priya")))
+        store.put("other", StoredDocument(note("o", "milk")))
+        fun find(query: String, kind: String? = null) = store.search(me, query, kind, 10).map { it.id }
+        assertEquals(listOf("n1"), find("milk"))
+        assertEquals(listOf("n1"), find("GROC bre"))
+        assertEquals(listOf("n1"), find("oat-milk"))
+        assertEquals(listOf("n2"), find("हिन्दी"))
+        assertEquals(listOf("n2"), find("travel"))
+        assertEquals(listOf("m"), find("priya"))
+        assertEquals(listOf("m"), find("transcript", Document.MEETING))
+        assertEquals(emptyList<String>(), find("transcript", Document.NOTE))
+        assertEquals(emptyList<String>(), find("milk priya"))
+        // Whatever is typed, it is words and never search syntax.
+        listOf("", "  ", "\"", "*", "milk\"", "(milk", "milk OR", "NOT milk", "title:x", "-milk", "a NEAR/2 b", "'; DROP TABLE documents;--").forEach { find(it) }
+        assertEquals(listOf("n1"), find("\"milk\"*"))
+
+        store.put(me, StoredDocument(note("n1", "tea", "Groceries", 1)))
+        assertEquals("the index follows edits", emptyList<String>(), find("milk"))
+        assertEquals(listOf("n1"), find("tea"))
+        store.put(me, store.get(me, "n1")!!.copy(deleted = true))
+        store.remove(me, "m")
+        assertEquals(emptyList<String>(), find("tea") + find("priya"))
+    }
+
+    @Test fun listsAreNewestFirstAndByKind() {
+        val me = "me"
+        store.put(me, StoredDocument(note("old", "x", at = 1)))
+        store.put(me, StoredDocument(meeting("m1", 2, "First", "Second")))
+        store.put(me, StoredDocument(meeting("m2", 3)))
+        store.put(me, StoredDocument(meeting("m3", 4, "Third")))
+        store.put(me, StoredDocument(note("odd", "x", at = 5).copy(kind = "canvas")))
+        assertEquals(listOf("m3", "m2", "m1", "old"), store.recent(me, null, 10, 0).map { it.id })
+        assertEquals(listOf("m2"), store.recent(me, Document.MEETING, 1, 1).map { it.id })
+        assertEquals("a summary stands in for an empty body", "Decided on Zürich", store.recent(me, null, 1, 0).single().preview)
+        assertEquals(listOf("Third" to "m3", "First" to "m1", "Second" to "m1"), store.actionItems(me, 10).map { it.text to it.meetingId })
+        assertEquals(2, store.actionItems(me, 2).size)
+    }
+
+    @Test fun everythingAboutADocumentIsStored() {
+        val full = StoredDocument(
+            Document("d", "note", "T😀", 1, 2, "b\u0000\n\"", null, "", listOf("a", "\"b\""), 1.5, listOf("t")),
+            rev = 7, syncedHash = "s", sentHash = "h", deleted = false, rejected = true,
+        )
+        store.put("me", full)
+        assertEquals(full, store.get("me", "d"))
+        store.put("me", full.copy(deleted = true, rev = 8))
+        assertEquals(full.copy(deleted = true, rev = 8), store.get("me", "d"))
+        assertNull(store.get("other", "d"))
+    }
+
+    @Test fun aVeryLongMeetingCanBeRead() {
+        val long = meeting("m", 1).copy(transcript = "नमस्ते word ".repeat(100_000))
+        store.put("me", StoredDocument(long, 1, long.contentHash))
+        assertEquals(long, store.get("me", "m")!!.document)
+        assertEquals(1, store.recent("me", null, 10, 0).size)
+        assertEquals(1, store.search("me", "word", null, 10).size)
+    }
+
+    @Test fun transactionsAreAllOrNothing() {
+        store.setUploads("me", true)
+        try {
+            store.transaction {
+                store.transaction { store.put("me", StoredDocument(note("a", "x"))) }
+                store.saveSyncPoint("me", SyncPoint(9, "lib"))
+                throw IllegalStateException()
+            }
+        } catch (_: IllegalStateException) {}
+        assertNull(store.get("me", "a"))
+        assertEquals(SyncPoint(), store.syncPoint("me"))
+        assertTrue(store.uploads("me"))
+    }
+
+    @Test fun startingOverForgetsRevisionsAndNothingElse() {
+        val a = note("a", "x")
+        store.put("me", StoredDocument(a, 5, a.contentHash))
+        store.put("me", StoredDocument(note("d", ""), 6, "h", "sent", deleted = true))
+        meeting("m", 1).let { store.put("me", StoredDocument(it, 7, it.contentHash)) }
+        store.put("other", StoredDocument(a, 5, a.contentHash))
+        store.setUploads("me", true)
+        store.saveSyncPoint("me", SyncPoint(7, "one"))
+        store.startOver("me", "two")
+        assertEquals(SyncPoint(0, "two"), store.syncPoint("me"))
+        assertEquals(StoredDocument(a, 0, a.contentHash), store.get("me", "a"))
+        assertEquals(0L to true, store.get("me", "d")!!.let { it.rev to it.deleted })
+        assertEquals(0L, store.get("me", "m")!!.rev)
+        assertEquals(listOf("a"), store.toUpload("me"))
+        assertTrue(store.uploads("me"))
+        assertEquals(5L, store.get("other", "a")!!.rev)
+    }
+
+    @Test fun notesFromBeforeTheFirstSignInMoveIntoThatAccountOnly() = runBlocking {
+        val id = saved(library.createNote("Early", "note")).document.id
+        library.setUploads(true)
+        store.activate("ann")
+        library.changed()
+        assertEquals(listOf(id), library.recent().first().map { it.id })
+        assertTrue(library.uploads.first())
+        assertEquals(1, library.search("early").first().size)
+
+        // Signed out, the library is still Ann's, and so is a note written now.
+        library.createNote("Later", "note")
+        store.activate("bob")
+        library.changed()
+        assertEquals(emptyList<DocumentSummary>(), library.recent().first())
+        assertFalse(library.uploads.first())
+        store.activate("ann")
+        library.changed()
+        assertEquals(2, library.recent().first().size)
+        assertTrue(library.uploads.first())
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
+class SqliteLibraryTest : LibraryTest() {
+    override fun createStore(): LibraryStore = SqliteLibrary(ApplicationProvider.getApplicationContext())
+
+    @Test fun theLibrarySurvivesARestart() {
+        val first = SqliteLibrary(ApplicationProvider.getApplicationContext())
+        first.activate("ann")
+        first.put("ann", StoredDocument(note("a", "x"), 3, "h"))
+        first.saveSyncPoint("ann", SyncPoint(3, "lib"))
+        first.setLastSyncedAt("ann", 99)
+        first.close()
+        val second = createStore()
+        assertEquals("ann", second.active())
+        assertEquals(3L, second.get("ann", "a")!!.rev)
+        assertEquals(SyncPoint(3, "lib"), second.syncPoint("ann"))
+        assertEquals(99L, second.lastSyncedAt("ann"))
+    }
+}
