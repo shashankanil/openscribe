@@ -348,15 +348,11 @@ public actor SummaryCoordinator {
     }
 
     /// Local facts override the model: talk time is measured, attendance is matched against the invite,
-    /// known speaker names win, and redacted values are restored for display on this Mac.
+    /// only known speaker names are used (the agent's own stay guesses until the user accepts them), and
+    /// redacted values are restored for display on this Mac.
     static func finalize(_ raw: MeetingInsights, job: SummaryJobInput, harness: String, now: Date) -> MeetingInsights {
         var insights = Redaction.restore(raw, replacements: job.redactions)
-        var names: [String: String] = [:]
-        for speaker in insights.speakers where speaker.confidence >= 0.6 { if let name = speaker.name { names[speaker.speakerId] = name } }
-        for profile in job.context.speakers {
-            if let known = profile.knownName { names[profile.id] = known }
-            else if profile.isUser, let user = job.context.userName { names[profile.id] = user }
-        }
+        let names = job.context.speakerNames
         insights.talkTime = TalkTimeCalculator.compute(job.transcript, names: names)
         insights.talkTimeIsEstimated = job.transcript.turns.isEmpty
         if !job.invitees.isEmpty {
@@ -375,7 +371,7 @@ public actor SummaryCoordinator {
 enum Redaction {
     /// Restores every redacted placeholder in every string of the insights.
     static func restore(_ insights: MeetingInsights, replacements: [String: String]) -> MeetingInsights {
-        guard !replacements.isEmpty, let value = try? JSONValue.encoding(insights) else { return insights }
+        guard !replacements.isEmpty else { return insights }
         func walk(_ value: JSONValue) -> JSONValue {
             switch value {
             case .string(let text): return .string(Redactor.restore(text, replacements: replacements))
@@ -384,8 +380,6 @@ enum Redaction {
             default: return value
             }
         }
-        let decoder = JSONDecoder()
-        guard let data = try? JSONEncoder().encode(walk(value)), let restored = try? decoder.decode(MeetingInsights.self, from: data) else { return insights }
-        return restored
+        return insights.mappingJSON(walk)
     }
 }

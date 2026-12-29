@@ -216,8 +216,9 @@ public final class ContextLibraryCache {
     }
 
     private static func loadInsights(_ url: URL) -> StoredInsights? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(StoredInsights.self, from: data)
+        guard let data = try? Data(contentsOf: url), let saved = try? JSONDecoder().decode(JSONValue.self, from: data),
+              let readable = try? JSONEncoder().encode(SpeakerText.resolve(saved)) else { return nil }
+        return try? JSONDecoder().decode(StoredInsights.self, from: readable)
     }
 
     /// The agent summary when it exists and the meeting isn't still being transcribed, else the
