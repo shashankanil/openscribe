@@ -199,8 +199,9 @@ class SqliteLibrary(context: Context, name: String? = "library.db") : LibrarySto
         if (words.isEmpty()) return emptyList()
         // Quoted, so nothing typed is taken for FTS syntax. Each word matches as a prefix.
         val match = words.joinToString(" ") { "\"$it*\"" }
+        // Few words around the match, so that it is within the one line a list has for it.
         return query(
-            "SELECT $SUMMARY, snippet(documents_fts, '', '', '…', -1, 24) FROM documents_fts JOIN documents d ON d.pk = documents_fts.docid " +
+            "SELECT $SUMMARY, snippet(documents_fts, '', '', '…', -1, 8) FROM documents_fts JOIN documents d ON d.pk = documents_fts.docid " +
                 "WHERE documents_fts MATCH ? AND d.library = ? AND ${shown(kind)} ORDER BY d.created_at DESC, d.pk DESC LIMIT $limit",
             *listOfNotNull(match, library, kind).toTypedArray(), read = ::summary,
         )

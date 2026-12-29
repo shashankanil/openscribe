@@ -9,8 +9,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -61,22 +61,37 @@ class Library(
     /** The store changed: every flow looks again. */
     internal fun changed() = version.update { it + 1 }
 
+    /** The flows whose last read failed. One that works says nothing about the others. */
+    private val failing = mutableSetOf<Any>()
     private val _unreadable = MutableStateFlow(false)
-    /** The last read failed, for example because the phone is full or the database is damaged. */
+    /** Something on screen could not be read, for example because the phone is full or the database is damaged. */
     val unreadable: StateFlow<Boolean> = _unreadable.asStateFlow()
 
     /** A read that fails is left out: what is on screen stays until the next one works. */
-    private fun <T> watch(read: (String) -> T): Flow<T> = version.transform {
-        val value = try {
-            read(store.active()).also { _unreadable.value = false }
-        } catch (e: Exception) {
-            // Without the message, which could quote a document or a search.
-            Log.w("OpenScribe", "Library could not be read (${e.javaClass.simpleName})")
-            _unreadable.value = true
-            return@transform
+    private fun <T> watch(read: (String) -> T): Flow<T> = flow {
+        val self = Any()
+        try {
+            version.collect {
+                val value = try {
+                    read(store.active())
+                } catch (e: Exception) {
+                    // Without the message, which could quote a document or a search.
+                    Log.w("OpenScribe", "Library could not be read (${e.javaClass.simpleName})")
+                    failed(self, true)
+                    return@collect
+                }
+                failed(self, false)
+                emit(value)
+            }
+        } finally {
+            failed(self, false)
         }
-        emit(value)
     }.distinctUntilChanged().flowOn(io)
+
+    private fun failed(flow: Any, yes: Boolean) = synchronized(failing) {
+        if (yes) failing += flow else failing -= flow
+        _unreadable.value = failing.isNotEmpty()
+    }
 
     /** The key of the library shown now. Take it when someone starts something new, and pass it along when that is saved. */
     val active: Flow<String> = watch { it }

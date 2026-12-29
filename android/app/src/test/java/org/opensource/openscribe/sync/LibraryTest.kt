@@ -2,8 +2,11 @@ package org.opensource.openscribe.sync
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -223,11 +226,24 @@ open class LibraryTest {
         }
         store.put(LibraryStore.LOCAL, StoredDocument(note("a", "x")))
         val library = Library(failing, { "Pixel" })
-        assertNull("nothing yet, and no exception", kotlinx.coroutines.withTimeoutOrNull(500) { library.recent().first() })
-        assertTrue(library.unreadable.value)
+        val seen = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val list = launch { library.recent().collect { seen += it.size } }
+        withTimeout(5_000) { library.unreadable.first { it } }
+        assertEquals("nothing yet, and no exception", emptyList<Int>(), seen)
+        library.active.first()
+        assertTrue("a read that works says nothing about the list", library.unreadable.value)
         broken = false
-        assertEquals(1, library.recent().first().size)
-        assertFalse(library.unreadable.value)
+        library.changed()
+        withTimeout(5_000) { library.unreadable.first { !it } }
+        withTimeout(5_000) { while (seen.isEmpty()) kotlinx.coroutines.delay(10) }
+        assertEquals(listOf(1), seen)
+        // A failure on a screen that was left is no news.
+        broken = true
+        library.changed()
+        withTimeout(5_000) { library.unreadable.first { it } }
+        list.cancelAndJoin()
+        withTimeout(5_000) { library.unreadable.first { !it } }
+        Unit
     }
 
     @Test fun brokenCharactersAreStoredAsTheyAreReturned() = runBlocking {
