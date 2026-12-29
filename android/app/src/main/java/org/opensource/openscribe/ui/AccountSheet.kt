@@ -74,7 +74,7 @@ private fun SignedIn(state: AccountState.SignedIn) {
     )
     if (pending.refused > 0) Text(
         if (pending.refused == 1) "1 note can't be uploaded. It is still on this phone." else "${pending.refused} notes can't be uploaded. They are still on this phone.",
-        style = FlowText.small, color = MaterialTheme.colorScheme.error,
+        style = FlowText.small, color = problemColor,
     )
     Spacer(Modifier.height(18.dp))
     if (sync.error == CloudError.SignInAgain) SignInControls(switchGap = 14, initialUploads = uploads ?: return)

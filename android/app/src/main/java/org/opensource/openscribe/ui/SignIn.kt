@@ -60,7 +60,7 @@ fun WelcomeScreen(onPairOnly: () -> Unit) {
                 Text(
                     "Your notes and meetings, on this phone",
                     Modifier.padding(top = 22.dp, bottom = 10.dp).semantics { heading() },
-                    fontSize = 27.sp, lineHeight = 33.sp, fontWeight = FontWeight.SemiBold,
+                    style = FlowText.style(27.sp, 33.sp, FontWeight.SemiBold),
                 )
                 Text("Use the same Google account as on your computer.", style = FlowText.body, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(26.dp))
@@ -104,7 +104,7 @@ fun SignInControls(switchGap: Int, initialUploads: Boolean = AccountManager.UPLO
     }
     if (status != null) Text(
         status, Modifier.padding(bottom = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = FlowText.small,
-        color = if (noBrowser || current is SignInState.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        color = if (noBrowser || current is SignInState.Failed) problemColor else MaterialTheme.colorScheme.onSurfaceVariant,
     )
     if (current is SignInState.Failed && current.canRetry) PrimaryButton("Try again", { LibraryHub.saves.launch { LibraryHub.account.retrySignIn() } })
     else PrimaryButton("Continue with Google", ::begin, enabled = current !is SignInState.Finishing)

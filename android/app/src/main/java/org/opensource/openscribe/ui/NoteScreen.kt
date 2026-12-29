@@ -63,7 +63,7 @@ fun NoteScreen(note: OpenDocument.Note, onBack: () -> Unit, onDelete: () -> Unit
         val message = problem?.let(::saveProblem) ?: if (copied) "This note was also changed on another device. Your version is this copy." else null
         if (message != null) Text(
             message, Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
-            style = FlowText.small, color = if (problem != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            style = FlowText.small, color = if (problem != null) problemColor else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Field(
             note.title, "Title", FlowText.document, Modifier.fillMaxWidth().heightIn(min = 48.dp),

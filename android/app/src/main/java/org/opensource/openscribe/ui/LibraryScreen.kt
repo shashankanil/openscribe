@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -55,6 +56,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -64,10 +66,16 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Date
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow as Updates
 import kotlinx.coroutines.flow.map
@@ -81,18 +89,15 @@ import org.opensource.openscribe.sync.DocumentSummary
 import org.opensource.openscribe.sync.Library
 import org.opensource.openscribe.sync.SyncResult
 import org.opensource.openscribe.sync.SyncState
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Date
 
 enum class LibraryFilter(val label: String) { ALL("All"), MEETINGS("Meetings"), NOTES("Notes"), TODO("To do") }
 
 private const val PAGE = 100
 
+/** [messageHeight] is what a message at the bottom covers now, so the button can stay above it. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LibraryScreen(model: AppModel, account: AccountState, accountButton: @Composable () -> Unit, onSignIn: () -> Unit) {
+fun LibraryScreen(model: AppModel, account: AccountState, messageHeight: Dp, accountButton: @Composable () -> Unit, onSignIn: () -> Unit) {
     val library = LibraryHub.library
     val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
@@ -170,7 +175,7 @@ fun LibraryScreen(model: AppModel, account: AccountState, accountButton: @Compos
             else Box(Modifier.weight(1f)) { content() }
         }
         FloatingActionButton(
-            onClick = model::newNote, Modifier.align(Alignment.BottomEnd).padding(Gutter).size(54.dp).semantics { contentDescription = "New note" },
+            onClick = model::newNote, Modifier.align(Alignment.BottomEnd).padding(bottom = messageHeight).padding(Gutter).size(54.dp).semantics { contentDescription = "New note" },
             shape = RoundedCornerShape(17.dp), containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary,
             elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
         ) { Icon(FlowIcons.Add, null, Modifier.size(24.dp)) }
@@ -294,25 +299,30 @@ private fun EntryRow(summary: DocumentSummary, days: Days, onClick: () -> Unit) 
     val (title, preview) = remember(summary) { rowText(summary) }
     val meeting = summary.kind == Document.MEETING
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    ListRow(onClick, icon = { Icon(if (meeting) FlowIcons.Meeting else FlowIcons.Note, if (meeting) "Meeting" else "Note", Modifier.padding(top = 2.dp).size(20.dp), tint = muted) }) {
+    ListRow(onClick, icon = { FirstLine(FlowText.strong) { Icon(if (meeting) FlowIcons.Meeting else FlowIcons.Note, if (meeting) "Meeting" else "Note", Modifier.size(20.dp), tint = muted) } }) {
         OneLine(title, FlowText.strong)
         if (preview != null) OneLine(preview, FlowText.small, muted)
         OneLine(listOfNotNull(days.time(summary.createdAt), if (meeting) durationLabel(summary.durationSeconds) else null).joinToString(", "), FlowText.small, muted)
-        if (summary.refused) Text("Can't be uploaded. Try making it shorter.", style = FlowText.small, color = MaterialTheme.colorScheme.error)
+        if (summary.refused) Text("Can't be uploaded. Try making it shorter.", style = FlowText.small, color = problemColor)
     }
 }
 
 @Composable
 private fun TodoRow(item: ActionItem, onClick: () -> Unit) {
-    ListRow(onClick, icon = { BulletDot(Modifier.padding(top = 8.dp, start = 7.dp, end = 7.dp)) }) {
+    ListRow(onClick, icon = { BulletDot(FlowText.body, Modifier.padding(horizontal = 7.dp)) }) {
         Text(remember(item) { Markdown.inline(item.text).text }, style = FlowText.body)
         OneLine(item.meetingTitle.ifBlank { "Untitled meeting" }, FlowText.small, MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
+/** In the middle of the first line of a text in [style] next to it, at any font size. */
 @Composable
-fun BulletDot(modifier: Modifier = Modifier) =
-    Box(modifier.size(6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+private fun FirstLine(style: TextStyle, modifier: Modifier = Modifier, content: @Composable () -> Unit) =
+    Box(modifier.height(with(LocalDensity.current) { style.lineHeight.toDp() }), contentAlignment = Alignment.Center) { content() }
+
+@Composable
+fun BulletDot(style: TextStyle, modifier: Modifier = Modifier) =
+    FirstLine(style, modifier) { Box(Modifier.size(6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary)) }
 
 @Composable
 private fun ListRow(onClick: () -> Unit, icon: @Composable () -> Unit, text: @Composable () -> Unit) {

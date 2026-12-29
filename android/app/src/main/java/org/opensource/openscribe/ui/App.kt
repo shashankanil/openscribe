@@ -20,12 +20,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -35,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -43,6 +46,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -116,6 +121,7 @@ private fun Tabs(model: AppModel, account: AccountState, paired: Boolean, onOpen
     val tab = model.tab ?: home
     val open = model.open
     val snackbars = remember { SnackbarHostState() }
+    var messageHeight by remember { mutableIntStateOf(0) }
     var showAccount by rememberSaveable { mutableStateOf(false) }
     val screens = rememberSaveableStateHolder()
 
@@ -139,7 +145,7 @@ private fun Tabs(model: AppModel, account: AccountState, paired: Boolean, onOpen
     val accountButton: @Composable () -> Unit = { AccountButton(account) { showAccount = true } }
     Scaffold(
         contentWindowInsets = WindowInsets(0),
-        snackbarHost = { SnackbarHost(snackbars) },
+        snackbarHost = { SnackbarHost(snackbars, Modifier.onSizeChanged { messageHeight = it.height }) { Snackbar(it, shape = RoundedCornerShape(16.dp)) } },
         bottomBar = {
             BottomBar(tab) { chosen ->
                 // Tapping Library again goes back to the list.
@@ -154,7 +160,7 @@ private fun Tabs(model: AppModel, account: AccountState, paired: Boolean, onOpen
         ) {
             when (tab) {
                 Tab.LIBRARY -> when (open) {
-                    null -> screens.SaveableStateProvider("library") { LibraryScreen(model, account, accountButton, onSignIn = { showAccount = true }) }
+                    null -> screens.SaveableStateProvider("library") { LibraryScreen(model, account, with(LocalDensity.current) { messageHeight.toDp() }, accountButton, onSignIn = { showAccount = true }) }
                     OpenDocument.Loading -> LoadingDocument { model.leaveDocument() }
                     is OpenDocument.Meeting -> MeetingScreen(open.document, onBack = { model.leaveDocument() })
                     is OpenDocument.Note -> NoteScreen(open, onBack = { model.leaveDocument() }, onDelete = { model.deleteNote(open) }, onDiscard = { model.leaveDocument(withoutSaving = true) })

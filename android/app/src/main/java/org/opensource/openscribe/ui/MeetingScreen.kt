@@ -158,7 +158,7 @@ private fun BlockRow(block: Block, first: Boolean) {
             when {
                 block.checked != null -> Text(if (block.checked) "☑" else "☐", Modifier.semantics { contentDescription = if (block.checked) "Done" else "Not done" }, style = FlowText.item, color = colors.onSurfaceVariant)
                 block.marker != null -> Text(block.marker, style = FlowText.item, color = colors.primary)
-                else -> BulletDot(Modifier.padding(top = 7.dp))
+                else -> BulletDot(FlowText.item)
             }
             Column(Modifier.weight(1f)) {
                 Text(styled(block.text), style = FlowText.item)

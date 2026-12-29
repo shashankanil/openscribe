@@ -172,7 +172,7 @@ private fun StatusText(title: String, detail: String, live: Boolean, isError: Bo
         }
         Text(
             detail, style = FlowText.small, textAlign = TextAlign.Center,
-            color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (isError) problemColor else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         // What the phone has transcribed so far, newest words visible.
         val text = heard?.trim()?.takeIf { it.isNotEmpty() }

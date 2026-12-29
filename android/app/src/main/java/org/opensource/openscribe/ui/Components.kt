@@ -43,8 +43,10 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.opensource.openscribe.sync.Account
@@ -55,13 +57,22 @@ val Gutter = 18.dp
 
 /** Text sizes of the approved screens that Material's scale doesn't have. */
 object FlowText {
-    val screen = TextStyle(fontSize = 22.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold)
-    val document = TextStyle(fontSize = 19.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
-    val strong = TextStyle(fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
-    val body = TextStyle(fontSize = 15.sp, lineHeight = 22.sp)
-    val item = TextStyle(fontSize = 14.sp, lineHeight = 20.sp)
-    val small = TextStyle(fontSize = 13.sp, lineHeight = 19.sp)
+    val screen = style(22.sp, 27.sp, FontWeight.SemiBold)
+    val document = style(19.sp, 24.sp, FontWeight.SemiBold)
+    val strong = style(15.sp, 21.sp, FontWeight.SemiBold)
+    val body = style(15.sp, 22.sp)
+    val item = style(14.sp, 20.sp)
+    val small = style(13.sp, 19.sp)
+
+    /** Every line is as tall as it says. Compose would cut the first and last short, which pulls single lines together. */
+    fun style(size: TextUnit, line: TextUnit, weight: FontWeight? = null) = TextStyle(
+        fontSize = size, lineHeight = line, fontWeight = weight,
+        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+    )
 }
+
+/** Small words about a problem. The palette's plain red is too light to read at this size on the light background. */
+val problemColor: Color @Composable get() = MaterialTheme.colorScheme.onErrorContainer
 
 /** The title row of Library and Talk. */
 @Composable
@@ -88,7 +99,7 @@ fun AccountButton(state: AccountState, onClick: () -> Unit) {
             val initial = account?.let(::initial)
             if (initial == null) Icon(FlowIcons.Person, null, Modifier.size(20.dp), tint = color)
             // As big as the circle allows, whatever the font scale.
-            else Text(initial, color = color, fontWeight = FontWeight.SemiBold, fontSize = with(LocalDensity.current) { 14.dp.toSp() }, maxLines = 1)
+            else with(LocalDensity.current) { Text(initial, color = color, style = FlowText.style(14.dp.toSp(), 18.dp.toSp(), FontWeight.SemiBold), maxLines = 1) }
         }
     }
 }
