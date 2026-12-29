@@ -286,9 +286,14 @@ struct MeetingDetailView: View {
     @State private var showAudio = false
     @State private var shareRecord: MeetingRecord?
     @State private var titleDraft: String?
-    @State private var showingTranscript = false
-    @State private var notesJump = 0
-    @State private var showInsights = false
+    @State private var tab = MeetingTab.notes
+    /// The part of the notes to scroll to.
+    @State private var jump: String?
+    @State private var transcriptStart: MeetingInsights.Topic?
+    @State private var expanded: Set<String> = []
+    @State private var editingSummary = false
+    /// Who spoke when.
+    @State private var spoken: InsightsTranscript?
     @State private var showSources = false
     @State private var restoreSummary = false
     @State private var showErrorDetails = false
@@ -298,7 +303,7 @@ struct MeetingDetailView: View {
     init(record: MeetingRecord, controller: AppController, isVisible: Bool = true, compact: Bool = false,
          toggleLibrary: (() -> Void)? = nil, onDeleted: @escaping () -> Void) {
         self.record = record
-        _showingTranscript = State(initialValue: controller.meetings.activeID == record.id && record.liveTranscription == true)
+        _tab = State(initialValue: controller.meetings.activeID == record.id && record.liveTranscription == true ? .transcript : .notes)
         self.controller = controller
         meetings = controller.meetings
         intelligence = controller.intelligence
@@ -319,6 +324,10 @@ struct MeetingDetailView: View {
         return intelligence.insights(for: record.id)
     }
 
+    private var people: MeetingParticipation { MeetingParticipation(record: record, insights: insights) }
+
+    private var outline: MeetingOutline? { insights.map { MeetingOutline(record: record, insights: $0) } }
+
     private var errorMessage: String? { meetings.error ?? record.lastError ?? meetings.store.storageError }
 
     var body: some View {
@@ -328,22 +337,27 @@ struct MeetingDetailView: View {
             VStack(alignment: .leading, spacing: 14) {
                 header
                 if isActive { stateStrip }
-                if showingTranscript {
-                    TranscriptReader(controller: controller, record: record, playingID: playingID, play: play)
-                } else {
-                    document
+                let people = people
+                tabs(people)
+                switch tab {
+                case .people where !isActive: peopleTab
+                case .transcript:
+                    TranscriptReader(controller: controller, record: record, playingID: playingID, play: listen,
+                                     outline: outline.flatMap { $0.topics.isEmpty ? nil : $0 }, startAt: transcriptStart)
+                default: document
                 }
             }
             .padding(.horizontal, 28).padding(.top, 20)
             .frame(maxWidth: 880, maxHeight: .infinity, alignment: .topLeading)
             .frame(maxWidth: .infinity)
             if playback.meetingID == record.id {
-                MeetingPlayerBar(playback: playback, insights: insights)
+                MeetingPlayerBar(playback: playback, outline: outline)
             }
         }
         .foregroundStyle(FlowTheme.ink)
         // Meetings summarized before titles were generated get one when they're opened.
         .task(id: record.id) { if !isActive, let latest = meetings.store.record(record.id) { intelligence.titleIfNeeded(latest) } }
+        .onChange(of: intelligence.insightsRevision, initial: true) { _, _ in spoken = intelligence.transcript(for: record.id) }
         .onChange(of: intelligence.insightsRevision) { _, _ in
             if !isActive, let latest = meetings.store.record(record.id) { intelligence.titleIfNeeded(latest) }
         }
@@ -380,11 +394,8 @@ struct MeetingDetailView: View {
             }
             .buttonStyle(.flow(.ghost, size: .small)).help("Open this day’s note")
             Spacer()
-            if !showingTranscript && (record.editedSummary != nil || generated != nil) {
-                FlowIconButton(symbol: "square.and.pencil", help: "Jump to my notes") { notesJump += 1 }
-            }
             if isActive {
-                FlowIconButton(symbol: "macwindow.on.rectangle", help: "Open floating meeting window") { controller.showMeetingNotes(transcript: showingTranscript) }
+                FlowIconButton(symbol: "macwindow.on.rectangle", help: "Open floating meeting window") { controller.showMeetingNotes(transcript: tab == .transcript) }
             }
             if !isActive, MeetingController.canContinue(currentRecord) {
                 Button { controller.continueMeeting(record.id) } label: { Label("Continue", systemImage: "record.circle") }
@@ -392,9 +403,6 @@ struct MeetingDetailView: View {
                     .disabled(meetings.activeID != nil || meetings.isBusy)
                     .help(meetings.activeID != nil ? "Stop the current meeting to continue this one" : "Record more into this meeting")
             }
-            Button { showingTranscript.toggle() } label: {
-                Label(showingTranscript ? "Notes" : "Transcript", systemImage: showingTranscript ? "note.text" : "text.quote")
-            }.buttonStyle(.flow(.secondary, size: .small))
             if !isActive {
                 FlowIconButton(symbol: "square.and.arrow.up", help: "Share meeting") { shareRecord = currentRecord }
             }
@@ -441,7 +449,7 @@ struct MeetingDetailView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             MeetingTitleField(store: meetings.store, record: record, draft: $titleDraft)
-            HStack(spacing: 7) {
+            SettingsFlow(spacing: 7) {
                 Text(record.createdAt.formatted(date: .abbreviated, time: .shortened))
                 Text("·")
                 if isActive {
@@ -454,6 +462,15 @@ struct MeetingDetailView: View {
                 if !isActive && record.status != .ready {
                     Text("·")
                     Text(record.status.label).foregroundStyle(record.status.color)
+                }
+                if !isActive {
+                    if let count = insights?.topics.count, count > 0 { Text("·"); Text("\(count) discussion\(count == 1 ? "" : "s")") }
+                    let people = people
+                    if !people.estimated { Text("·"); Text("\(people.rows.count) speaker\(people.rows.count == 1 ? "" : "s")") }
+                    if insights != nil {
+                        Button { listen(0) } label: { Label("Play", systemImage: "play.fill") }
+                            .buttonStyle(.plain).foregroundStyle(FlowTheme.accent).help("Play from the start")
+                    }
                 }
                 if intelligence.titling.contains(record.id) {
                     Text("·")
@@ -571,31 +588,80 @@ struct MeetingDetailView: View {
         else { meetings.process(record.id, summarizeOnly: true) }
     }
 
+    private func listen(_ seconds: Double) { Task { await playback.play(meetingID: record.id, from: seconds) } }
+
+    /// While recording, a passage plays on its own; the whole meeting can be played once it's finished.
+    private func listen(_ segment: MeetingSegment) { if isActive { play(segment) } else { listen(segment.start) } }
+
+    private func rename(_ changes: [String: String?]) { intelligence.nameVoices(meetingID: record.id, changes: changes) }
+
+    /// Opens a project or topic in the notes, down to one discussion when given.
+    private func open(_ section: MeetingOutline.Section, _ topic: MeetingInsights.Topic?) {
+        expanded.insert(section.id)
+        tab = .notes
+        jump = section.isGroup ? topic?.id ?? section.id : section.id
+    }
+
+    private func tabs(_ people: MeetingParticipation) -> some View {
+        HStack(spacing: 6) {
+            FlowTabs(items: [(.notes, "Notes"), (.transcript, "Transcript")] + (isActive || people.rows.isEmpty ? [] : [(.people, "People")]),
+                     selection: Binding(get: { tab }, set: { transcriptStart = nil; tab = $0 }))
+            Spacer()
+            if tab == .notes, !isActive, record.editedSummary != nil || generated != nil {
+                Menu {
+                    ForEach(contents, id: \.id) { part in Button(part.title) { jump = part.id } }
+                } label: { Image(systemName: "list.bullet") }
+                    .flowMenuButton().help("Jump to a section").accessibilityLabel("Jump to a section")
+            }
+        }
+    }
+
+    /// The sections on the page, for the jump menu.
+    private var contents: [(id: String, title: String)] {
+        let outline = outline
+        return [("summary", "Summary", true), ("decisions", "Decisions", insights?.decisions.isEmpty == false),
+                ("updates", outline?.title ?? "", outline?.sections.isEmpty == false),
+                ("actions", "Action items", insights?.actionItems.isEmpty == false),
+                ("blockers", "Blockers", insights?.blockers?.isEmpty == false),
+                ("questions", "Open questions", insights?.openQuestions.isEmpty == false),
+                ("parking", "Parking lot", insights?.parkingLot.isEmpty == false),
+                ("drafts", "Follow-up drafts", insights?.followUpEmails.isEmpty == false),
+                ("myNotes", "My notes", true)].filter(\.2).map { ($0.0, $0.1) }
+    }
+
+    private var peopleTab: some View {
+        ScrollView {
+            MeetingPeopleView(record: record, insights: insights, people: people, outline: outline, turns: spoken?.turns ?? [], playhead: playhead,
+                              open: open, play: listen, onNames: rename)
+                .padding(.bottom, 28)
+        }
+    }
+
+    private var playhead: Double? { playback.meetingID == record.id ? playback.position : nil }
+
     private var document: some View {
         ScrollViewReader { proxy in
             GeometryReader { area in
+                let outline = outline
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        if !isActive { stateStrip }
-                        if let insights, !insights.topics.isEmpty {
-                            MeetingTimeline(record: record, insights: insights, playback: playback) {
-                                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("actions", anchor: .top) }
-                            } openDecisions: {
-                                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("decisions", anchor: .top) }
-                            }
-                        }
                         if !isActive {
-                            MeetingTalkTime(record: record, insights: insights, narrow: area.size.width < 520) { id, name in
-                                intelligence.nameVoice(meetingID: record.id, speakerID: id, name: name)
-                            }
+                            stateStrip
+                            names
                         }
-                        if let summary = record.editedSummary ?? generated {
-                            MeetingEditor(title: "Summary", prompt: "Write a summary…",
-                                          text: Binding(get: { summary }, set: { meetings.store.edit(record.id, \.editedSummary, text: $0) }),
-                                          minimumHeight: 36)
-                            summaryTools
+                        if let outline, !outline.topics.isEmpty {
+                            MeetingTimeline(outline: outline, playhead: playhead, open: open) { timelineLinks }.zIndex(1)
+                        }
+                        summary.id("summary")
+                        if !isActive { AISummaryStatusBanner(meetingID: record.id, intelligence: intelligence) }
+                        if !isActive, let insights, let outline {
                             Divider()
+                            InsightsActionsView(record: record, insights: insights, outline: outline, intelligence: intelligence,
+                                                openSettings: controller.openSettings, narrow: area.size.width < 560, expanded: $expanded,
+                                                play: listen, openTranscript: { transcriptStart = $0; tab = .transcript }, onName: { rename([$0: $1]) })
+                            if !insights.followUpEmails.isEmpty { FollowUpDrafts(record: record, insights: insights).id("drafts") }
                         }
+                        if !isActive { references }
                         MeetingEditor(title: "My notes", prompt: isActive
                                       ? "Write down what matters. Your notes guide the summary."
                                       : "Add your thoughts, questions or next steps…",
@@ -603,19 +669,74 @@ struct MeetingDetailView: View {
                                                     set: { meetings.store.edit(record.id, \.userNotes, text: $0) }),
                                       minimumHeight: isActive ? max(100, area.size.height - 68) : 96)
                         .id("myNotes")
-                        if !isActive {
-                            AISummaryStatusBanner(meetingID: record.id, intelligence: intelligence)
-                            supplement(proxy: proxy, narrow: area.size.width < 690)
-                        }
                     }
                     .padding(.bottom, 28)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .onChange(of: notesJump) { _, _ in
-                    withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("myNotes", anchor: .top) }
+                .task(id: jump) {
+                    guard let target = jump else { return }
+                    // The section may only just have been opened.
+                    try? await Task.sleep(for: .milliseconds(50))
+                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(target, anchor: .top) }
+                    jump = nil
                 }
             }
         }
+    }
+
+    @ViewBuilder private var names: some View {
+        let people = people
+        if insights != nil, !people.estimated {
+            VStack(alignment: .leading, spacing: 10) {
+                SettingsFlow(spacing: 7) {
+                    ForEach(people.rows, id: \.speakerId) { entry in
+                        VoiceName(label: people.label(entry), name: entry.name, guess: people.guesses[entry.speakerId], boxed: true) { rename([entry.speakerId: $0]) }
+                    }
+                }
+                .font(.system(size: 12, weight: .medium))
+                GuessLine(people: people, check: { tab = .people }, onNames: rename)
+            }
+        }
+    }
+
+    @ViewBuilder private var timelineLinks: some View {
+        if !isActive, let insights {
+            HStack(spacing: 4) {
+                if !insights.actionItems.isEmpty {
+                    Button { jump = "actions" } label: { Label("Actions \(insights.actionItems.count)", systemImage: "checklist") }
+                }
+                if !insights.decisions.isEmpty {
+                    Button { jump = "decisions" } label: { Label("Decisions \(insights.decisions.count)", systemImage: "flag") }
+                }
+            }
+            .buttonStyle(.flow(.ghost, size: .small))
+        }
+    }
+
+    /// The agent's short overview. The full text is what gets edited, and an edited summary shows as written.
+    @ViewBuilder private var summary: some View {
+        if let text = record.editedSummary ?? generated {
+            VStack(alignment: .leading, spacing: 10) {
+                if record.editedSummary == nil, !editingSummary, let insights, let overview = insights.overview {
+                    SectionHeading(title: "Summary") {
+                        Button("Edit") { editingSummary = true }.buttonStyle(.flow(.ghost, size: .small)).help("Edit the full summary text")
+                    }
+                    Text(emphasized(overview, insights.overviewHighlight)).font(.system(size: 15)).lineSpacing(4)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    MeetingEditor(title: "Summary", prompt: "Write a summary…",
+                                  text: Binding(get: { text }, set: { meetings.store.edit(record.id, \.editedSummary, text: $0) }),
+                                  minimumHeight: 36)
+                }
+                summaryTools
+            }
+        }
+    }
+
+    private func emphasized(_ text: String, _ highlight: String?) -> AttributedString {
+        var result = AttributedString(text)
+        if let highlight, let range = result.range(of: highlight) { result[range].inlinePresentationIntent = .stronglyEmphasized }
+        return result
     }
 
     private var summaryTools: some View {
@@ -627,6 +748,8 @@ struct MeetingDetailView: View {
                 }
             } else {
                 Text("AI-generated").foregroundStyle(FlowTheme.inkMuted)
+                    .help(insights.map { "\($0.generatedBy) · \($0.generatedAt.formatted(date: .abbreviated, time: .shortened))" } ?? "")
+                if editingSummary { Button("Done") { editingSummary = false }.buttonStyle(.plain).foregroundStyle(FlowTheme.accent) }
             }
             Spacer()
             if record.hasSpeech {
@@ -637,20 +760,7 @@ struct MeetingDetailView: View {
         }.font(.system(size: 11.5))
     }
 
-    @ViewBuilder private func supplement(proxy: ScrollViewProxy, narrow: Bool) -> some View {
-        if let insights {
-            Divider()
-            InsightsActionsView(record: record, insights: insights, intelligence: intelligence, playback: playback,
-                                openSettings: controller.openSettings, narrow: narrow)
-                .id("actions")
-            Divider()
-            DisclosureGroup("Highlights, tone & follow-ups", isExpanded: $showInsights) {
-                if showInsights {
-                    InsightsSummaryView(record: record, insights: insights, intelligence: intelligence, playback: playback,
-                                        openActions: { withAnimation { proxy.scrollTo("actions", anchor: .top) } }).padding(.top, 14)
-                }
-            }
-        }
+    @ViewBuilder private var references: some View {
         if let summary = record.summary {
             DisclosureGroup("Transcript references", isExpanded: $showSources) {
                 if showSources {

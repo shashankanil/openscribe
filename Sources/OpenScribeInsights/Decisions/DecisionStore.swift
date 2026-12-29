@@ -28,11 +28,12 @@ public struct DecisionLogEntry: Equatable, Sendable {
 
     public init(meetingID: String, meetingTitle: String, date: Date, insights: MeetingInsights) {
         let topics = Dictionary(insights.topics.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+        // Version 1 summaries give ids here; later ones arrive with the names already filled in.
         let names = Dictionary(insights.speakers.compactMap { speaker in speaker.name.map { (speaker.speakerId, $0) } }, uniquingKeysWith: { first, _ in first })
         self.init(meetingID: meetingID, meetingTitle: meetingTitle, date: date,
                   attendees: insights.attendees.filter(\.attended).map(\.name),
                   decisions: insights.decisions.map { decision in
-                      Item(text: decision.text, topic: decision.topicId.flatMap { topics[$0] }, at: decision.at,
+                      Item(text: decision.sentence, topic: decision.topicId.flatMap { topics[$0] }, at: decision.at,
                            madeBy: decision.madeBy.map { names[$0] ?? $0 })
                   })
     }

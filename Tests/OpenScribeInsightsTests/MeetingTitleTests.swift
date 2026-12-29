@@ -35,7 +35,7 @@ final class MeetingTitleSuggestionTests: XCTestCase {
                                       topicCandidates: [], audioCues: [], connectedPlatforms: [])
         let prompt = InsightsPrompt.instructions(context: context, evidenceToolsAvailable: false)
         XCTAssertTrue(prompt.contains("\"title\":"))
-        XCTAssertTrue(prompt.contains("never include a redaction placeholder"))
+        XCTAssertTrue(prompt.contains("in sentence case, without hidden values"))
     }
 
     func testOldInsightsWithoutTitleStillDecode() throws {
