@@ -25,7 +25,9 @@ OpenScribe ──stdio JSON-RPC (ACP)──▶ claude-agent-acp ──▶ Claude
   folder as `cwd`, the evidence MCP server, and `_meta.claudeCode.options.disallowedTools` (Bash, Write,
   Edit, WebFetch, WebSearch, Task and friends) → `session/prompt`.
 - Every `session/request_permission` is answered by `PermissionPolicy`: reads inside the meeting folder
-  and OpenScribe's own `mcp__openscribe…` tools are allowed; everything else is rejected.
+  and the evidence server's own `mcp__openscribe-evidence__…` tools are allowed; everything else is rejected.
+  A tool is recognized by the name the agent gives it, in the request or when it announced the call, never by
+  its title.
   `fs/read_text_file` only serves `transcript.json`, `transcript.md` and `context.json`.
 - The adapter does not accept audio, so audio stays local. What the model gets from the audio is evidence
   computed on the Mac: speaker turns, overlaps, silences and loudness changes, served by MCP tools
