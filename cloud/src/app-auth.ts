@@ -125,17 +125,18 @@ export async function redeemAppCode(db: D1Database, code: unknown, verifier: unk
     .bind(await sha256Hex(code))
     .first<{ user_id: string; challenge: string; expires_at: number }>();
   if (!row || row.expires_at <= now) return null;
-  return timingSafeEqual(await pkceChallenge(verifier), row.challenge) ? issueAppToken(db, row.user_id, now) : null;
+  return timingSafeEqual(await pkceChallenge(verifier), row.challenge) ? issueAppToken(db, row.user_id, true, now) : null;
 }
 
 // ---------------------------------------------------------------------------------------------
 // App tokens
 
-export async function issueAppToken(db: D1Database, userId: string, now = Date.now()): Promise<string> {
+/** `canRead` lets the token download the library: only for tokens that never travel in a link. */
+export async function issueAppToken(db: D1Database, userId: string, canRead = false, now = Date.now()): Promise<string> {
   const token = APP_TOKEN_PREFIX + randomToken(32);
   await db
-    .prepare("INSERT INTO app_tokens (token_hash, user_id, created_at) VALUES (?1, ?2, ?3)")
-    .bind(await sha256Hex(token), userId, now)
+    .prepare("INSERT INTO app_tokens (token_hash, user_id, created_at, can_read) VALUES (?1, ?2, ?3, ?4)")
+    .bind(await sha256Hex(token), userId, now, canRead ? 1 : 0)
     .run();
   return token;
 }
@@ -143,6 +144,7 @@ export async function issueAppToken(db: D1Database, userId: string, now = Date.n
 export interface AppPrincipal {
   userId: string;
   tokenHash: string;
+  canRead: boolean;
 }
 
 /** Resolve `Authorization: Bearer <app token>` to a user, or null if missing/unknown/revoked. */
@@ -153,17 +155,17 @@ export async function authenticateAppToken(db: D1Database, request: Request): Pr
   const tokenHash = await sha256Hex(match[1]!);
   const row = await db
     .prepare(
-      `SELECT t.user_id AS user_id, t.last_used_at AS last_used_at FROM app_tokens t JOIN users u ON u.id = t.user_id
+      `SELECT t.user_id AS user_id, t.last_used_at AS last_used_at, t.can_read AS can_read FROM app_tokens t JOIN users u ON u.id = t.user_id
        WHERE t.token_hash = ?1 AND t.revoked_at IS NULL`,
     )
     .bind(tokenHash)
-    .first<{ user_id: string; last_used_at: number | null }>();
+    .first<{ user_id: string; last_used_at: number | null; can_read: number }>();
   if (!row) return null;
   const now = Date.now();
   if (row.last_used_at === null || now - row.last_used_at > 3_600_000) {
     await db.prepare("UPDATE app_tokens SET last_used_at = ?1 WHERE token_hash = ?2").bind(now, tokenHash).run();
   }
-  return { userId: row.user_id, tokenHash };
+  return { userId: row.user_id, tokenHash, canRead: row.can_read === 1 };
 }
 
 export async function revokeAppToken(db: D1Database, tokenHash: string, now = Date.now()): Promise<void> {

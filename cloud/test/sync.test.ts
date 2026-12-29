@@ -1,6 +1,6 @@
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { issueAppCode, redeemAppCode } from "../src/app-auth";
+import { issueAppCode, issueAppToken, redeemAppCode } from "../src/app-auth";
 import { pkceChallenge, randomToken } from "../src/crypto";
 import { changesSince, deleteDocument, upsertDocuments, type BatchResult, type ChangesPage } from "../src/documents";
 import { GOOGLE_TOKEN_URL } from "../src/google";
@@ -90,6 +90,15 @@ describe("change feed", () => {
     expect((await changes(await seedUserWithToken(env.DB, "u1"), query)).status).toBe(400);
   });
 
+  it("refuses a token that came through a link, which can still upload", async () => {
+    await seedUser(env.DB, "u1");
+    const old = await issueAppToken(env.DB, "u1");
+    expect((await upload(old, [makeDoc()])).accepted).toBe(1);
+    const res = await changes(old);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ error: "sign_in_again" });
+  });
+
   it("needs an app token", async () => {
     expect((await call("/api/v1/documents")).status).toBe(401);
   });
@@ -139,6 +148,38 @@ describe("baseRev", () => {
     await upsertDocuments(env.DB, "u1", [doc]);
     const reply = await upsertDocuments(env.DB, "u1", [doc, { ...doc, body: "newer", updatedAt: "2026-06-02T00:00:00.000Z" }]);
     expect(reply.results).toMatchObject([{ status: "stale", rev: 1 }, { status: "accepted", rev: 2 }]);
+  });
+});
+
+describe("an older Mac beside a two-way device", () => {
+  const later = () => new Date(Date.now() + 1000).toISOString();
+
+  it("can't overwrite or bring back what the phone changed, and is told so", async () => {
+    await seedUser(env.DB, "u1");
+    const doc = makeDoc({ id: "d", updatedAt: "2026-06-01T00:00:00.000Z" });
+    await upsertDocuments(env.DB, "u1", [doc]);
+    await upsertDocuments(env.DB, "u1", [{ ...doc, body: "Phone", baseRev: 1 }]);
+    const mac = await upsertDocuments(env.DB, "u1", [{ ...doc, body: "Old Mac copy", updatedAt: later() }], Date.now() + 5000);
+    expect(mac).toMatchObject({ accepted: 0, results: [{ status: "conflict", rev: 2 }], errors: [{ index: 0, id: "d" }] });
+    await upsertDocuments(env.DB, "u1", [{ ...doc, deleted: true, baseRev: 2 }]);
+    await upsertDocuments(env.DB, "u1", [{ ...doc, updatedAt: later() }], Date.now() + 9000);
+    expect((await changesSince(env.DB, "u1", 0, 10)).documents).toMatchObject([{ deleted: true, rev: 3 }]);
+  });
+
+  it("isn't locked out by a device with a fast clock", async () => {
+    await seedUser(env.DB, "u1");
+    const doc = makeDoc({ id: "d", updatedAt: "2099-01-01T00:00:00.000Z" });
+    await upsertDocuments(env.DB, "u1", [doc], 1_000_000);
+    const edit = await upsertDocuments(env.DB, "u1", [{ ...doc, body: "later", updatedAt: new Date(2_000_000).toISOString() }], 2_000_000);
+    expect(edit.accepted).toBe(1);
+  });
+
+  it("keeps the feed readable for the largest date a client can send", async () => {
+    await seedUser(env.DB, "u1");
+    const doc = makeDoc({ id: "d", updatedAt: "+275760-09-13T00:00:00.000Z" });
+    await upsertDocuments(env.DB, "u1", [{ ...doc, baseRev: 0 }]);
+    await upsertDocuments(env.DB, "u1", [{ ...doc, body: "again", baseRev: 1 }]);
+    expect((await changesSince(env.DB, "u1", 0, 10)).documents).toMatchObject([{ body: "again" }]);
   });
 });
 

@@ -400,6 +400,7 @@ api.get("/me", async (c) => {
 });
 
 api.get("/documents", async (c) => {
+  if (!c.get("principal").canRead) return jsonError(403, "sign_in_again", "This session can only upload. Sign in again to download.");
   const since = c.req.query("since") ?? "0";
   const limit = c.req.query("limit") ?? String(DEFAULT_CHANGES);
   if (!/^\d{1,15}$/.test(since) || !/^\d{1,3}$/.test(limit) || Number(limit) < 1 || Number(limit) > MAX_CHANGES) {

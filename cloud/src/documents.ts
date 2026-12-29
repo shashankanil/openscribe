@@ -103,12 +103,13 @@ const NEXT_REV = "(SELECT COALESCE(MAX(rev), 0) + 1 FROM documents WHERE user_id
 /**
  * ?15 is the client's `baseRev`, or NULL from clients that only upload. With one, the write needs the row to be
  * exactly at that revision (0 = no row yet) and clocks don't matter; `updated_at` still moves forward, so clients
- * without `baseRev` compare against something sensible.
+ * without `baseRev` compare against something sensible. Those clients can't know what another device changed, so
+ * they may not replace a document that a two-way device has written.
  */
 const UPSERT_SQL = `
 INSERT INTO documents (user_id, id, kind, title, created_at, updated_at, deleted, body, summary,
-                       transcript, action_items, duration_seconds, tags, synced_at, rev)
-SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ${NEXT_REV}
+                       transcript, action_items, duration_seconds, tags, synced_at, rev, two_way)
+SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ${NEXT_REV}, ?15 IS NOT NULL
 WHERE ?15 IS NULL OR ?15 = 0 OR EXISTS (SELECT 1 FROM documents WHERE user_id = ?1 AND id = ?2)
 ON CONFLICT (user_id, id) DO UPDATE SET
   kind = excluded.kind,
@@ -123,8 +124,10 @@ ON CONFLICT (user_id, id) DO UPDATE SET
   duration_seconds = excluded.duration_seconds,
   tags = excluded.tags,
   synced_at = excluded.synced_at,
-  rev = excluded.rev
-WHERE (?15 IS NULL AND excluded.updated_at > documents.updated_at) OR ?15 = documents.rev
+  rev = excluded.rev,
+  two_way = excluded.two_way
+WHERE (?15 IS NULL AND documents.two_way = 0 AND excluded.updated_at > documents.updated_at)
+   OR (?15 = documents.rev AND documents.rev > 0)
 RETURNING rev`;
 
 /**
@@ -142,7 +145,7 @@ export async function upsertDocuments(
   const writes: { index: number; id: string; hasBase: boolean }[] = [];
   const statements: D1PreparedStatement[] = [];
   const stmt = db.prepare(UPSERT_SQL);
-  const current = db.prepare("SELECT rev FROM documents WHERE user_id = ?1 AND id = ?2");
+  const current = db.prepare("SELECT rev, two_way FROM documents WHERE user_id = ?1 AND id = ?2");
 
   input.forEach((raw, index) => {
     const parsed = documentSchema.safeParse(raw);
@@ -161,7 +164,7 @@ export async function upsertDocuments(
       d.kind,
       tomb ? "" : d.title,
       Date.parse(d.createdAt),
-      Date.parse(d.updatedAt),
+      Math.min(Date.parse(d.updatedAt), now), // A fast clock must not outrank later edits.
       tomb ? 1 : 0,
       tomb ? "" : d.body,
       tomb ? null : d.summary,
@@ -185,18 +188,17 @@ export async function upsertDocuments(
   });
 
   if (statements.length > 0) {
-    const replies = await db.batch<{ rev: number }>(statements);
+    const replies = await db.batch<{ rev: number; two_way: number }>(statements);
     writes.forEach(({ index, id, hasBase }, i) => {
       // RETURNING gives a row only for a real write. `meta.changes` can repeat an earlier statement's count.
       const accepted = replies[i * 2]!.results.length > 0;
       if (accepted) result.accepted++;
       else result.skipped++;
-      result.results[index] = {
-        index,
-        id,
-        status: accepted ? "accepted" : hasBase ? "conflict" : "stale",
-        rev: replies[i * 2 + 1]!.results[0]?.rev ?? 0,
-      };
+      const row = replies[i * 2 + 1]!.results[0];
+      const conflict = hasBase || row?.two_way === 1;
+      result.results[index] = { index, id, status: accepted ? "accepted" : conflict ? "conflict" : "stale", rev: row?.rev ?? 0 };
+      // Older Macs only look at `errors`; without an entry they'd believe this upload was saved.
+      if (!accepted && !hasBase && conflict) result.errors.push({ index, id, error: "changed on another device; update OpenScribe to sync it" });
     });
   }
   await db.prepare("UPDATE users SET last_sync_at = ?1 WHERE id = ?2").bind(now, userId).run();

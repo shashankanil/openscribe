@@ -12,7 +12,7 @@ export async function seedUser(db: D1Database, sub: string, email = `${sub}@exam
 
 export async function seedUserWithToken(db: D1Database, sub: string): Promise<string> {
   await seedUser(db, sub);
-  return issueAppToken(db, sub);
+  return issueAppToken(db, sub, true);
 }
 
 export function makeDoc(overrides: Partial<OpenScribeDocument> = {}): OpenScribeDocument {
