@@ -33,6 +33,8 @@ The binding contract is [`docs/CONTEXT-API.md`](../docs/CONTEXT-API.md): documen
 | `POST /register`, `GET+POST /authorize`, `POST /token` | Dynamic client registration, consent, and token exchange |
 | `GET /callback` | **The Google redirect URI**, shared by MCP sign-in and app sign-in |
 | `GET /app/login?redirect_uri=openscribe://auth&state=…` | Desktop sign-in. Ends at `openscribe://auth?token=…&state=…`. |
+| `POST /app/token` | Trades the one-time code from a PKCE sign-in for an app token ([SYNC.md](../docs/SYNC.md)). |
+| `GET /api/v1/documents` | Changes since a revision, for two-way sync. Needs an app token. |
 | `/api/v1/me`, `/api/v1/documents/batch`, `/api/v1/documents/:id`, `/api/v1/logout`, `/api/v1/account` | Sync API. Needs an app token. |
 | `PUT+DELETE /api/v1/attachments/:documentId/:attachmentId`, `GET /api/v1/attachments` | Attachment upload, delete and listing. Needs an app token. |
 | `GET /media/:token` | Signed, 1-hour attachment URL handed out by the MCP tools. No auth header; supports `Range`. |
@@ -114,6 +116,12 @@ npx wrangler deploy
 
 Meeting links require migration `0004_meeting_shares.sql` and the hourly cleanup trigger in the Worker configuration. The API enforces expiration even if cleanup is delayed. Each account may have 50 active links. A PUT accepts at most 1,500,000 bytes of standard base64 containing the CryptoKit AES-GCM combined box. It returns a random slug and expiry in Unix milliseconds. The Mac app appends the base64url-encoded 256-bit key in the URL fragment. Replacing a link rotates both the slug and the key. Keep full links out of logs.
 Audio is optional: after creating the link, the app PUTs the audio file sealed with the same key as a CryptoKit combined box (29 bytes to 95 MiB) and gets back `{ bytes }`. It is stored in `MEDIA` at `shares/<slug>` and deleted when the link is replaced or revoked, by the hourly cleanup once it expires, and with the account. A new link has no audio until it is uploaded again. The viewer fetches `<link path>/audio` only when someone presses play, a timestamp or a topic, then decrypts it and plays it from a blob URL.
+
+Upgrading an existing deployment to two-way sync: run the same two commands, migration first, because the new code writes the `rev` column that `0005_document_revisions.sql` adds. The old code keeps working in between, but leaves new documents at `rev` 0, where no device would find them. Give those a revision afterwards:
+
+```sh
+npx wrangler d1 execute openscribe --remote --command "UPDATE documents SET rev = pk + (SELECT MAX(d.rev) FROM documents d WHERE d.user_id = documents.user_id) WHERE rev = 0"
+```
 
 Upgrading an existing deployment to attachments: create the bucket (step 2), then run the same two commands. `migrations apply` only runs the new `0002_attachments.sql`.
 

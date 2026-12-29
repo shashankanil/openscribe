@@ -1,8 +1,8 @@
 /**
- * Desktop-app sign-in (`/app/login` → Google → `openscribe://auth?token=…&state=…`) and
+ * App sign-in (`/app/login` → Google → `openscribe://auth?code=…&state=…` → `/app/token`) and
  * the opaque app tokens that authorize `/api/v1`.
  */
-import { randomToken, sha256Hex, timingSafeEqual } from "./crypto";
+import { pkceChallenge, randomToken, sha256Hex, timingSafeEqual } from "./crypto";
 
 export const APP_REDIRECT_URI = "openscribe://auth";
 /** Prefix on the Google `state` that routes `/callback` to the app flow. */
@@ -13,8 +13,15 @@ const APP_TOKEN_PREFIX = "osk_";
 /** The app's own CSRF state: opaque, URL-safe, bounded. */
 const APP_STATE_PATTERN = /^[A-Za-z0-9._~-]{8,512}$/;
 
+/** base64url(SHA-256(verifier)), no padding. */
+const CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+const VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/;
+const APP_CODE_TTL_MS = 120_000;
+
 export interface AppLoginParams {
   appState: string;
+  /** PKCE challenge. Without one (older Mac versions) the token itself goes in the redirect. */
+  challenge: string | null;
 }
 
 /** Strictly validate `/app/login` query parameters. Returns an error message, or the params. */
@@ -27,12 +34,22 @@ export function validateAppLoginParams(url: URL): { error: string } | AppLoginPa
   if (states.length !== 1 || !APP_STATE_PATTERN.test(states[0]!)) {
     return { error: "state is required (8-512 URL-safe characters)" };
   }
-  return { appState: states[0]! };
+  const challenges = url.searchParams.getAll("code_challenge");
+  const methods = url.searchParams.getAll("code_challenge_method");
+  // Fail rather than quietly fall back to putting the token in the redirect.
+  if (challenges.length > 0 || methods.length > 0) {
+    if (challenges.length !== 1 || !CHALLENGE_PATTERN.test(challenges[0]!) || methods.length !== 1 || methods[0] !== "S256") {
+      return { error: "code_challenge must be a base64url SHA-256 with code_challenge_method=S256" };
+    }
+  }
+  return { appState: states[0]!, challenge: challenges[0] ?? null };
 }
 
 interface PendingAppLogin {
   appState: string;
   verifier: string;
+  /** Missing on logins started before this version was deployed. */
+  challenge?: string | null;
 }
 
 const kvKey = async (nonce: string) => `app-login:${await sha256Hex(nonce)}`;
@@ -41,10 +58,10 @@ const kvKey = async (nonce: string) => `app-login:${await sha256Hex(nonce)}`;
  * Start an app login: store the app's state and a PKCE verifier server-side under a random
  * nonce, bind the nonce to this browser with a `__Host-` cookie, and return the Google state.
  */
-export async function beginAppLogin(kv: KVNamespace, appState: string): Promise<{ googleState: string; verifier: string; setCookie: string }> {
+export async function beginAppLogin(kv: KVNamespace, { appState, challenge }: AppLoginParams): Promise<{ googleState: string; verifier: string; setCookie: string }> {
   const nonce = randomToken(32);
   const verifier = randomToken(48);
-  const pending: PendingAppLogin = { appState, verifier };
+  const pending: PendingAppLogin = { appState, verifier, challenge };
   await kv.put(await kvKey(nonce), JSON.stringify(pending), { expirationTtl: APP_LOGIN_TTL_SECONDS });
   return {
     googleState: APP_STATE_PREFIX + nonce,
@@ -84,6 +101,31 @@ export async function finishAppLogin(kv: KVNamespace, request: Request, googleSt
 
 export function appRedirect(params: Record<string, string>): string {
   return `${APP_REDIRECT_URI}?${new URLSearchParams(params).toString()}`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// One-time codes (docs/SYNC.md). In D1, not KV: redeeming has to be atomic for a code to work only once.
+
+export async function issueAppCode(db: D1Database, userId: string, challenge: string, now = Date.now()): Promise<string> {
+  const code = randomToken(32);
+  await db.batch([
+    db.prepare("DELETE FROM app_codes WHERE expires_at <= ?1").bind(now),
+    db
+      .prepare("INSERT INTO app_codes (code_hash, user_id, challenge, expires_at) VALUES (?1, ?2, ?3, ?4)")
+      .bind(await sha256Hex(code), userId, challenge, now + APP_CODE_TTL_MS),
+  ]);
+  return code;
+}
+
+/** Trade a code and its verifier for an app token. Any attempt uses the code up. */
+export async function redeemAppCode(db: D1Database, code: unknown, verifier: unknown, now = Date.now()): Promise<string | null> {
+  if (typeof code !== "string" || code.length > 200 || typeof verifier !== "string" || !VERIFIER_PATTERN.test(verifier)) return null;
+  const row = await db
+    .prepare("DELETE FROM app_codes WHERE code_hash = ?1 RETURNING user_id, challenge, expires_at")
+    .bind(await sha256Hex(code))
+    .first<{ user_id: string; challenge: string; expires_at: number }>();
+  if (!row || row.expires_at <= now) return null;
+  return timingSafeEqual(await pkceChallenge(verifier), row.challenge) ? issueAppToken(db, row.user_id, now) : null;
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -23,10 +23,11 @@ The server gives every accepted write (create, edit or deletion) a `rev`: an int
 `GET /api/v1/documents?since=<rev>&limit=<1–200, default 100>`
 
 ```json
-{ "documents": [ { "...document fields": "", "deleted": false, "rev": 42 } ], "cursor": 42, "hasMore": false }
+{ "library": "1767000000000", "documents": [ { "...document fields": "", "deleted": false, "rev": 42 } ], "cursor": 42, "hasMore": false }
 ```
 
 - Ordered by `rev`, only documents with `rev > since`. Start from `0`. Send `cursor` back as the next `since`, and repeat while `hasMore` is true.
+- `library` is an opaque id. If it differs from the one stored with the cursor, the cloud library was deleted and started over, so revisions did too: forget the cursor and every stored `rev`, start again from `0`, and delete nothing locally.
 - Deletions arrive as documents with `deleted: true` and empty content.
 - A page may hold fewer than `limit` documents, because pages are also capped at about 4 MB.
 - Save the cursor only after every document in the page has been saved locally.

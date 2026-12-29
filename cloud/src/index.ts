@@ -4,7 +4,8 @@
  * - `/mcp`            Remote MCP (Streamable HTTP), OAuth 2.1 bearer tokens from this Worker.
  * - `/authorize`, `/token`, `/register`, `/.well-known/*`   OAuth 2.1 + DCR (workers-oauth-provider).
  * - `/callback`       Google redirect URI for both MCP and desktop-app sign-in.
- * - `/app/login`      Desktop app sign-in → openscribe://auth?token=…&state=…
+ * - `/app/login`      Desktop app sign-in → openscribe://auth?code=…&state=… (older Macs: ?token=…)
+ * - `/app/token`      Trades that one-time code for an app token (docs/SYNC.md).
  * - `/api/v1/*`       Sync API (app tokens).
  * - `/api/v1/link/*`  Phone Link relay (WebSocket → LinkRelay Durable Object) and images (app or phone tokens).
  */
@@ -68,7 +69,7 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const path = new URL(request.url).pathname;
     const endpoint = path.startsWith("/documents/") || path.startsWith("/sample/documents/") ? "/documents" : path;
-    if (["/register", "/authorize", "/documents", "/app/login"].includes(endpoint)) {
+    if (["/register", "/authorize", "/documents", "/app/login", "/app/token"].includes(endpoint)) {
       const ip = request.headers.get("CF-Connecting-IP") ?? "local";
       if (!(await env.AUTH_LIMIT.limit({ key: `${endpoint}:${ip}` })).success) {
         return new Response("Too many sign-in attempts. Try again in one minute.", {
