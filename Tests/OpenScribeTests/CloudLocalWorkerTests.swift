@@ -560,9 +560,7 @@ final class CloudLocalWorkerTests: XCTestCase {
         try database.run("UPDATE users SET email = 'renamed-' || email WHERE id = ?1", user.id)
         let restarted = try restart(mac)
         await sync(restarted)
-        XCTExpectFailure("GET /api/v1/me has no `id`, so a new address looks like another account and holds the library back", strict: false) {
-            XCTAssertEqual(restarted.cloud.heldCount, 0)
-        }
+        XCTAssertEqual(restarted.cloud.heldCount, 0)
         XCTAssertEqual(try bodies(user), ["a"])
         XCTAssertEqual(restarted.texts, ["a"])
     }

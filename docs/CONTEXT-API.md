@@ -80,7 +80,7 @@ How apps sign in and keep one library in step on every device is in [SYNC.md](SY
 All endpoints under `/api/v1`, JSON, `Authorization: Bearer <app token>` except login.
 
 - `GET /app/login?redirect_uri=openscribe://auth&state=<random>` – browser flow for older Macs. New clients add a PKCE challenge and trade a one-time code at `POST /app/token` (SYNC.md). Google sign-in, then redirects to `openscribe://auth?token=<app token>&state=<state>`. Only the `openscribe://auth` redirect is allowed. The token is opaque, stored hashed (SHA-256) server-side, revocable.
-- `GET /api/v1/me` → `{ email, name, documentCount, lastSyncAt, attachmentCount, attachmentBytes }`
+- `GET /api/v1/me` → `{ id, email, name, documentCount, lastSyncAt, attachmentCount, attachmentBytes }`
 - `POST /api/v1/documents/batch` body `{ documents: [Document] }` (≤ 200 per call, ≤ 5 MB) → `{ accepted, skipped }`. Upsert by `(user, id)`; a document is replaced only when its `updatedAt` is newer. `deleted: true` tombstones it (removed from search and MCP results).
 - `GET /api/v1/documents?since=<rev>&limit=<1–200>` – everything that changed after a revision, deletions included (SYNC.md). Uploads may carry `baseRev`, and the batch reply lists a status per document in `results`.
 - `DELETE /api/v1/documents/:id` – tombstones the document. Tombstoning (here or with `deleted: true` in a batch) also deletes the document's attachments.

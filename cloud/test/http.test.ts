@@ -137,7 +137,7 @@ describe("/app/login", () => {
 
     const me = await call("/api/v1/me", bearer(token));
     expect(me.status).toBe(200);
-    expect(await me.json()).toEqual({ email: "google-sub-1@example.com", name: "Test User", documentCount: 0, lastSyncAt: null, attachmentCount: 0, attachmentBytes: 0 });
+    expect(await me.json()).toEqual({ id: expect.stringMatching(/^[0-9a-f]{32}$/), email: "google-sub-1@example.com", name: "Test User", documentCount: 0, lastSyncAt: null, attachmentCount: 0, attachmentBytes: 0 });
   });
 
   it("passes a Google error back to the app with its state", async () => {

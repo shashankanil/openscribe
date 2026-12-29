@@ -35,7 +35,7 @@ import {
   usedBytes,
 } from "./attachments";
 import { CITATION_PREFIX, citationId, finishCitation, showCitation, startCitation } from "./citations";
-import { randomToken } from "./crypto";
+import { randomToken, sha256Hex } from "./crypto";
 import { changesSince, DEFAULT_CHANGES, deleteDocument, MAX_BATCH_BYTES, MAX_CHANGES, MAX_DOCUMENTS_PER_BATCH, upsertDocuments } from "./documents";
 import { exchangeGoogleCode, googleAuthorizeUrl, GoogleAuthError, upsertUser } from "./google";
 import { consentPage, errorPage, HTML_HEADERS, landingPage, samplePage, privacyPage, termsPage } from "./html";
@@ -390,6 +390,8 @@ api.get("/me", async (c) => {
     .first<{ email: string; name: string; last_sync_at: number | null; document_count: number; attachment_count: number; attachment_bytes: number }>();
   if (!row) return jsonError(401, "unauthorized");
   return c.json({
+    // Stable when the email address changes, and says nothing about the Google account.
+    id: (await sha256Hex(`openscribe-account:${userId}`)).slice(0, 32),
     email: row.email,
     name: row.name,
     documentCount: row.document_count,
