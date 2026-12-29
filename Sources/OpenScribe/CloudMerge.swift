@@ -111,6 +111,8 @@ struct CloudApply {
     /// Changes to the read-only store: a document's JSON, or nil to remove it.
     private(set) var stored: [String: Data?] = [:]
     private(set) var notesChanged = false
+    /// Notes deleted elsewhere whose changed text went on under a new id.
+    private(set) var moved: [UUID: UUID] = [:]
     private var inserted = false
 
     init(notes: [VoiceNote], state: CloudSyncState, meetings: [String: CloudMerge.Local], deviceName: String) {
@@ -158,7 +160,8 @@ struct CloudApply {
             insertAsNew(copy, held: wasHeld)
         case .keepAsNew:
             guard let index else { return }
-            insertAsNew(notes.remove(at: index), held: wasHeld)
+            let note = notes.remove(at: index)
+            moved[note.id] = insertAsNew(note, held: wasHeld)
             forget(key)
         case .deleteLocal:
             if let index { notes.remove(at: index); notesChanged = true }
@@ -265,12 +268,14 @@ struct CloudApply {
         inserted = true
     }
 
-    private mutating func insertAsNew(_ note: VoiceNote, held: Bool) {
+    @discardableResult
+    private mutating func insertAsNew(_ note: VoiceNote, held: Bool) -> UUID {
         var note = note
         note.id = UUID()
         note.source = "Note" // Loose dictations would be grouped into a day at the next launch.
         insert(note)
         if held { state.held.insert(note.id.uuidString) }
+        return note.id
     }
 
     /// Puts another device's text of a day note into a note of its own: the one from its last edit if that still goes

@@ -22,6 +22,9 @@ final class AppStore: ObservableObject {
     private var notesAlreadyPersisted = false
     /// Notes removed by someone's own action, never by a missing or unreadable file or by sync.
     var onNotesRemoved: (([UUID]) -> Void)?
+    /// Notes another device deleted since launch, with the note that holds the text edited here, if there was one.
+    /// An editor still open on one of them saves what's typed instead of dropping it.
+    private(set) var removedBySync: [UUID: UUID?] = [:]
 
     init(rootURL overrideRootURL: URL? = nil) {
         let appRoot = overrideRootURL ?? AppPaths.root
@@ -219,15 +222,20 @@ final class AppStore: ObservableObject {
         let removed = notes.first { $0.id == note.id }
         notes.removeAll { $0.id == note.id }
         removed?.captures?.forEach(deleteAttachment)
-        if removed != nil { onNotesRemoved?([note.id]) }
+        if removed != nil {
+            forgetMove(to: note.id)
+            onNotesRemoved?([note.id])
+        }
     }
 
     /// Notes on disk match the ones in memory, so sync can rely on them and save into them.
     var canSyncNotes: Bool { !blockedFiles.contains(notesURL) && writeFailures[notesURL] == nil }
 
     /// Notes changed by a download. They show up only once they're on disk, so a failed write loses nothing.
-    func applySynced(_ updated: [VoiceNote]) -> Bool {
+    /// `moved` maps notes whose text went on under a new id.
+    func applySynced(_ updated: [VoiceNote], moved: [UUID: UUID] = [:]) -> Bool {
         guard persist(updated, to: notesURL) else { return false }
+        for id in Set(notes.map(\.id)).subtracting(updated.map(\.id)) { removedBySync[id] = .some(moved[id]) }
         notesAlreadyPersisted = true
         notes = updated
         notesAlreadyPersisted = false
@@ -245,8 +253,14 @@ final class AppStore: ObservableObject {
         return notes.first(where: { $0.id == id })
     }
 
+    /// Someone deleted the note that took the text over, so an old editor mustn't bring it back.
+    private func forgetMove(to id: UUID) {
+        removedBySync = removedBySync.filter { $0.key != id && $0.value != id }
+    }
+
     func clearNotes() {
         let removed = notes
+        removedBySync = [:]
         notes.removeAll()
         removed.flatMap { $0.captures ?? [] }.forEach(deleteAttachment)
         onNotesRemoved?(removed.map(\.id))

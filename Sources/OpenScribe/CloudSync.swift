@@ -577,7 +577,7 @@ final class CloudSyncController: ObservableObject {
         if work.notesChanged {
             applying = true
             defer { applying = false }
-            guard app.store.applySynced(work.notes) else { throw CocoaError(.fileWriteUnknown) }
+            guard app.store.applySynced(work.notes, moved: work.moved) else { throw CocoaError(.fileWriteUnknown) }
             app.objectWillChange.send()
         }
         var next = work.state

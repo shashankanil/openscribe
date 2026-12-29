@@ -28,6 +28,12 @@ struct NotesView: View {
         }
     }
 
+    /// Where the selected note's text went when another device deleted the note.
+    private var movedSelection: UUID? {
+        guard case let .note(id) = selection, controller.store.note(withID: id) == nil else { return nil }
+        return controller.store.removedBySync[id] ?? nil
+    }
+
     var body: some View {
         // Filter and group once per update; rows below skip re-rendering unless their note changed.
         let listing = NoteLibraryListing(notes: controller.notes, today: todayNote, search: search, filter: filter, limit: displayLimit)
@@ -46,6 +52,9 @@ struct NotesView: View {
         }
         .onChange(of: controller.noteFocus) { _, focus in applyFocus(focus) }
         .onAppear { applyFocus(controller.noteFocus) }
+        // Once saved, a draft is a note like any other: deleted elsewhere, its editor closes.
+        .onChange(of: draft.map { controller.store.note(withID: $0.id) != nil }) { _, stored in if stored == true { draft = nil } }
+        .onChange(of: movedSelection) { _, id in if let id { selection = .note(id) } }
         .alert("Delete this note?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
             Button("Delete", role: .destructive) {
                 if let pendingDelete { delete(pendingDelete) }
@@ -534,7 +543,18 @@ struct NoteEditorView: View {
     }
     private func persist() {
         guard !deleted, note != lastSaved, lastSaved != nil || note.hasContent else { return }
-        guard lastSaved == nil || controller.store.note(withID: note.id) != nil else { return }
+        if lastSaved != nil && controller.store.note(withID: note.id) == nil {
+            // Deleted while open. What's typed since goes on only if it wasn't the person here who deleted it.
+            guard let moved = controller.store.removedBySync[note.id], note.hasContent else { return }
+            if let moved, let stored = controller.store.note(withID: moved), stored.displayText == lastSaved?.displayText, stored.title == lastSaved?.title {
+                note.id = moved
+                lastSaved = stored
+            } else {
+                note.id = UUID()
+                note.source = "Note" // Loose dictations would be grouped into a day at the next launch.
+                lastSaved = nil
+            }
+        }
         saveFailed = !controller.updateNote(note)
         if !saveFailed, let saved = controller.store.note(withID: note.id) {
             note = saved
