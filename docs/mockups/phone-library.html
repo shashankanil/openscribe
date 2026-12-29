@@ -1,0 +1,56 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+body{margin:0;padding:28px;background:#1a1b1a;--foreground:#F5F2E8}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:28px 24px;justify-items:center}
+figure{margin:0;width:100%;max-width:340px}figcaption{margin:0 0 10px;font:600 14px/1.4 var(--font-sans,system-ui);color:var(--foreground,#888)}
+.p{--bg:#111211;--ink:#F5F2E8;--mut:#A5A49D;--card:#1C1E1C;--line:#2A2B29;--acc:#F0B863;--on:#1F241C;--soft:#3E3727;--ok:#4DD18C;--rec:#FF6366;
+background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:30px;height:660px;overflow:hidden;display:flex;flex-direction:column;font:15px/1.45 Roboto,system-ui,sans-serif;position:relative}
+.p *{box-sizing:border-box}.st{display:flex;justify-content:space-between;padding:12px 22px 4px;font-size:12px;color:var(--mut)}
+.top{display:flex;align-items:center;gap:12px;padding:10px 18px 8px}.top h2{font-size:22px;font-weight:600;margin:0;flex:1;line-height:1.25}
+.av{width:32px;height:32px;border-radius:50%;background:var(--soft);color:var(--acc);display:grid;place-items:center;font-weight:600;font-size:14px}
+.body{flex:1;overflow:hidden;padding:4px 18px 0}.mut{color:var(--mut)}.s{font-size:13px}
+.search{background:var(--card);border:1px solid var(--line);border-radius:22px;height:44px;display:flex;align-items:center;gap:10px;padding:0 16px;color:var(--mut)}
+.chips{display:flex;gap:8px;margin:12px 0 6px}.c{border:1px solid var(--line);border-radius:16px;padding:5px 13px;font-size:13px;color:var(--mut)}.c.on{background:var(--soft);color:var(--acc);border-color:transparent}
+.day{font-size:13px;color:var(--mut);margin:14px 0 2px}.row{display:flex;gap:13px;padding:11px 0;border-bottom:1px solid var(--line)}.row b,.t{font-weight:600;font-size:15px}
+.row div{min-width:0}.row .x{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--mut);font-size:13px}
+.i{width:20px;height:20px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;color:var(--mut)}.row .i{margin-top:2px}
+.nav{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--line);padding:9px 0 14px;font-size:12px;color:var(--mut);text-align:center}.nav span{display:grid;justify-items:center;gap:3px}.nav .on,.nav .on .i{color:var(--acc)}
+.btn{height:50px;border-radius:25px;display:flex;align-items:center;justify-content:center;gap:10px;font-weight:600;background:var(--acc);color:var(--on)}.btn.g{background:none;border:1px solid var(--line);color:var(--ink)}
+.sw{width:46px;height:27px;border-radius:14px;background:var(--acc);position:relative;flex:none}.sw:after{content:"";position:absolute;right:4px;top:4px;width:19px;height:19px;border-radius:50%;background:var(--on)}
+.tabs{display:flex;gap:22px;border-bottom:1px solid var(--line);margin:10px 0 12px;font-size:14px;color:var(--mut)}.tabs span{padding-bottom:9px}.tabs .on{color:var(--ink);box-shadow:inset 0 -2px var(--acc)}
+h3{font-size:14px;margin:16px 0 6px;font-weight:600}.li{display:flex;gap:10px;margin:8px 0;font-size:14px}.box{width:18px;height:18px;border:1.7px solid var(--mut);border-radius:5px;flex:none;margin-top:1px}.dot{width:6px;height:6px;border-radius:3px;background:var(--acc);flex:none;margin-top:8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:13px 15px}
+.mic{width:132px;height:132px;border-radius:50%;background:var(--acc);display:grid;place-items:center;margin:0 auto}.mic .i{width:46px;height:46px;color:var(--on);stroke-width:1.5}
+.fab{position:absolute;right:18px;bottom:84px;width:54px;height:54px;border-radius:17px;background:var(--acc);display:grid;place-items:center}.fab .i{color:var(--on);width:24px;height:24px}
+.seg{display:grid;grid-template-columns:1fr 1fr;background:var(--card);border:1px solid var(--line);border-radius:22px;padding:4px;font-size:14px;text-align:center}.seg span{padding:8px 4px;border-radius:18px;color:var(--mut)}.seg .on{background:var(--soft);color:var(--acc);font-weight:600}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="note" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM9 12h7M9 16h5"/></symbol><symbol id="meet" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.4"/><path d="M3 20c0-3.6 2.6-6 6-6s6 2.4 6 6M15.5 5a3.2 3.2 0 0 1 0 6.2M17.5 14.4c2.2.8 3.5 2.9 3.5 5.6"/></symbol>
+<symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></symbol><symbol id="clip" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="16" rx="2"/><path d="M9 5V3h6v2"/></symbol>
+<symbol id="lib" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h10"/></symbol><symbol id="find" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol><symbol id="back" viewBox="0 0 24 24"><path d="m14 5-7 7 7 7"/></symbol></defs></svg>
+<div class="grid">
+<figure><figcaption>1. First launch</figcaption><div class="p"><div class="st"><span>9:41</span></div><div class="body" style="display:flex;flex-direction:column;justify-content:flex-end;padding-bottom:26px">
+<svg width="68" height="68" viewBox="0 0 68 68"><rect width="68" height="68" rx="19" fill="#14171F" stroke="#2A2B29"/><path d="M16 34c3-18 6-18 9 0s6 18 9 0 6-18 9 0 6 18 9 0" fill="none" stroke="#FFFAE6" stroke-width="5" stroke-linecap="round"/></svg>
+<div style="font-size:27px;line-height:1.2;font-weight:600;margin:22px 0 10px">Your notes and meetings, on this phone</div><div class="mut">Use the same Google account as on your computer.</div>
+<div class="card" style="display:flex;gap:14px;align-items:center;margin:26px 0 18px"><div style="flex:1"><div class="t">Sync notes from this phone</div><div class="mut s">Notes you write here are stored in OpenScribe Cloud and show up on your other devices.</div></div><div class="sw"></div></div>
+<div class="btn">Continue with Google</div><div class="btn g" style="margin-top:10px">Pair with a Mac only</div></div></div></figure>
+<figure><figcaption>2. Library</figcaption><div class="p"><div class="st"><span>9:41</span></div><div class="top"><h2>Library</h2><span class="av">S</span></div><div class="body">
+<div class="search"><svg class="i"><use href="#find"/></svg>Search notes and meetings</div><div class="chips"><span class="c on">All</span><span class="c">Meetings</span><span class="c">Notes</span><span class="c">To do</span></div>
+<div class="day">Today</div>
+<div class="row"><svg class="i"><use href="#meet"/></svg><div><b>Atlas onboarding review</b><span class="x">Remove the billing step. Pilot starts with 20 teams.</span><span class="mut s">11:00, 42 min</span></div></div>
+<div class="row"><svg class="i"><use href="#note"/></svg><div><b>Ideas for the launch post</b><span class="x">Lead with the pilot numbers, then the demo clip</span><span class="mut s">9:12</span></div></div>
+<div class="day">Yesterday</div>
+<div class="row"><svg class="i"><use href="#meet"/></svg><div><b>Weekly planning</b><span class="x">Mira owns the invitations, due Friday</span><span class="mut s">16:30, 28 min</span></div></div>
+<div class="row"><svg class="i"><use href="#note"/></svg><div><b>Atlas success measures</b><span class="x">Activation target is 80%</span><span class="mut s">14:05</span></div></div></div><div class="fab"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></div>
+<div class="nav"><span class="on"><svg class="i"><use href="#lib"/></svg>Library</span><span><svg class="i"><use href="#mic"/></svg>Talk</span><span><svg class="i"><use href="#clip"/></svg>Clipboard</span></div></div></figure>
+<figure><figcaption>3. A meeting</figcaption><div class="p"><div class="st"><span>9:41</span></div><div class="top"><svg class="i"><use href="#back"/></svg><h2 style="font-size:19px">Atlas onboarding review</h2></div><div class="body"><div class="mut s">Today at 11:00, 42 min</div>
+<div class="tabs"><span class="on">Notes</span><span>Transcript</span></div>
+<div style="font-size:15px">The team walked through onboarding and agreed the billing step loses people before they see any value.</div>
+<h3>Decisions</h3><div class="li"><span class="dot"></span>Remove the billing step from onboarding</div><div class="li"><span class="dot"></span>Start the pilot with 20 teams</div>
+<h3>Action items</h3><div class="li"><span class="dot"></span><span>Send the invitations<br><span class="mut s">Mira, Friday</span></span></div><div class="li"><span class="dot"></span><span>Share the revised flow<br><span class="mut s">Mira, with Jules</span></span></div><div class="li"><span class="dot"></span><span>Finish the pilot checklist<br><span class="mut s">Jules</span></span></div></div>
+<div class="nav"><span class="on"><svg class="i"><use href="#lib"/></svg>Library</span><span><svg class="i"><use href="#mic"/></svg>Talk</span><span><svg class="i"><use href="#clip"/></svg>Clipboard</span></div></div></figure>
+<figure><figcaption>4. Talk</figcaption><div class="p"><div class="st"><span>9:41</span></div><div class="top"><h2>Talk</h2><span class="av">S</span></div><div class="body" style="display:flex;flex-direction:column">
+<div class="seg"><span class="on">Save as note</span><span>Type on Mac</span></div>
+<div style="flex:1;display:grid;align-content:center;gap:20px;text-align:center"><div class="mic"><svg class="i"><use href="#mic"/></svg></div><div><div class="t" style="font-size:18px">Hold to talk</div><div class="mut s">Tap twice to keep recording</div></div></div>
+<div class="card" style="margin-bottom:16px"><div class="mut s" style="margin-bottom:3px">Saved to Library, 9:12</div>Lead with the pilot numbers, then the demo clip.</div></div>
+<div class="nav"><span><svg class="i"><use href="#lib"/></svg>Library</span><span class="on"><svg class="i"><use href="#mic"/></svg>Talk</span><span><svg class="i"><use href="#clip"/></svg>Clipboard</span></div></div></figure>
+</div></body></html>
