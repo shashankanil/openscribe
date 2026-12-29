@@ -249,7 +249,7 @@ object LinkHub {
         val listener = Listener()
         val resolver = NsdEndpointResolver(context, onFound = { listener.owner?.kick() })
         val relay = CloudRelayDialer(http, pairing, config = { _cloud.value[pairing.macId] })
-        val created = LinkClient(pairing, deviceName(), BuildConfig.VERSION_NAME, resolver, listener, relay = relay, installId = prefs.installId)
+        val created = LinkClient(pairing, deviceName(app), BuildConfig.VERSION_NAME, resolver, listener, relay = relay, installId = prefs.installId)
         listener.owner = created
         client = created
         created.start()
@@ -274,8 +274,9 @@ object LinkHub {
         if (c == null) LinkService.start(app) else c.kick()
     }
 
-    private fun deviceName(): String =
-        Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() }
+    /** What the person calls this phone. */
+    fun deviceName(context: Context): String =
+        Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() }
             ?: android.os.Build.MODEL
 
     /** Posts client callbacks to the main thread, dropping any from a client that has since been replaced. */

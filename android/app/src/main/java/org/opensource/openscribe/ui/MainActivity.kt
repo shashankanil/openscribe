@@ -13,6 +13,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.opensource.openscribe.ClipSource
+import org.opensource.openscribe.LibraryHub
 import org.opensource.openscribe.LinkHub
 import org.opensource.openscribe.LinkService
 import org.opensource.openscribe.link.PairingLink
@@ -53,6 +54,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         LinkHub.uiVisible.value = true
         LinkService.start(this)
+        LibraryHub.onForeground()
     }
 
     override fun onStop() {
@@ -76,6 +78,12 @@ class MainActivity : ComponentActivity() {
     private fun handleDeepLink(intent: Intent?) {
         val data = intent?.data ?: return
         if (data.scheme != "openscribe") return
+        if (data.host == "auth") {
+            LibraryHub.onAuthRedirect(data.toString())
+            // The code works once; don't leave it on the intent.
+            setIntent(Intent(intent).setData(null))
+            return
+        }
         val link = PairingLink.parse(data.toString())
         if (link == null) {
             LinkHub.toast("That pairing link isn't valid. Make a new one on your Mac.")

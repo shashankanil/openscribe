@@ -39,6 +39,21 @@ Unit tests (JVM, no device needed):
   OpenAI realtime socket.
 - `PhoneTalkTest`: text talks, partial throttling, and the fallback to audio.
 - `MacSecretsTest`: per-Mac settings stay apart and forgetting a Mac removes only its own.
+- `AccountTest`: signing in with the person's own account (PKCE, redirects, process death, 401, sign-out).
+- `MergeTest`, `SyncEngineTest`: every row of the table in [`docs/SYNC.md`](../docs/SYNC.md), and whole syncs against a
+  fake cloud. `SqliteSyncEngineTest` repeats them on Android's SQLite through Robolectric.
+- `LibraryTest`, `SqliteLibraryTest`: the notes and meetings kept on the phone, and search.
+- `SyncRunnerTest`: when to sync, and backing off.
+
+`./gradlew connectedDebugAndroidTest` runs `DeviceStorageTest` (the phone's own SQLite and Keystore) on a device or emulator.
+It uninstalls the app afterwards, so don't point it at a phone whose pairing you want to keep.
+
+## Account and library
+
+`LibraryHub` is the foundation for using the phone without a Mac; no screen uses it yet. `LibraryHub.account` signs in
+with the person's own OpenScribe account, `LibraryHub.library` holds their notes and meetings on the phone (offline, with
+search), and both are kept in step with the cloud as [`docs/SYNC.md`](../docs/SYNC.md) describes. The app token (`osk_`) is
+separate from the phone token (`oslp_`) a Mac hands over. Whether the phone uploads is the switch on the sign-in screen.
 
 ## Install
 
