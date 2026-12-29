@@ -2,44 +2,43 @@ import AppKit
 import OpenScribeInsights
 import SwiftUI
 
-// Meeting → Actions (mockup v2, screen 2): action items with per-item ticket creation, decisions with
-// the Obsidian log, open questions and the parking lot. Nothing reaches a ticket platform until the
-// user confirms it in `CreateTicketSheet`, one item at a time.
+// What came out of a meeting: decisions with the Obsidian log, project updates, action items with
+// per-item ticket creation, blockers, open questions and the parking lot. A list with nothing in it
+// isn't shown. Nothing reaches a ticket platform until the user confirms it in `CreateTicketSheet`,
+// one item at a time.
 
 struct InsightsActionsView: View {
     let record: MeetingRecord
     let insights: MeetingInsights
+    let outline: MeetingOutline
     @ObservedObject var intelligence: MeetingIntelligence
-    @ObservedObject var playback: MeetingPlayback
     var openSettings: (SettingsTopic) -> Void
     var narrow = false
+    @Binding var expanded: Set<String>
+    let play: (Double) -> Void
+    let openTranscript: (MeetingInsights.Topic) -> Void
+    let onName: (String, String?) -> Void
 
     @State private var connected: Set<MeetingInsights.TicketPlatform> = []
     @State private var items: [String: MeetingMemory.Item] = [:]
     @State private var ticketItem: MeetingInsights.ActionItem?
+    @State private var allDecisions = false
 
     private var meetingID: String { record.id.uuidString }
     private func ref(_ item: MeetingInsights.ActionItem) -> String { "\(meetingID)/\(item.id)" }
-    private func play(_ seconds: Double) { Task { await playback.play(meetingID: record.id, from: seconds) } }
-    private func topicTitle(_ id: String?) -> String? { insights.topics.first { $0.id == id }?.title }
     private var people: MeetingPeople { MeetingPeople(record: record, insights: insights) }
+    private var closed: [MeetingInsights.CarryOverResolution] { insights.carryOverResolutions.filter { $0.status == .resolved && items[$0.itemRef] != nil } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 28) {
-            actionItems(connected: connected)
-            decisions.id("decisions")
-            // Empty lists add a card that says nothing; show only what was left open.
-            let layout = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16)) : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
-            layout {
-                if !insights.openQuestions.isEmpty {
-                    openList(title: "Open questions", items: insights.openQuestions, symbol: "questionmark.circle", verb: "Raised")
-                        .frame(maxWidth: .infinity)
-                }
-                if !insights.parkingLot.isEmpty {
-                    openList(title: "Parking lot", items: insights.parkingLot, symbol: "bookmark", verb: "Parked")
-                        .frame(maxWidth: .infinity)
-                }
+            if !insights.decisions.isEmpty { decisions.id("decisions") }
+            if !outline.sections.isEmpty {
+                MeetingUpdates(outline: outline, expanded: $expanded, play: play, openTranscript: openTranscript).id("updates")
             }
+            if !insights.actionItems.isEmpty || !closed.isEmpty { actionItems(connected: connected).id("actions") }
+            openList("Blockers", insights.blockers ?? [], verb: "Raised").id("blockers")
+            openList("Open questions", insights.openQuestions, verb: "Raised").id("questions")
+            openList("Parking lot", insights.parkingLot, verb: "Parked").id("parking")
             if !insights.openQuestions.isEmpty || !insights.parkingLot.isEmpty {
                 Text("Open questions and parked items come back in the pre-meeting brief with the same people.")
                     .font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkFaint)
@@ -77,22 +76,21 @@ struct InsightsActionsView: View {
                         .font(.system(size: 11)).foregroundStyle(FlowTheme.inkFaint)
                 }
             }
-            if insights.actionItems.isEmpty {
-                Text("No action items in this meeting.").font(.system(size: 12.5)).foregroundStyle(FlowTheme.inkMuted).flowCard(padding: 14)
-            } else {
+            if !insights.actionItems.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(Array(insights.actionItems.enumerated()), id: \.element.id) { index, item in
                         if index > 0 { Rectangle().fill(FlowTheme.line).frame(height: 1) }
-                        ActionItemRow(item: item, topic: topicTitle(item.topicId), memory: items[ref(item)],
+                        ActionItemRow(item: item, topic: outline.section(topicID: item.topicId, at: nil)?.title, memory: items[ref(item)],
                                       ownerColor: item.owner.map(people.color) ?? FlowTheme.accent,
+                                      guess: item.ownerSpeakerId.flatMap(people.guess),
+                                      onName: { name in if let id = item.ownerSpeakerId { onName(id, name) } },
                                       connected: connected, onToggle: { done in intelligence.setItemStatus(done ? .resolved : .open, ref: ref(item)) },
                                       onPlay: play, onCreate: { ticketItem = item }, narrow: narrow)
                     }
                 }
-                .background(FlowTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(FlowTheme.line, lineWidth: 1))
+                .listCard()
             }
-            ForEach(insights.carryOverResolutions.filter { $0.status == .resolved }, id: \.itemRef) { resolution in
+            ForEach(closed, id: \.itemRef) { resolution in
                 if let earlier = items[resolution.itemRef] {
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(FlowTheme.success)
@@ -117,50 +115,41 @@ struct InsightsActionsView: View {
                 Spacer()
                 if let error = intelligence.lastDecisionLogError {
                     FlowBadge(text: "Not logged", color: FlowTheme.warning, symbol: "exclamationmark.triangle").help(error)
-                } else if let name = intelligence.decisionLogName, !insights.decisions.isEmpty {
+                } else if let name = intelligence.decisionLogName {
                     FlowBadge(text: "Logged to \(name)", color: FlowTheme.success, symbol: "checkmark")
                 } else if intelligence.decisionLogName == nil {
                     Button("Set up a decision log") { openSettings(.decisions) }.buttonStyle(.flow(.ghost, size: .small))
                 }
             }
-            if insights.decisions.isEmpty {
-                Text("No decisions were made in this meeting.").font(.system(size: 12.5)).foregroundStyle(FlowTheme.inkMuted).flowCard(padding: 14)
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(insights.decisions.enumerated()), id: \.element.id) { index, decision in
-                        if index > 0 { Rectangle().fill(FlowTheme.line).frame(height: 1) }
-                        HStack(alignment: .top, spacing: 12) {
-                            Image(systemName: "flag").font(.system(size: 12, weight: .semibold)).foregroundStyle(FlowTheme.accent).padding(.top, 2)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(decision.text).font(.system(size: 13)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                                if !decision.madeBy.isEmpty {
-                                    Text(ListFormatter.localizedString(byJoining: people.names(decision.madeBy))).font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkFaint)
-                                }
-                            }
-                            Spacer()
-                            if let at = decision.at { PlayChip(seconds: at) { play(at) } }
-                        }
-                        .padding(.horizontal, 16).padding(.vertical, 12)
-                    }
-                    if let note = intelligence.decisionNoteURL(for: record, insights: insights) {
-                        Rectangle().fill(FlowTheme.line).frame(height: 1)
-                        HStack(spacing: 10) {
-                            Image(systemName: "doc.text").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(red: 0.49, green: 0.33, blue: 0.86))
-                            Text(note.deletingPathExtension().lastPathComponent).font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted).lineLimit(1)
-                            Spacer()
-                            Button { openInObsidian(note) } label: { Label("Open in Obsidian", systemImage: "arrow.up.right.square") }
-                                .buttonStyle(.flow(.ghost, size: .small))
-                        }
-                        .padding(.horizontal, 16).padding(.vertical, 9)
-                        .background(FlowTheme.surfaceMuted)
-                    }
+            VStack(spacing: 0) {
+                ForEach(Array(insights.decisions.prefix(allDecisions ? .max : 3).enumerated()), id: \.element.id) { index, decision in
+                    if index > 0 { Rectangle().fill(FlowTheme.line).frame(height: 1) }
+                    OutcomeRow(section: outline.section(topicID: decision.topicId, at: decision.at), text: decision.sentence,
+                               detail: decision.madeBy.isEmpty ? nil : ListFormatter.localizedString(byJoining: people.names(decision.madeBy)),
+                               at: decision.at, narrow: narrow, play: play)
                 }
-                .background(FlowTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(FlowTheme.line, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                Label("Decisions are written to your notes and never sent to Linear, Jira or Plain.", systemImage: "lock")
-                    .font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkFaint)
+                if insights.decisions.count > 3 {
+                    Rectangle().fill(FlowTheme.line).frame(height: 1)
+                    Button(allDecisions ? "Show fewer" : "Show all \(insights.decisions.count) decisions") { allDecisions.toggle() }
+                        .buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundStyle(FlowTheme.accent)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 10)
+                }
+                if let note = intelligence.decisionNoteURL(for: record, insights: insights) {
+                    Rectangle().fill(FlowTheme.line).frame(height: 1)
+                    HStack(spacing: 10) {
+                        Image(systemName: "doc.text").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(red: 0.49, green: 0.33, blue: 0.86))
+                        Text(note.deletingPathExtension().lastPathComponent).font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted).lineLimit(1)
+                        Spacer()
+                        Button { openInObsidian(note) } label: { Label("Open in Obsidian", systemImage: "arrow.up.right.square") }
+                            .buttonStyle(.flow(.ghost, size: .small))
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 9)
+                    .background(FlowTheme.surfaceMuted)
+                }
             }
+            .listCard()
+            Label("Decisions are written to your notes and never sent to Linear, Jira or Plain.", systemImage: "lock")
+                .font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkFaint)
         }
     }
 
@@ -177,37 +166,21 @@ struct InsightsActionsView: View {
         }
     }
 
-    // MARK: Open questions / parking lot
+    // MARK: Blockers / open questions / parking lot
 
-    private func openList(title: String, items: [MeetingInsights.OpenItem], symbol: String, verb: String) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(title).font(.system(size: 15, weight: .semibold))
-                Text("\(items.count)").font(.system(size: 12)).foregroundStyle(FlowTheme.inkFaint)
-                Spacer()
-            }
-            VStack(spacing: 0) {
-                if items.isEmpty {
-                    Text("Nothing left open.").font(.system(size: 12.5)).foregroundStyle(FlowTheme.inkMuted)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(14)
-                }
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    if index > 0 { Rectangle().fill(FlowTheme.line).frame(height: 1) }
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: symbol).font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Color(red: 0.27, green: 0.47, blue: 0.70)).padding(.top, 2)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(item.text).font(.system(size: 13)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                            if let by = item.raisedBy { Text("\(verb) by \(people.name(by))").font(.system(size: 11.5)).foregroundStyle(FlowTheme.inkFaint) }
-                        }
-                        Spacer()
-                        if let at = item.at { PlayChip(seconds: at) { play(at) } }
+    @ViewBuilder private func openList(_ title: String, _ items: [MeetingInsights.OpenItem], verb: String) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeading(title: title, detail: "\(items.count)")
+                VStack(spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 { Rectangle().fill(FlowTheme.line).frame(height: 1) }
+                        OutcomeRow(section: outline.section(topicID: item.topicId, at: item.at), text: item.text,
+                                   detail: item.raisedBy.map { "\(verb) by \(people.name($0))" }, at: item.at, narrow: narrow, play: play)
                     }
-                    .padding(.horizontal, 14).padding(.vertical, 11)
                 }
+                .listCard()
             }
-            .background(FlowTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(FlowTheme.line, lineWidth: 1))
         }
     }
 }
@@ -234,6 +207,8 @@ struct MeetingPeople {
         var seen = Set<String>()
         return raw.map(name).filter { seen.insert($0.lowercased()).inserted }
     }
+
+    func guess(_ id: String) -> String? { participation.guesses[id] }
 
     func color(_ raw: String) -> Color {
         index(of: raw).map { InsightsStyle.speakerPalette[$0 % InsightsStyle.speakerPalette.count] } ?? FlowTheme.accent
@@ -269,6 +244,8 @@ private struct ActionItemRow: View {
     let topic: String?
     let memory: MeetingMemory.Item?
     let ownerColor: Color
+    let guess: String?
+    let onName: (String?) -> Void
     let connected: Set<MeetingInsights.TicketPlatform>
     let onToggle: (Bool) -> Void
     let onPlay: (Double) -> Void
@@ -296,7 +273,10 @@ private struct ActionItemRow: View {
                     if let owner = item.owner {
                         HStack(spacing: 5) {
                             InitialsAvatar(name: owner, color: ownerColor, size: 16)
-                            Text(owner).font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted)
+                            Group {
+                                if let guess { VoiceName(label: owner, guess: guess, onName: onName) } else { Text(owner) }
+                            }
+                            .font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted)
                         }
                     }
                     chip(symbol: "calendar", text: item.due.flatMap(DueDate.short) ?? item.dueText ?? "No date set", faint: item.due == nil && item.dueText == nil)
