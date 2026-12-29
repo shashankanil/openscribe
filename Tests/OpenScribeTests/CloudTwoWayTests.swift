@@ -1,4 +1,5 @@
 import OpenScribeContext
+import SwiftUI
 import XCTest
 @testable import OpenScribe
 
@@ -621,7 +622,447 @@ final class CloudTwoWayTests: XCTestCase {
         }
     }
 
+    // MARK: Nothing typed is lost
+
+    private func dictate(_ app: AppController, _ text: String) -> VoiceNote {
+        app.store.addNote(rawText: text, cleanedText: text, duration: 1)
+    }
+
+    private func body(_ id: UUID) -> String? { cloud.documents[id.uuidString]?["body"] as? String }
+
+    private func has(_ app: AppController, _ text: String) -> Bool { app.store.notes.contains { $0.displayText.contains(text) } }
+
+    /// Runs on the main thread while the server handles a request.
+    private func onMain(_ work: @escaping @MainActor () -> Void) { DispatchQueue.main.sync { MainActor.assumeIsolated(work) } }
+
+    func testPhoneEditsOfADayNoteAreAllKept() async throws {
+        let (app, sync) = try start()
+        let day = dictate(app, "first dictation")
+        await sync.syncNow()
+        cloud.write(id: day.id.uuidString, title: day.title, body: body(day.id)! + "\n\nPHONE-ONE buy milk")
+        await sync.syncNow()
+        _ = dictate(app, "second dictation")
+        await sync.syncNow()
+        cloud.write(id: day.id.uuidString, title: day.title, body: body(day.id)! + "\n\nPHONE-TWO call Bob")
+        await sync.syncNow()
+        await sync.syncNow()
+        for text in ["PHONE-ONE", "PHONE-TWO"] {
+            XCTAssertTrue(has(app, text), text)
+            XCTAssertTrue(cloud.documents.values.contains { ($0["body"] as! String).contains(text) }, text)
+        }
+        // Without an upload in between, the phone goes on from its own text: no copy per keystroke.
+        let count = app.store.notes.count
+        cloud.write(id: day.id.uuidString, title: day.title, body: body(day.id)! + " at five")
+        await sync.syncNow()
+        XCTAssertEqual(app.store.notes.count, count)
+        XCTAssertTrue(has(app, "call Bob at five"))
+    }
+
+    func testAnEditOfTheCopyItselfIsNotOverwritten() async throws {
+        let (app, sync) = try start()
+        let day = dictate(app, "dictation")
+        await sync.syncNow()
+        cloud.write(id: day.id.uuidString, title: day.title, body: "PHONE-ONE")
+        await sync.syncNow()
+        let copy = try XCTUnwrap(app.store.notes.first { !$0.isDailyNote })
+        // The phone edits the copy, then the day again, before this Mac looks.
+        cloud.write(id: copy.id.uuidString, title: copy.title, body: "EDITED COPY")
+        cloud.write(id: day.id.uuidString, title: day.title, body: "PHONE-TWO")
+        await sync.syncNow()
+        await sync.syncNow()
+        XCTAssertTrue(has(app, "EDITED COPY"))
+        XCTAssertTrue(has(app, "PHONE-TWO"))
+    }
+
+    func testNoteDeletedDuringFirstUploadStaysDeleted() async throws {
+        let (app, sync) = try start()
+        for index in 0..<160 { _ = write(app, "N\(index)", "text \(index)") }
+        let last = try XCTUnwrap(ContextLibrary.loadForSync(root: root).documents.last?.id)
+        let victim = try XCTUnwrap(app.store.note(withID: UUID(uuidString: last)))
+        cloud.onBatch = { cloud in cloud.onBatch = nil; self.onMain { app.store.deleteNote(victim) }; return nil }
+        await sync.syncNow()
+        await sync.syncNow()
+        XCTAssertNil(app.store.note(withID: victim.id))
+        XCTAssertNil(cloud.documents[victim.id.uuidString], "Never sent")
+        XCTAssertEqual(cloud.live.count, 159)
+    }
+
+    func testNoteDeletedWhileABatchIsSplitIsNeverSent() async throws {
+        let (app, sync) = try start()
+        for index in 0..<4 { _ = write(app, "N\(index)", "text \(index)") }
+        let last = try XCTUnwrap(ContextLibrary.loadForSync(root: root).documents.last?.id)
+        let victim = try XCTUnwrap(app.store.note(withID: UUID(uuidString: last)))
+        cloud.onBatch = { cloud in cloud.onBatch = nil; self.onMain { app.store.deleteNote(victim) }; return 413 }
+        await sync.syncNow()
+        XCTAssertNil(cloud.documents[victim.id.uuidString])
+        await sync.syncNow()
+        XCTAssertNil(sync.error)
+        XCTAssertNil(app.store.note(withID: victim.id))
+        XCTAssertEqual(cloud.live.count, 3)
+    }
+
+    func testOldCopyInARestartedLibraryDoesNotReplaceANewerNote() async throws {
+        let (app, sync) = try start()
+        let note = write(app, "Plan", "version one"), same = write(app, "Same", "same")
+        await sync.syncNow()
+        edit(app, note.id, "version two, much longer")
+        await sync.syncNow()
+        cloud.startOver("second")
+        cloud.write(id: note.id.uuidString, title: "Plan", body: "version one")
+        cloud.write(id: same.id.uuidString, title: "Same", body: "same")
+        await sync.syncNow()
+        XCTAssertTrue(has(app, "version two, much longer"))
+        XCTAssertTrue(has(app, "version one"))
+        XCTAssertEqual(app.store.notes.count, 3, "Identical text makes no copy")
+        XCTAssertEqual(cloud.live.count, 3)
+        XCTAssertTrue(try state().entries.values.allSatisfy(\.onServer))
+        cloud.uploads = 0
+        await sync.syncNow()
+        XCTAssertEqual(cloud.uploads, 0)
+    }
+
+    func testARestartedLibraryStillLeavesOutWhatWasDeletedElsewhere() async throws {
+        let (app, sync) = try start()
+        let day = dictate(app, "one")
+        let meeting = try addMeeting(app)
+        await sync.syncNow()
+        cloud.write(id: day.id.uuidString, deleted: true)
+        cloud.write(id: meeting.id.uuidString, deleted: true)
+        await sync.syncNow()
+        cloud.startOver("second")
+        await sync.syncNow()
+        XCTAssertEqual(cloud.live, [])
+        XCTAssertFalse(try state().entries.values.contains(where: \.onServer))
+        _ = dictate(app, "two")
+        await sync.syncNow()
+        XCTAssertEqual(cloud.live, [day.id.uuidString])
+    }
+
+    func testRevisionsFromAnUploadOnlySessionDontOutliveTheLibrary() async throws {
+        cloud.rev = 900
+        cloud.canRead = false
+        let (app, sync) = try start()
+        let a = write(app, "A", "a"), b = write(app, "B", "b")
+        await sync.syncNow()
+        cloud.startOver("second")
+        cloud.canRead = true
+        cloud.write(id: a.id.uuidString, title: "A", body: "a edited on the phone")
+        await sync.syncNow()
+        await sync.syncNow()
+        XCTAssertEqual(app.store.note(withID: a.id)?.displayText, "a edited on the phone")
+        XCTAssertTrue(cloud.live.contains(b.id.uuidString))
+    }
+
+    func testAnUploadOnlySessionThatCarriesOnMakesNoCopies() async throws {
+        cloud.canRead = false
+        let (app, sync) = try start()
+        let a = write(app, "A", "a"), day = dictate(app, "one")
+        let meeting = try addMeeting(app)
+        await sync.syncNow()
+        cloud.canRead = true
+        cloud.uploads = 0
+        await sync.syncNow()
+        XCTAssertEqual(sync.access, .twoWay)
+        XCTAssertEqual(cloud.uploads, 0)
+        XCTAssertEqual(Set(app.store.notes.map(\.id)), [a.id, day.id])
+        XCTAssertEqual(cloud.live, [a.id.uuidString, day.id.uuidString, meeting.id.uuidString])
+    }
+
+    // MARK: Lost replies
+
+    func testUndoingAnEditWhoseReplyWasLostReachesTheCloud() async throws {
+        let (app, sync) = try start()
+        let note = write(app, "A", "one")
+        await sync.syncNow()
+        edit(app, note.id, "two")
+        cloud.loseNextReply = true
+        await sync.syncNow()
+        XCTAssertEqual(body(note.id), "two")
+        edit(app, note.id, "one")
+        await sync.syncNow()
+        XCTAssertNil(sync.error)
+        XCTAssertEqual(app.store.notes.map(\.displayText), ["one"])
+        XCTAssertEqual(body(note.id), "one")
+        cloud.uploads = 0
+        await sync.syncNow()
+        XCTAssertEqual(cloud.uploads, 0)
+    }
+
+    func testUndoingALostEditInAnUploadOnlySession() async throws {
+        cloud.canRead = false
+        let (app, sync) = try start()
+        let note = write(app, "A", "one")
+        await sync.syncNow()
+        edit(app, note.id, "two")
+        cloud.loseNextReply = true
+        await sync.syncNow()
+        edit(app, note.id, "one")
+        await sync.syncNow()
+        XCTAssertEqual(body(note.id), "one")
+    }
+
+    func testUndoingALostEditThatAnotherDeviceChangedOrDeletedKeepsTheText() async throws {
+        let (app, sync) = try start()
+        let changed = write(app, "A", "one"), deleted = write(app, "B", "uno")
+        await sync.syncNow()
+        edit(app, changed.id, "two")
+        edit(app, deleted.id, "dos")
+        cloud.loseNextReply = true
+        await sync.syncNow()
+        cloud.write(id: changed.id.uuidString, title: "A", body: "two, and the phone")
+        cloud.write(id: deleted.id.uuidString, deleted: true)
+        edit(app, changed.id, "one")
+        edit(app, deleted.id, "uno")
+        await sync.syncNow()
+        XCTAssertEqual(Set(app.store.notes.map(\.displayText)), ["one", "two, and the phone", "uno"])
+        XCTAssertEqual(cloud.live.count, 3)
+    }
+
+    func testANoteRestoredAfterALostDeletionStays() async throws {
+        let (app, sync) = try start()
+        let note = write(app, "A", "one")
+        await sync.syncNow()
+        app.store.deleteNote(note)
+        cloud.loseNextReply = true
+        await sync.syncNow()
+        XCTAssertEqual(cloud.live, [])
+        app.store.updateNote(note)
+        await sync.syncNow()
+        XCTAssertNil(sync.error)
+        XCTAssertEqual(app.store.notes.map(\.id), [note.id])
+        XCTAssertEqual(cloud.live, [note.id.uuidString])
+        XCTAssertEqual(body(note.id), "one")
+    }
+
+    func testUndoingALostDayNoteUploadReachesTheCloudButAPhoneEditIsNotOverwritten() async throws {
+        let (app, sync) = try start()
+        let day = dictate(app, "one")
+        await sync.syncNow()
+        let before = body(day.id)
+        _ = dictate(app, "two")
+        cloud.loseNextReply = true
+        await sync.syncNow()
+        XCTAssertNotEqual(body(day.id), before)
+        app.store.removeCapture(try XCTUnwrap(app.store.note(withID: day.id)?.captures?.last?.id), from: day.id)
+        await sync.syncNow()
+        XCTAssertEqual(body(day.id), before)
+
+        cloud.write(id: day.id.uuidString, title: day.title, body: "from the phone")
+        await sync.syncNow()
+        cloud.write(id: day.id.uuidString, title: day.title, body: "from the phone") // Saved again unchanged.
+        await sync.syncNow()
+        cloud.write(id: day.id.uuidString, title: "Renamed", body: "from the phone")
+        await sync.syncNow()
+        await sync.syncNow()
+        XCTAssertEqual(body(day.id), "from the phone", "Nothing changed here, so the day isn't pushed back")
+        XCTAssertEqual(app.store.notes.count, 2)
+        XCTAssertEqual(app.store.note(withID: day.id)?.displayTitle, "Renamed")
+    }
+
+    func testARecordingIsPushedAgainOnlyAfterItsOwnLostUpload() async throws {
+        let (app, sync) = try start()
+        var meeting = try addMeeting(app)
+        await sync.syncNow()
+        let id = meeting.id.uuidString
+        cloud.write(id: id, title: "Elsewhere", body: "elsewhere", kind: "meeting")
+        await sync.syncNow()
+        await sync.syncNow()
+        XCTAssertEqual(cloud.documents[id]?["title"] as? String, "Elsewhere")
+
+        meeting.title = "Two"
+        try app.meetings.store.save(meeting)
+        cloud.loseNextReply = true
+        await sync.syncNow()
+        XCTAssertEqual(cloud.documents[id]?["title"] as? String, "Two")
+        meeting.title = "Standup"
+        try app.meetings.store.save(meeting)
+        await sync.syncNow()
+        XCTAssertEqual(cloud.documents[id]?["title"] as? String, "Standup")
+    }
+
+    // MARK: Day note titles
+
+    func testRenamingADayNoteElsewhereWhileDictatingHere() async throws {
+        let (app, sync) = try start()
+        let day = dictate(app, "one")
+        await sync.syncNow()
+        cloud.write(id: day.id.uuidString, title: "Renamed", body: body(day.id)!, tags: ["trip"], extra: ["durationSeconds": 1])
+        _ = dictate(app, "two")
+        await sync.syncNow()
+        XCTAssertEqual(app.store.notes.count, 1)
+        XCTAssertEqual(app.store.note(withID: day.id)?.displayTitle, "Renamed")
+        XCTAssertEqual(cloud.documents[day.id.uuidString]?["title"] as? String, "Renamed")
+        XCTAssertEqual(cloud.documents[day.id.uuidString]?["tags"] as? [String], ["trip"])
+        XCTAssertTrue(body(day.id)!.contains("two"))
+    }
+
+    // MARK: Open editors
+
+    private func textView(_ view: NSView) -> NSTextView? {
+        if let text = view as? NSTextView, text.isEditable, !text.isFieldEditor { return text }
+        return view.subviews.lazy.compactMap { self.textView($0) }.first
+    }
+
+    private func pause(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
+
+    private func show<V: View>(_ view: V) -> (NSWindow, NSView) {
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(contentRect: .init(x: -5000, y: -5000, width: 1000, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        return (window, host)
+    }
+
+    private func type(_ text: String, in host: NSView) throws {
+        let view = try XCTUnwrap(textView(host))
+        view.insertText(text, replacementRange: NSRange(location: (view.string as NSString).length, length: 0))
+    }
+
+    /// ⌘N in the notes page, with "hello" typed, saved and synced.
+    private func newNote(_ app: AppController, _ sync: CloudSyncController) async throws -> (NSWindow, NSView, UUID) {
+        app.workspaceSection = .notes
+        let (window, host) = show(NotesView(controller: app))
+        await pause(0.3)
+        let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
+                                                 context: nil, characters: "n", charactersIgnoringModifiers: "n", isARepeat: false, keyCode: 45))
+        XCTAssertTrue(window.performKeyEquivalent(with: key))
+        await pause(0.5)
+        try type("hello", in: host)
+        await pause(0.7)
+        let id = try XCTUnwrap(app.store.notes.first?.id)
+        await sync.syncNow()
+        XCTAssertEqual(cloud.live, [id.uuidString])
+        return (window, host, id)
+    }
+
+    func testTypingInAnOpenEditorSurvivesADownload() async throws {
+        let (app, sync) = try start()
+        let note = write(app, "Plan", "base")
+        await sync.syncNow()
+        let (window, host) = show(NoteEditorView(note: note, controller: app, onDelete: {}))
+        defer { window.contentView = nil }
+        await pause(0.3)
+        cloud.write(id: note.id.uuidString, title: "Plan", body: "phone")
+        try type(" MACTYPED", in: host)
+        await sync.syncNow()
+        await pause(0.8)
+        XCTAssertTrue(has(app, "MACTYPED"))
+        XCTAssertTrue(app.store.notes.contains { $0.displayText == "phone" })
+    }
+
+    func testTypingInANewNoteDeletedElsewhere() async throws {
+        let (app, sync) = try start()
+        let (window, host, id) = try await newNote(app, sync)
+        defer { window.contentView = nil }
+        cloud.write(id: id.uuidString, deleted: true)
+        await sync.syncNow()
+        await pause(0.4)
+        guard textView(host) != nil else { return } // A closed editor takes no typing.
+        try type(" AND MORE", in: host)
+        await pause(0.8)
+        XCTAssertTrue(has(app, "AND MORE"))
+    }
+
+    func testTypingGoesOnInANoteThatMovedToANewId() async throws {
+        let (app, sync) = try start()
+        let (window, host, id) = try await newNote(app, sync)
+        defer { window.contentView = nil }
+        cloud.write(id: id.uuidString, deleted: true)
+        try type(" UNSAVED", in: host)
+        await sync.syncNow()
+        XCTAssertNil(app.store.note(withID: id))
+        XCTAssertTrue(has(app, "hello UNSAVED"))
+        await pause(0.4)
+        try type(" AND MORE", in: host)
+        await pause(0.8)
+        XCTAssertEqual(app.store.notes.map(\.displayText), ["hello UNSAVED AND MORE"])
+        await sync.syncNow()
+        XCTAssertEqual(cloud.live.count, 1)
+    }
+
+    func testTypingInAnEditorThatOutlivesItsNoteIsSavedAsANewNote() async throws {
+        let (app, sync) = try start()
+        let note = write(app, "Plan", "base"), other = write(app, "Other", "deleted here")
+        await sync.syncNow()
+        // On their own, these stay open whatever happens to the note.
+        let (window, host) = show(NoteEditorView(note: note, controller: app, onDelete: {}))
+        let (second, otherHost) = show(NoteEditorView(note: other, controller: app, onDelete: {}))
+        defer { window.contentView = nil; second.contentView = nil }
+        await pause(0.3)
+        cloud.write(id: note.id.uuidString, deleted: true)
+        await sync.syncNow()
+        app.deleteNote(other)
+        try type(" TYPED", in: host)
+        try type(" GONE", in: otherHost)
+        await pause(0.8)
+        XCTAssertEqual(app.store.notes.map(\.displayText), ["base TYPED"], "Only what another device deleted comes back")
+        XCTAssertNotEqual(app.store.notes.first?.id, note.id)
+        try type(" MORE", in: host)
+        await pause(0.8)
+        XCTAssertEqual(app.store.notes.map(\.displayText), ["base TYPED MORE"])
+    }
+
+    // MARK: Sessions that change halfway
+
+    func testSigningInAgainKeepsSyncOnWhenTheAccountCantBeCheckedYet() async throws {
+        let (app, sync) = try start()
+        _ = write(app, "A", "a")
+        await sync.syncNow()
+        app.updateSettings { $0.cloudSyncScreenshots = true }
+        cloud.failMe = 1
+        try await signIn(sync, code: "same", token: "osk_new")
+        XCTAssertTrue(app.settings.cloudSyncEnabled)
+        XCTAssertTrue(app.settings.cloudSyncScreenshots)
+        await settle(sync)
+        XCTAssertNil(sync.error)
+        XCTAssertTrue(app.settings.cloudSyncEnabled)
+        XCTAssertEqual(sync.account, .signedIn(email: cloud.email))
+    }
+
+    func testAnotherAccountThatCantBeCheckedYetGetsNothing() async throws {
+        // Signed in to the first account without anything synced, and synced.
+        for synced in [false, true] {
+            try? FileManager.default.removeItem(at: root.appendingPathComponent(CloudSyncState.fileName))
+            FakeCloud.shared = FakeCloud()
+            let (app, sync) = try start(signedIn: false, enabled: false)
+            try await signIn(sync, code: "one", token: cloud.token)
+            app.updateSettings { $0.cloudSyncEnabled = true }
+            if app.store.notes.isEmpty { _ = write(app, "Private", "for account one") }
+            if synced { await sync.syncNow() }
+            FakeCloud.shared = FakeCloud(id: "two", email: "two@example.com", token: "osk_two")
+            cloud.failMe = 1
+            try await signIn(sync, code: "two", token: "osk_two")
+            await settle(sync)
+            XCTAssertFalse(app.settings.cloudSyncEnabled)
+            XCTAssertEqual(cloud.uploads, 0)
+            await sync.signOut()
+        }
+    }
+
+    func testAFileUploadedAsTheSessionEndsIsNotRecorded() async throws {
+        let (app, sync) = try start()
+        app.updateSettings { $0.cloudSyncScreenshots = true; $0.cloudMediaReviewPending = false }
+        try addScreenshot(app)
+        cloud.onFile = { cloud in cloud.onFile = nil; self.onMain { try? self.saveToken("osk_other") } }
+        await sync.syncNow()
+        XCTAssertEqual(cloud.files.count, 1)
+        XCTAssertEqual(try state().media ?? [:], [:])
+    }
+
     // MARK: Files
+
+    @discardableResult
+    private func addScreenshot(_ app: AppController) throws -> NoteCapture {
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 30, pixelsHigh: 20, bitsPerSample: 8, samplesPerPixel: 4,
+                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        try FileManager.default.createDirectory(at: app.store.attachmentsURL, withIntermediateDirectories: true)
+        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: app.store.attachmentURL("one.png"))
+        let shot = NoteCapture(id: UUID(), createdAt: Date(), title: "", rawText: "", text: "", duration: 0, sourceApplication: nil,
+                               sourceBundleIdentifier: nil, kind: .screenshot, attachment: "one.png", meetingID: nil)
+        app.store.addCapture(shot)
+        return shot
+    }
 
     func testScreenshotsStillUploadForANoteWhoseRevisionChanged() async throws {
         let (app, sync) = try start()
@@ -671,6 +1112,10 @@ final class FakeCloud: @unchecked Sendable {
     var loseNextReply = false
     /// Runs before a batch is handled; a status refuses it.
     var onBatch: ((FakeCloud) -> Int?)?
+    /// Runs before an attachment is stored.
+    var onFile: ((FakeCloud) -> Void)?
+    /// How many times `/me` fails.
+    var failMe = 0
     var codes: [String: (challenge: String, token: String)] = [:]
     var uploads = 0
     var sawBaseRev = false
@@ -722,6 +1167,7 @@ final class FakeCloud: @unchecked Sendable {
         guard bearer == token else { return .json(401, ["error": "unauthorized"]) }
         switch (request.httpMethod ?? "GET", path) {
         case ("GET", "/api/v1/me"):
+            if failMe > 0 { failMe -= 1; return .json(503, ["error": "busy"]) }
             return .json(200, ["id": id, "email": email, "documentCount": live.count])
         case ("GET", "/api/v1/documents"):
             guard hasDownloads else { return .json(404, ["error": "not_found"]) }
@@ -764,6 +1210,7 @@ final class FakeCloud: @unchecked Sendable {
             guard path.hasPrefix("/api/v1/attachments/") else { return .json(404, ["error": "not_found"]) }
             let key = String(path.dropFirst("/api/v1/attachments/".count))
             guard live.contains(String(key.split(separator: "/")[0])) else { return .json(404, ["error": "document_not_found"]) }
+            onFile?(self)
             if request.httpMethod == "DELETE" { files.remove(key) } else { files.insert(key) }
             return .json(200, [:])
         }
