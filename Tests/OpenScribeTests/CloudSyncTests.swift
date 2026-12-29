@@ -77,7 +77,23 @@ final class CloudSyncPlanTests: XCTestCase {
         var meeting = doc("m", body: "", kind: .meeting)
         meeting.transcript = String(repeating: "a", count: 2_000_000)
         let fitted = CloudDocuments.fitted(meeting)
-        XCTAssertLessThan(fitted.transcript?.utf8.count ?? 0, 1_600_000)
+        XCTAssertTrue(fitted.transcript?.hasSuffix("The full text is on the Mac.]") == true)
+        // The Worker counts three bytes per UTF-16 unit of everything together, and refuses more than 1.9 MB.
+        for (body, transcript) in [(0, 700_000), (700_000, 0), (700_000, 700_000), (10, 700_000), (700_000, 10)] {
+            for letter in ["a", "क", "👩‍👩‍👧"] {
+                meeting.body = String(repeating: letter, count: body)
+                meeting.transcript = String(repeating: letter, count: transcript)
+                meeting.summary = String(repeating: "s", count: 20_000)
+                let fitted = CloudDocuments.fitted(meeting)
+                let units = fitted.body.utf16.count + fitted.transcript!.utf16.count + fitted.summary!.utf16.count
+                XCTAssertLessThan(units * 3, 1_880_000)
+                XCTAssertGreaterThan(units * 3, 1_800_000, "No more is cut than needed")
+                XCTAssertTrue(fitted.body.hasSuffix(body == 0 ? "" : letter), "Never in the middle of a character")
+            }
+        }
+        meeting.body = "notes"
+        meeting.transcript = String(repeating: "a", count: 590_000)
+        XCTAssertEqual(CloudDocuments.fitted(meeting), meeting)
         let note = doc("n", body: String(repeating: "a", count: 2_000_000))
         XCTAssertEqual(CloudDocuments.fitted(note), note, "A trimmed note could come back and replace the full one")
     }

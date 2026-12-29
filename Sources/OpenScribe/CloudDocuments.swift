@@ -123,12 +123,22 @@ enum CloudDocuments {
     static func fitted(_ document: ContextDocument) -> ContextDocument {
         guard document.kind == .meeting else { return document }
         var document = document
-        let limit = 1_500_000
-        if let transcript = document.transcript, transcript.utf8.count > limit {
-            document.transcript = String(transcript.prefix(limit)) + "\n\n[Transcript trimmed for sync. The full text is on the Mac.]"
+        // The server counts three bytes for every UTF-16 unit of the whole document and takes up to 1.9 MB. This leaves some for ids and JSON.
+        let rest = ([document.title, document.summary ?? ""] + document.actionItems + document.tags).reduce(0) { $0 + $1.utf16.count }
+        let limit = max(0, 620_000 - rest), transcript = document.transcript ?? ""
+        guard document.body.utf16.count + transcript.utf16.count > limit else { return document }
+        document.body = cut(document.body, to: max(limit / 2, limit - transcript.utf16.count))
+        let room = limit - document.body.utf16.count
+        if transcript.utf16.count > room {
+            document.transcript = cut(transcript, to: room) + "\n\n[Transcript trimmed for sync. The full text is on the Mac.]"
         }
-        if document.body.utf8.count > limit { document.body = String(document.body.prefix(limit)) }
         return document
+    }
+
+    private static func cut(_ text: String, to units: Int) -> String {
+        guard text.utf16.count > units else { return text }
+        let end = text.utf16.index(text.startIndex, offsetBy: units)
+        return String(text[..<text.rangeOfComposedCharacterSequence(at: end).lowerBound])
     }
 
     /// A hash of everything except `updatedAt`, which changes on every sync. Tells whether the local copy changed.
