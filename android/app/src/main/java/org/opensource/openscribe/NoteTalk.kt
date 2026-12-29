@@ -326,8 +326,14 @@ class NoteTalk(
             file.inputStream().use { input ->
                 val piece = ByteArray(PIECE_BYTES)
                 while (!heard.isCompleted) {
-                    val read = input.readNBytes(piece, 0, piece.size)
-                    if (read <= 0) break
+                    // Whole pieces, so a sample is never cut in two. (readNBytes needs Android 13.)
+                    var read = 0
+                    while (read < piece.size) {
+                        val more = input.read(piece, read, piece.size - read)
+                        if (more < 0) break
+                        read += more
+                    }
+                    if (read == 0) break
                     transcriber.feed(piece, 0, read)
                     if (pace > 0) delay(pace)
                 }
