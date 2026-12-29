@@ -241,7 +241,8 @@ final class CloudLocalWorkerTests: XCTestCase {
         let first = try await trade(good, verifier)
         XCTAssertEqual(first.status, 200)
         let me = try await http("GET", "/api/v1/me", token: XCTUnwrap(first.json["token"] as? String))
-        XCTAssertEqual(me.json["id"] as? String, String(CloudDocuments.sha256("openscribe-account:" + user.id).prefix(32)))
+        let id = String(CloudDocuments.sha256("openscribe-account:" + user.id).prefix(32))
+        XCTAssertEqual(me.json["id"] as? String, id)
         XCTAssertEqual(me.json["email"] as? String, user.email)
 
         let again = try await trade(good, verifier)
