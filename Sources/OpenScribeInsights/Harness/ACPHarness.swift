@@ -106,7 +106,8 @@ public final class ACPHarness: Harness, @unchecked Sendable {
         }, requests: { method, params in
             router.touch()
             switch method {
-            case "session/request_permission": return policy.decide(params)
+            case "session/request_permission":
+                return policy.decide(params, announcedTool: router.toolName(for: params?["toolCall"]?["toolCallId"]?.stringValue))
             case "fs/read_text_file": return try Self.readTextFile(params, policy: policy)
             default: throw ACPError.rpc(code: -32601, message: "Method not found: \(method)", data: nil)
             }
@@ -175,6 +176,8 @@ final class UpdateRouter: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: AsyncThrowingStream<HarnessEvent, Error>.Continuation?
     private(set) var lastActivity = Date()
+    /// Tool names by call id, for agents that name a tool when announcing it but not when asking permission.
+    private var toolNames: [String: String] = [:]
 
     func attach(_ continuation: AsyncThrowingStream<HarnessEvent, Error>.Continuation?) {
         lock.lock(); defer { lock.unlock() }
@@ -186,12 +189,16 @@ final class UpdateRouter: @unchecked Sendable {
 
     var idleSeconds: TimeInterval { lock.lock(); defer { lock.unlock() }; return Date().timeIntervalSince(lastActivity) }
 
+    func toolName(for callID: String?) -> String? { lock.lock(); defer { lock.unlock() }; return callID.flatMap { toolNames[$0] } }
+
     func deliver(_ params: JSONValue?) {
+        let update = params?["update"]
         lock.lock()
         lastActivity = Date()
+        if let id = update?["toolCallId"]?.stringValue, let name = PermissionPolicy.toolName(update) { toolNames[id] = name }
         let continuation = self.continuation
         lock.unlock()
-        guard let continuation, let event = Self.event(params?["update"]) else { return }
+        guard let continuation, let event = Self.event(update) else { return }
         continuation.yield(event)
     }
 

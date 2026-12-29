@@ -212,10 +212,11 @@ public extension HarnessSession {
 /// and call OpenScribe's own tools; shell, network and writes are always refused, so no dialog is needed.
 public struct PermissionPolicy: Sendable, Equatable {
     public var readableRoots: [URL]
-    /// Tool name prefixes that are always allowed (OpenScribe's own MCP tools).
+    /// Tool name prefixes that are always allowed (OpenScribe's own MCP tools). Each ends in `__`, so a
+    /// server whose name merely starts the same doesn't match.
     public var allowedToolPrefixes: [String]
 
-    public init(readableRoots: [URL], allowedToolPrefixes: [String] = ["mcp__openscribe"]) {
+    public init(readableRoots: [URL], allowedToolPrefixes: [String] = ["mcp__\(EvidenceServer.serverName)__"]) {
         self.readableRoots = readableRoots.map { $0.standardizedFileURL.resolvingSymlinksInPath() }
         self.allowedToolPrefixes = allowedToolPrefixes
     }
@@ -225,18 +226,35 @@ public struct PermissionPolicy: Sendable, Equatable {
         return readableRoots.contains { url.path == $0.path || url.path.hasPrefix($0.path + "/") }
     }
 
+    /// The tool a `tool_call`, `tool_call_update` or permission request is for. Claude Code's adapter puts it in
+    /// `name` since 0.71.0 and in `_meta` before that.
+    static func toolName(_ toolCall: JSONValue?) -> String? {
+        toolCall?["name"]?.stringValue ?? toolCall?["_meta"]?["claudeCode"]?["toolName"]?.stringValue
+    }
+
     /// Answers `session/request_permission` with an ACP `RequestPermissionOutcome`.
-    public func decide(_ params: JSONValue?) -> JSONValue {
+    /// - Parameter announcedTool: the name the agent gave when it announced this call, for agents that leave it
+    ///   out of the request (Claude Code's adapter before 0.71.0).
+    public func decide(_ params: JSONValue?, announcedTool: String? = nil) -> JSONValue {
         let toolCall = params?["toolCall"]
         let options = params?["options"]?.arrayValue ?? []
         let kind = toolCall?["kind"]?.stringValue ?? "other"
-        // The title is for people and may be reworded, so it only counts when the agent sends no name.
-        let tool = toolCall?["name"]?.stringValue ?? toolCall?["title"]?.stringValue ?? ""
         let paths = (toolCall?["locations"]?.arrayValue ?? []).compactMap { $0["path"]?.stringValue }
-        let ownTool = allowedToolPrefixes.contains { tool.hasPrefix($0) }
-            || (toolCall?["rawInput"]?["server"]?.stringValue).map { name in allowedToolPrefixes.contains { "mcp__\(name)".hasPrefix($0) } } == true
+        // The title is never used: it can be a shell command or anything else the model wrote. `rawInput` is the
+        // tool's own arguments, so its `server` only counts when nothing names the tool.
+        let ownTool: Bool
+        if let tool = Self.toolName(toolCall) ?? announcedTool {
+            ownTool = allowedToolPrefixes.contains { tool.hasPrefix($0) }
+        } else if let server = toolCall?["rawInput"]?["server"]?.stringValue {
+            ownTool = allowedToolPrefixes.contains("mcp__\(server)__")
+        } else {
+            ownTool = false
+        }
         let safeRead = ["read", "search", "think"].contains(kind) && !paths.isEmpty && paths.allSatisfy(canRead)
         let allow = ownTool || safeRead
+        if !allow, Self.toolName(toolCall) == nil, announcedTool == nil {
+            NSLog("OpenScribe refused an agent's tool call that came without a tool name (kind: %@)", kind)
+        }
         let wanted = allow ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"]
         for kind in wanted {
             if let option = options.first(where: { $0["kind"]?.stringValue == kind }), let id = option["optionId"]?.stringValue {
