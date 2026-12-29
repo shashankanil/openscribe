@@ -616,9 +616,14 @@ final class CloudSyncController: ObservableObject {
         return (!batches.isEmpty, conflict)
     }
 
+    private func hasNote(_ key: String) -> Bool { app?.store.note(withID: UUID(uuidString: key)) != nil }
+
     /// Uploads one batch and records each document's outcome. Returns true if the server has something newer.
     private func send(_ batch: [CloudUpload], run: Run) async throws -> Bool {
         try check(run)
+        // Batches are planned up front, and since then a document may have been deleted here, or a deleted note restored.
+        let batch = batch.filter { $0.document.deleted ? !hasNote($0.key) : hasNote($0.key) || Self.recordingExists(root: dataRoot, id: $0.key) }
+        guard !batch.isEmpty else { return false }
         CloudPlan.willSend(batch, state: &state)
         try state.save(root: dataRoot)
         var outcomes: [CloudPlan.Outcome?]
@@ -707,6 +712,7 @@ final class CloudSyncController: ObservableObject {
             let parts = key.split(separator: "/", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { continue }
             _ = try await request("api/v1/attachments/\(Self.pathComponent(state.entries[parts[0]]?.id ?? parts[0]))/\(Self.pathComponent(parts[1]))", method: "DELETE", token: token)
+            guard self.token == token, server == run.server else { return nil }
             state.media?.removeValue(forKey: key)
             mediaChanged = true
             try state.save(root: dataRoot)
@@ -721,12 +727,14 @@ final class CloudSyncController: ObservableObject {
             do {
                 encoded = try await Task.detached(priority: .utility) { try await CloudMedia.encode(attachment) }.value
             } catch {
+                guard self.token == token, server == run.server else { return warning }
                 // An unreadable file won't get better by retrying; try again when it changes.
                 state.media = (state.media ?? [:]).merging([key: .init(stamp: stamp, sha256: "", bytes: 0)]) { $1 }
                 try state.save(root: dataRoot)
                 continue
             }
             defer { try? FileManager.default.removeItem(at: encoded.url) }
+            guard self.token == token, server == run.server else { return warning }
             if let existing = state.media?[key], existing.sha256 == encoded.sha256 {
                 state.media?[key]?.stamp = stamp // Same bytes as last time.
                 try state.save(root: dataRoot)
@@ -749,6 +757,8 @@ final class CloudSyncController: ObservableObject {
             } catch let CloudError.server(status, _) where status == 404 || status == 415 || status == 400 {
                 continue // The document isn't on the server yet, or the file was refused; retry on the next sync.
             }
+            // Signing out or deleting the cloud data meanwhile ended what this belongs to.
+            guard self.token == token, server == run.server else { return warning }
             var media = state.media ?? [:]
             media[key] = .init(stamp: stamp, sha256: encoded.sha256, bytes: encoded.bytes)
             state.media = media
