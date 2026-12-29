@@ -212,6 +212,10 @@ final class PermissionPolicyTests: XCTestCase {
         let own: JSONValue = ["toolCall": ["kind": "other", "title": "mcp__openscribe-evidence__speaker_turns"], "options": options]
         XCTAssertEqual(policy.decide(shell)["outcome"]?["optionId"]?.stringValue, "no")
         XCTAssertEqual(policy.decide(own)["outcome"]?["optionId"]?.stringValue, "yes")
+        let renamed: JSONValue = ["toolCall": ["kind": "other", "title": "Speaker turns", "name": "mcp__openscribe-evidence__speaker_turns"], "options": options]
+        let disguised: JSONValue = ["toolCall": ["kind": "execute", "title": "mcp__openscribe; rm -rf ~", "name": "Bash"], "options": options]
+        XCTAssertEqual(policy.decide(renamed)["outcome"]?["optionId"]?.stringValue, "yes")
+        XCTAssertEqual(policy.decide(disguised)["outcome"]?["optionId"]?.stringValue, "no")
         XCTAssertEqual(policy.decide(["toolCall": ["kind": "execute"], "options": []])["outcome"]?["outcome"]?.stringValue, "cancelled")
     }
 
