@@ -1,0 +1,79 @@
+# Two-way sync
+
+One Google account, one library, on every device. This page is the contract between OpenScribe Cloud (`cloud/`) and each app (macOS, Windows, Android). The document shape and the rest of the API are in [CONTEXT-API.md](CONTEXT-API.md). Clipboard and dictation between a phone and a Mac stay on [Phone Link](PHONE-LINK.md), which is end-to-end encrypted and never goes through this sync.
+
+## Sign-in with a one-time code
+
+Custom URL schemes can be claimed by any app on a device, so a token must not travel in one. Clients use PKCE:
+
+1. Make a random `verifier` (43–128 characters of `[A-Za-z0-9._~-]`) and a random `state`. Open `GET /app/login?redirect_uri=openscribe://auth&state=<state>&code_challenge=<base64url(SHA-256(verifier)), no padding>&code_challenge_method=S256` in the system browser.
+2. After Google sign-in the browser opens `openscribe://auth?code=<code>&state=<state>`, or `?error=access_denied&state=<state>`. Reject a `state` that wasn't sent from this device.
+3. `POST /app/token` with JSON `{"code","verifier"}` returns `{"token":"osk_…"}`. A code works once and expires after 2 minutes. Any failure is `400 {"error":"invalid_grant"}`; start again.
+
+Without `code_challenge` the old reply (`?token=…`) still works, for Mac versions already installed. Such a token can upload but not download: `GET /api/v1/documents` answers `403 {"error":"sign_in_again"}`, and the app should offer to sign in again while uploads go on. New clients must reject a reply without `code`. `/app/token` can also answer `429` (plain text) when tried too often.
+
+Store the token in the Keychain, Android Keystore or Windows Credential Manager. On `401` from any `/api/v1` call, drop the token, keep the local library, and ask the person to sign in again. `POST /api/v1/logout` revokes this device only.
+
+## Revisions
+
+The server gives every accepted write (create, edit or deletion) a `rev`: an integer that only goes up within an account. Device clocks don't decide anything.
+
+### Download changes
+
+`GET /api/v1/documents?since=<rev>&limit=<1–200, default 100>`
+
+```json
+{ "library": "1767000000000", "documents": [ { "...document fields": "", "deleted": false, "rev": 42 } ], "cursor": 42, "hasMore": false }
+```
+
+- Ordered by `rev`, only documents with `rev > since`. Start from `0`. Send `cursor` back as the next `since`, and repeat while `hasMore` is true.
+- `library` is an opaque id. If it differs from the one stored with the cursor, the cloud library was deleted and started over, so revisions did too: forget the cursor and every stored `rev`, start again from `0`, and delete nothing locally.
+- Deletions arrive as documents with `deleted: true` and empty content.
+- A page may hold fewer than `limit` documents, because pages are also capped at about 4 MB.
+- Save the cursor only after every document in the page has been saved locally.
+- `400 {"error":"invalid_request"}` for a bad `since` or `limit`.
+
+### Upload changes
+
+`POST /api/v1/documents/batch`, as before, with an optional `baseRev` on each document: the `rev` this device last saw for it, or `0` for a document it created.
+
+- With `baseRev`, the write is accepted only if the server's `rev` still equals it (or, for `0`, the document doesn't exist). `updatedAt` is not compared.
+- Without `baseRev`, the older rule applies: accepted only when `updatedAt` is newer, and never over a document that a device using `baseRev` has written. That one is a `conflict`, also listed in `errors`.
+- `updatedAt` is capped at the server's time.
+
+The reply gains `results`, one entry per submitted document, in order:
+
+```json
+{ "accepted": 1, "skipped": 1, "errors": [], "results": [
+  { "index": 0, "id": "…", "status": "accepted", "rev": 43 },
+  { "index": 1, "id": "…", "status": "conflict", "rev": 40 } ] }
+```
+
+`status` is `accepted`, `conflict` (`rev` is the server's current one), `stale` (no `baseRev`, not newer) or `invalid` (see `errors`).
+
+## What every client does
+
+A sync is: download until `hasMore` is false, apply, then upload local changes. Run it on launch, on returning to the foreground, shortly after a local edit, and periodically.
+
+For each document, keep the last synced `rev` and a hash of the content as synced. "Changed locally" means the current hash differs from that one.
+
+| Server | Local | Do |
+|---|---|---|
+| changed | unchanged or absent | take the server's copy |
+| unchanged | changed | upload with `baseRev` |
+| changed | changed, same content | record the new `rev` |
+| changed | changed, different content | keep both: the server's copy keeps the id, the local one becomes a new note titled `<title> (copy from <device>)` with a new id |
+| deleted | unchanged | delete locally |
+| deleted | changed | keep the local text as a new note with a new id |
+| unchanged | deleted | upload `deleted: true` with `baseRev` |
+
+- A `conflict` reply means: download again, then apply the table.
+- A lost reply also shows up as a `conflict`. The "same content" row resolves it, so uploads are safe to retry.
+- **Never infer a deletion from absence** unless this device held that document and the person removed it. A missing or unreadable local file, a fresh install, a profile switch or a downloaded document the app can't show are not deletions.
+- Skip content a device can't represent, but keep it stored and don't upload a reduced version. A Mac meeting has more in it than a document, so other devices treat meetings they didn't record as read-only.
+- Unknown fields are ignored.
+- When the signed-in account changes, never upload the previous account's library to the new one without asking.
+
+## Privacy
+
+Uploading is off until the person turns it on for that device. On a phone, the sign-in screen says that notes sync, and has the switch. Screenshots and recordings remain a separate choice. Signing out keeps the local library; "Delete cloud data" removes the server copy for all devices.

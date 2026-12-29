@@ -73,13 +73,16 @@ Screenshots and meeting recordings uploaded by the app are stored in R2 and belo
 - Only the single-file result includes `url`, a signed link that expires after **one hour** and needs no auth header. `GET /media/<token>` streams the bytes with `Content-Type`, `Accept-Ranges: bytes`, `Range` → `206` (single range; `416` if unsatisfiable), `Content-Disposition: inline`, `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`. Bad or expired tokens get `403`; a token for an attachment that has since been deleted gets `404`.
 - `get_attachment {documentId, id}`: PNG or JPEG screenshots up to 5 MB come back as `[{type:"image", data:<base64>, mimeType}, {type:"text", text:<metadata>}]`. Larger images, HEIC images and all recordings come back as `[{type:"text", text:<metadata + signed URL>}, {type:"resource_link", uri:<signed URL>, name:<filename>, title, description?:<caption>, mimeType, size}]`. Structured content is `{documentId, documentTitle, attachment}`.
 
-## Sync API (desktop app → Worker)
+## Sync API (apps ↔ Worker)
+
+How apps sign in and keep one library in step on every device is in [SYNC.md](SYNC.md).
 
 All endpoints under `/api/v1`, JSON, `Authorization: Bearer <app token>` except login.
 
-- `GET /app/login?redirect_uri=openscribe://auth&state=<random>` – browser flow. Google sign-in, then redirects to `openscribe://auth?token=<app token>&state=<state>`. Only the `openscribe://auth` redirect is allowed. The token is opaque, stored hashed (SHA-256) server-side, revocable.
+- `GET /app/login?redirect_uri=openscribe://auth&state=<random>` – browser flow for older Macs. New clients add a PKCE challenge and trade a one-time code at `POST /app/token` (SYNC.md). Google sign-in, then redirects to `openscribe://auth?token=<app token>&state=<state>`. Only the `openscribe://auth` redirect is allowed. The token is opaque, stored hashed (SHA-256) server-side, revocable.
 - `GET /api/v1/me` → `{ email, name, documentCount, lastSyncAt, attachmentCount, attachmentBytes }`
 - `POST /api/v1/documents/batch` body `{ documents: [Document] }` (≤ 200 per call, ≤ 5 MB) → `{ accepted, skipped }`. Upsert by `(user, id)`; a document is replaced only when its `updatedAt` is newer. `deleted: true` tombstones it (removed from search and MCP results).
+- `GET /api/v1/documents?since=<rev>&limit=<1–200>` – everything that changed after a revision, deletions included (SYNC.md). Uploads may carry `baseRev`, and the batch reply lists a status per document in `results`.
 - `DELETE /api/v1/documents/:id` – tombstones the document. Tombstoning (here or with `deleted: true` in a batch) also deletes the document's attachments.
 - `PUT /api/v1/attachments/:documentId/:attachmentId` – upload or replace one attachment. Body: the raw bytes (≤ 95 MB). Headers:
   - `Content-Type` (required): `image/jpeg`, `image/png`, `image/heic` for screenshots; `audio/mp4`, `audio/m4a`, `audio/aac`, `audio/mpeg` for recordings. Other types → `415`.
