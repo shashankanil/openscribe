@@ -241,9 +241,8 @@ final class CloudLocalWorkerTests: XCTestCase {
         let first = try await trade(good, verifier)
         XCTAssertEqual(first.status, 200)
         let me = try await http("GET", "/api/v1/me", token: XCTUnwrap(first.json["token"] as? String))
-        // The Worker doesn't send `id` yet; without it the Mac goes by the email address.
-        let id = me.json["id"] as? String
-        XCTAssertTrue(id == nil || id == user.id)
+        let id = String(CloudDocuments.sha256("openscribe-account:" + user.id).prefix(32))
+        XCTAssertEqual(me.json["id"] as? String, id)
         XCTAssertEqual(me.json["email"] as? String, user.email)
 
         let again = try await trade(good, verifier)
@@ -560,9 +559,7 @@ final class CloudLocalWorkerTests: XCTestCase {
         try database.run("UPDATE users SET email = 'renamed-' || email WHERE id = ?1", user.id)
         let restarted = try restart(mac)
         await sync(restarted)
-        XCTExpectFailure("GET /api/v1/me has no `id`, so a new address looks like another account and holds the library back", strict: false) {
-            XCTAssertEqual(restarted.cloud.heldCount, 0)
-        }
+        XCTAssertEqual(restarted.cloud.heldCount, 0)
         XCTAssertEqual(try bodies(user), ["a"])
         XCTAssertEqual(restarted.texts, ["a"])
     }

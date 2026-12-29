@@ -78,6 +78,7 @@ For each document, keep the last synced `rev` and a hash of the content as synce
 - **Never infer a deletion from absence** unless this device held that document and the person removed it. A missing or unreadable local file, a fresh install, a profile switch or a downloaded document the app can't show are not deletions.
 - Skip content a device can't represent, but keep it stored and don't upload a reduced version. A Mac meeting has more in it than a document, so other devices treat meetings they didn't record as read-only.
 - Unknown fields are ignored.
+- Recognize an account by the `id` from `GET /api/v1/me`. It stays the same when the email address changes. Fall back to the email if a server doesn't send one.
 - When the signed-in account changes, never upload the previous account's library to the new one without asking.
 
 ## Privacy
