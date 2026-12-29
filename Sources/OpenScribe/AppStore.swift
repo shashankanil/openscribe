@@ -7,7 +7,7 @@ final class AppStore: ObservableObject {
         didSet { if !settingsAlreadyPersisted { persistSettings() } }
     }
     @Published private(set) var notes: [VoiceNote] {
-        didSet { persistNotes() }
+        didSet { if !notesAlreadyPersisted { persistNotes() } }
     }
     @Published private(set) var storageError: String?
 
@@ -19,6 +19,12 @@ final class AppStore: ObservableObject {
     private var writeFailures: [URL: String] = [:]
     private var lastNotesWriteSucceeded = true
     private var settingsAlreadyPersisted = false
+    private var notesAlreadyPersisted = false
+    /// Notes removed by someone's own action, never by a missing or unreadable file or by sync.
+    var onNotesRemoved: (([UUID]) -> Void)?
+    /// Notes another device deleted since launch, with the note that holds the text edited here, if there was one.
+    /// An editor still open on one of them saves what's typed instead of dropping it.
+    private(set) var removedBySync: [UUID: UUID?] = [:]
 
     init(rootURL overrideRootURL: URL? = nil) {
         let appRoot = overrideRootURL ?? AppPaths.root
@@ -154,7 +160,10 @@ final class AppStore: ObservableObject {
         let removed = notes[index].captures?.first { $0.id == captureID }
         var note = notes[index]
         note.removeCapture(captureID)
-        if note.captures?.isEmpty == true { notes.remove(at: index) } else { notes[index] = note }
+        if note.captures?.isEmpty == true {
+            notes.remove(at: index)
+            onNotesRemoved?([noteID])
+        } else { notes[index] = note }
         if let removed { deleteAttachment(of: removed) }
     }
 
@@ -213,6 +222,24 @@ final class AppStore: ObservableObject {
         let removed = notes.first { $0.id == note.id }
         notes.removeAll { $0.id == note.id }
         removed?.captures?.forEach(deleteAttachment)
+        if removed != nil {
+            forgetMove(to: note.id)
+            onNotesRemoved?([note.id])
+        }
+    }
+
+    /// Notes on disk match the ones in memory, so sync can rely on them and save into them.
+    var canSyncNotes: Bool { !blockedFiles.contains(notesURL) && writeFailures[notesURL] == nil }
+
+    /// Notes changed by a download. They show up only once they're on disk, so a failed write loses nothing.
+    /// `moved` maps notes whose text went on under a new id.
+    func applySynced(_ updated: [VoiceNote], moved: [UUID: UUID] = [:]) -> Bool {
+        guard persist(updated, to: notesURL) else { return false }
+        for id in Set(notes.map(\.id)).subtracting(updated.map(\.id)) { removedBySync[id] = .some(moved[id]) }
+        notesAlreadyPersisted = true
+        notes = updated
+        notesAlreadyPersisted = false
+        return true
     }
 
     func togglePin(_ note: VoiceNote) {
@@ -226,10 +253,17 @@ final class AppStore: ObservableObject {
         return notes.first(where: { $0.id == id })
     }
 
+    /// Someone deleted the note that took the text over, so an old editor mustn't bring it back.
+    private func forgetMove(to id: UUID) {
+        removedBySync = removedBySync.filter { $0.key != id && $0.value != id }
+    }
+
     func clearNotes() {
         let removed = notes
+        removedBySync = [:]
         notes.removeAll()
         removed.flatMap { $0.captures ?? [] }.forEach(deleteAttachment)
+        onNotesRemoved?(removed.map(\.id))
     }
 
     func hasPersistedNote(_ id: UUID) -> Bool {
@@ -344,7 +378,7 @@ private extension FileManager {
     }
 }
 
-private extension JSONEncoder {
+extension JSONEncoder {
     static var whisperFlow: JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601

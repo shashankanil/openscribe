@@ -10,7 +10,7 @@ Custom URL schemes can be claimed by any app on a device, so a token must not tr
 2. After Google sign-in the browser opens `openscribe://auth?code=<code>&state=<state>`, or `?error=access_denied&state=<state>`. Reject a `state` that wasn't sent from this device.
 3. `POST /app/token` with JSON `{"code","verifier"}` returns `{"token":"osk_…"}`. A code works once and expires after 2 minutes. Any failure is `400 {"error":"invalid_grant"}`; start again.
 
-Without `code_challenge` the old reply (`?token=…`) still works, for Mac versions already installed. Such a token can upload but not download: `GET /api/v1/documents` answers `403 {"error":"sign_in_again"}`, and the app should offer to sign in again while uploads go on. New clients must reject a reply without `code`. `/app/token` can also answer `429` (plain text) when tried too often.
+Without `code_challenge` the old reply (`?token=…`) still works, for Mac versions already installed. Such a token can upload but not download: `GET /api/v1/documents` answers `403 {"error":"sign_in_again"}`, and the app should offer to sign in again while uploads go on. New clients must reject a reply without `code`. The one exception is a self-hosted server from before one-time codes: a client may accept its `?token=…` if the `state` matches and the server isn't the default one, and must then use that token only for uploading. `/app/token` can also answer `429` (plain text) when tried too often.
 
 Store the token in the Keychain, Android Keystore or Windows Credential Manager. On `401` from any `/api/v1` call, drop the token, keep the local library, and ask the person to sign in again. `POST /api/v1/logout` revokes this device only.
 
@@ -27,7 +27,8 @@ The server gives every accepted write (create, edit or deletion) a `rev`: an int
 ```
 
 - Ordered by `rev`, only documents with `rev > since`. Start from `0`. Send `cursor` back as the next `since`, and repeat while `hasMore` is true.
-- `library` is an opaque id. If it differs from the one stored with the cursor, the cloud library was deleted and started over, so revisions did too: forget the cursor, every stored `rev` and the hash each note was last synced as, start again from `0`, and delete nothing locally.
+- `library` is an opaque id. If it differs from the one stored with the cursor, the cloud library was deleted and started over, so revisions did too: forget the cursor and every stored `rev`, start again from `0`, and delete nothing locally. The new library may hold old copies from other devices, so forget the content hashes too: nothing local counts as unchanged. The same content settles as synced, and different content keeps both.
+- A `rev` stored before the client knew its `library`, from a session that could only upload, may belong to a library that has been deleted since. Don't compare it: treat those documents the same way when the first `library` arrives.
 - Deletions arrive as documents with `deleted: true` and empty content.
 - A page may hold fewer than `limit` documents, because pages are also capped at about 4 MB.
 - Save the cursor only after every document in the page has been saved locally.
@@ -67,11 +68,13 @@ For each document, keep the last synced `rev` and a hash of the content as synce
 | deleted | changed | keep the local text as a new note with a new id |
 | unchanged | deleted | upload `deleted: true` with `baseRev` |
 | changed | deleted | the server's copy comes back |
-| changed, but the same as this device last synced | changed or deleted | keep the local change and upload it on the new `rev` |
-| changed, but the same as this device last sent without seeing the reply | anything, even back to the text last synced | keep what is here and, if it differs, upload it on the new `rev` |
+| changed, but the same as this device last synced or sent | changed or deleted | keep the local change and upload it on the new `rev` |
 
 - A `conflict` reply means: download again, then apply the table.
-- A lost reply also shows up as a `conflict`. The "same content" row resolves it, so uploads are safe to retry. Remember the hash of what was sent until the reply is recorded, and check the server's copy against it first: an edit that was sent and then undone looks unchanged here. Forget it when the reply is `invalid`.
+- A lost reply also shows up as a `conflict`. The "same content" row resolves it, so uploads are safe to retry. Remember the hash of what was sent until the reply is recorded, and forget it when the reply is `invalid`.
+- After a lost reply, going back to the text synced before is a change too: when the server turns out to have the upload, send the older text on the new `rev`. If another device has changed or deleted it since, keep both. A document deleted here and then restored is uploaded again on the `rev` of its own deletion.
+- Right before each request, leave out documents that were deleted since the uploads were planned.
+- If another device deletes a note while someone here is typing in it, save what they type as a new note.
 - **Never infer a deletion from absence** unless this device held that document and the person removed it. A missing or unreadable local file, a fresh install, a profile switch or a downloaded document the app can't show are not deletions.
 - Skip content a device can't represent, but keep it stored and don't upload a reduced version. A Mac meeting has more in it than a document, so other devices treat meetings they didn't record as read-only.
 - Unknown fields are ignored.
@@ -81,3 +84,13 @@ For each document, keep the last synced `rev` and a hash of the content as synce
 ## Privacy
 
 On a phone, the sign-in screen has the upload switch and says where notes go. It starts on, and nothing uploads before the person continues. On a computer, uploading is off until the person turns it on. Screenshots and recordings remain a separate choice. Signing out keeps the local library; "Delete cloud data" removes the server copy for all devices and signs them out. A device that signs in again with uploading on sends its local library again.
+
+## On the Mac
+
+- `CloudMerge` holds the table, `CloudPlan` decides uploads, `CloudSyncState` is saved in `cloud-library.json` in the profile. The older `cloud-sync.json` is read once and left as it is.
+- Only a deletion someone makes on the Mac is sent. A synced document that's missing for another reason is downloaded again.
+- Written notes are edited both ways. A remote edit changes the text, title and tags; pinning and the original transcript stay.
+- A day note's text is generated from its dictations, screenshots and meetings, so other devices can change only its title and tags. An edited text becomes a note of its own, `<title> (copy from another device)`, and the day stays as it is. Later edits go into the same copy until the Mac uploads the day again or the copy is changed; the next one then gets a new copy. A title or tags changed elsewhere are taken even when the day has new entries here. A day note deleted elsewhere stays on the Mac and syncs again, under its own id, once something is added to it.
+- A meeting recorded on the Mac is never changed or deleted by a download. If it's deleted elsewhere, the recording stays on the Mac and isn't uploaded again.
+- Meetings from other devices, and kinds this version doesn't know, are kept as JSON in `CloudLibrary/`. The local MCP server reads the meetings there.
+- After the account or server changes, what was already on the Mac is held back until the person chooses to upload it. If the account can't be checked right after signing in, sync keeps its setting, and nothing moves until the check succeeds.

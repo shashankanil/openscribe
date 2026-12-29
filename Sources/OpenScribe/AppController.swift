@@ -131,6 +131,9 @@ final class AppController: ObservableObject {
         meetings.currentSettings = { [weak self] in self?.store.settings }
         meetings.onTranscriptEdited = { [weak self] id in self?.intelligence.transcriptEdited(id) }
         meetings.onTranscriptReady = { [weak self] id in self?.intelligence.enqueue(id) }
+        store.onNotesRemoved = { [weak cloud] ids in cloud?.documentsRemoved(ids) }
+        meetings.store.onDeleted = { [weak cloud] id in cloud?.documentsRemoved([id]) }
+        cloud.documentsRemoved(meetings.store.discarded)
         meetings.store.discarded.forEach(store.removeMeetingEntries)
         // A meeting still named by its date gets a title once its summary exists, even if it isn't open.
         meetings.onReady = { [weak self] id in

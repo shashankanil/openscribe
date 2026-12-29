@@ -29,51 +29,73 @@ final class CloudSyncPlanTests: XCTestCase {
         XCTAssertFalse(saved.cloudSyncRecordings || saved.cloudMediaReviewPending)
     }
 
+    private func plan(_ documents: [ContextDocument], _ state: inout CloudSyncState, twoWay: Bool = false) -> [ContextDocument] {
+        CloudPlan.uploads(library: library(documents), state: &state, twoWay: twoWay, now: now).map(\.document)
+    }
+
     func testFirstSyncUploadsEverythingStampedNow() {
-        let plan = CloudSyncController.plan(library: library([doc("a", body: "one"), doc("b", body: "two")]),
-                                            state: .init(server: "s"), now: now)
-        let docs = plan.batches.flatMap { $0 }.map(\.document)
+        var state = CloudSyncState(server: "s")
+        let docs = plan([doc("a", body: "one"), doc("b", body: "two")], &state)
         XCTAssertEqual(Set(docs.map(\.id)), ["a", "b"])
         XCTAssertTrue(docs.allSatisfy { $0.updatedAt == now }, "Edits without a new updatedAt must still win on the server")
     }
 
-    func testOnlyChangedDocumentsAndDeletionsAreSent() {
-        let a = doc("a", body: "one"), b = doc("b", body: "two"), gone = doc("gone", body: "x", kind: .meeting)
-        var state = CloudSyncController.SyncState(server: "s")
-        for item in [a, b, gone] {
-            state.entries[item.id] = .init(hash: CloudSyncController.fingerprint(item), kind: item.kind.rawValue, createdAt: item.createdAt)
+    func testOnlyChangedDocumentsAndRealDeletionsAreSent() {
+        let a = doc("a", body: "one"), b = doc("b", body: "two"), gone = doc("gone", body: "x", kind: .meeting), lost = doc("lost", body: "y")
+        var state = CloudSyncState(server: "s")
+        for item in [a, b, gone, lost] {
+            state.entries[item.id] = .init(hash: CloudDocuments.fingerprint(item), kind: item.kind.rawValue, createdAt: item.createdAt)
         }
+        state.markDeleted("gone")
         var edited = b
         edited.body = "two, edited"
-        let plan = CloudSyncController.plan(library: library([a, edited]), state: state, now: now)
-        let docs = plan.batches.flatMap { $0 }.map(\.document)
-        XCTAssertEqual(docs.map(\.id).sorted(), ["b", "gone"])
-        let tombstone = try? XCTUnwrap(docs.first { $0.id == "gone" })
+        let docs = plan([a, edited], &state)
+        XCTAssertEqual(docs.map(\.id).sorted(), ["b", "gone"], "A document that's merely missing is never deleted")
+        let tombstone = docs.first { $0.id == "gone" }
         XCTAssertEqual(tombstone?.deleted, true)
         XCTAssertEqual(tombstone?.kind, .meeting)
     }
 
     func testFingerprintIgnoresUpdatedAt() {
         var a = doc("a", body: "one")
-        let before = CloudSyncController.fingerprint(a)
+        let before = CloudDocuments.fingerprint(a)
         a.updatedAt = now
-        XCTAssertEqual(CloudSyncController.fingerprint(a), before)
+        XCTAssertEqual(CloudDocuments.fingerprint(a), before)
         a.title = "Renamed"
-        XCTAssertNotEqual(CloudSyncController.fingerprint(a), before)
+        XCTAssertNotEqual(CloudDocuments.fingerprint(a), before)
     }
 
     func testLargeLibrariesAreBatchedWithinServerLimits() {
         let docs = (0..<400).map { doc("d\($0)", body: String(repeating: "word ", count: 20)) }
-        let plan = CloudSyncController.plan(library: library(docs), state: .init(server: "s"), now: now)
-        XCTAssertEqual(plan.batches.flatMap { $0 }.count, 400)
-        XCTAssertTrue(plan.batches.allSatisfy { $0.count <= 150 })
+        var state = CloudSyncState(server: "s")
+        let batches = CloudPlan.batches(CloudPlan.uploads(library: library(docs), state: &state, twoWay: true, now: now))
+        XCTAssertEqual(batches.flatMap { $0 }.count, 400)
+        XCTAssertTrue(batches.allSatisfy { $0.count <= 150 })
     }
 
     func testHugeTranscriptsAreTrimmedToFitOneRow() {
         var meeting = doc("m", body: "", kind: .meeting)
         meeting.transcript = String(repeating: "a", count: 2_000_000)
-        let fitted = CloudSyncController.fitted(meeting)
-        XCTAssertLessThan(fitted.transcript?.utf8.count ?? 0, 1_600_000)
+        let fitted = CloudDocuments.fitted(meeting)
+        XCTAssertTrue(fitted.transcript?.hasSuffix("The full text is on the Mac.]") == true)
+        // The Worker counts three bytes per UTF-16 unit of everything together, and refuses more than 1.9 MB.
+        for (body, transcript) in [(0, 700_000), (700_000, 0), (700_000, 700_000), (10, 700_000), (700_000, 10)] {
+            for letter in ["a", "क", "👩‍👩‍👧"] {
+                meeting.body = String(repeating: letter, count: body)
+                meeting.transcript = String(repeating: letter, count: transcript)
+                meeting.summary = String(repeating: "s", count: 20_000)
+                let fitted = CloudDocuments.fitted(meeting)
+                let units = fitted.body.utf16.count + fitted.transcript!.utf16.count + fitted.summary!.utf16.count
+                XCTAssertLessThan(units * 3, 1_880_000)
+                XCTAssertGreaterThan(units * 3, 1_800_000, "No more is cut than needed")
+                XCTAssertTrue(fitted.body.hasSuffix(body == 0 ? "" : letter), "Never in the middle of a character")
+            }
+        }
+        meeting.body = "notes"
+        meeting.transcript = String(repeating: "a", count: 590_000)
+        XCTAssertEqual(CloudDocuments.fitted(meeting), meeting)
+        let note = doc("n", body: String(repeating: "a", count: 2_000_000))
+        XCTAssertEqual(CloudDocuments.fitted(note), note, "A trimmed note could come back and replace the full one")
     }
 }
 
@@ -164,6 +186,14 @@ final class CloudMediaTests: XCTestCase {
         try Data([1, 2, 3, 4]).write(to: png)
         work = CloudSyncController.planMedia(library, state: state, screenshots: true, recordings: true)
         XCTAssertEqual(work.uploads.map(\.id), ["s1"], "An edited file is sent again")
+
+        // Nothing readable on this Mac: nothing is removed from the cloud.
+        work = CloudSyncController.planMedia([:], state: state, screenshots: true, recordings: true)
+        XCTAssertEqual(work.deletions, [])
+        work = CloudSyncController.planMedia([:], state: state, screenshots: true, recordings: true, listed: ["note": ["s1"]])
+        XCTAssertEqual(work.deletions, [], "The note still lists the screenshot; only its file is missing")
+        work = CloudSyncController.planMedia([:], state: state, screenshots: true, recordings: true, listed: ["note": []])
+        XCTAssertEqual(work.deletions, ["note/s1"])
     }
 }
 
