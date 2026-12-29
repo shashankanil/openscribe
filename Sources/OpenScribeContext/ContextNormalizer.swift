@@ -9,7 +9,7 @@ enum ContextNormalizer {
 
     // MARK: Notes
 
-    static func document(for note: StoredNote, fallbackDate: Date) -> NormalizedNote? {
+    static func document(for note: StoredNote, fallbackDate: Date, keepEmpty: Bool = false) -> NormalizedNote? {
         let createdAt = note.createdAt ?? note.captures?.compactMap(\.createdAt).min() ?? fallbackDate
         let updatedAt = max(note.lastCapturedAt ?? createdAt, createdAt)
         var extras: [String] = []
@@ -23,7 +23,7 @@ enum ContextNormalizer {
             }
         }
         let title = note.displayTitle
-        if body.isEmpty && title == "Untitled note" && extras.isEmpty { return nil }
+        if !keepEmpty && body.isEmpty && title == "Untitled note" && extras.isEmpty { return nil }
         if let app = note.sourceApplication, !app.isEmpty { extras.append(app) }
         let document = ContextDocument(
             id: note.id,
