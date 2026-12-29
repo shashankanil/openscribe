@@ -21,9 +21,10 @@
     "global-shortcut:allow-is-registered",
     "global-shortcut:allow-register",
     "global-shortcut:allow-unregister",
-    "opener:allow-open-path",
+    { "identifier": "opener:allow-open-path", "allow": [{ "path": "$APPDATA/Attachments/**" }] },
     "opener:allow-reveal-item-in-dir",
     "opener:allow-open-url",
+    "opener:allow-default-urls",
     "store:default"
   ]
 }
