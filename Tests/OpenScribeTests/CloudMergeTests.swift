@@ -13,7 +13,7 @@ final class CloudMergeTests: XCTestCase {
 
     private func local(_ body: String, hash: String, owner: CloudMerge.Owner = .text, title: String = "T") -> CloudMerge.Local {
         let kind = owner == .recording ? "meeting" : "note"
-        return .init(hash: hash, content: server(body, kind: kind, title: title).content, body: body, owner: owner)
+        return .init(hash: hash, content: server(body, kind: kind, title: title).content, body: body, owner: owner, title: title)
     }
 
     private func entry(_ body: String, hash: String = "base", rev: Int = 3, kind: String = "note") -> Entry {
@@ -61,7 +61,11 @@ final class CloudMergeTests: XCTestCase {
 
     func testDayNotesTakeOnlyTitleAndTags() {
         XCTAssertEqual(decide(local("a", hash: "base", owner: .timeline), entry("a"), server("a", title: "Renamed")), .takeServer)
-        XCTAssertEqual(decide(local("a", hash: "new", owner: .timeline), entry("z"), server("a", title: "Renamed")), .keepLocal)
+        XCTAssertEqual(decide(local("a", hash: "new", owner: .timeline), entry("z"), server("a", title: "Renamed")), .takeNames)
+        XCTAssertEqual(decide(local("a", hash: "new", owner: .timeline), nil, server("a", title: "Renamed")), .copyServer, "Never synced: keep both titles")
+        var known = entry("z")
+        known.remoteBody = CloudDocuments.bodyHash("z")
+        XCTAssertEqual(decide(local("a", hash: "new", owner: .timeline), known, server("z", title: "Renamed")), .takeNames, "Only the title changed there")
         XCTAssertEqual(decide(local("a", hash: "base", owner: .timeline), entry("a"), server("b")), .copyServer)
         XCTAssertEqual(decide(local("a", hash: "new", owner: .timeline), entry("z"), server("b")), .copyServer)
         XCTAssertEqual(decide(local("a", hash: "base", owner: .timeline), entry("a"), server("", deleted: true)), .keepHere)

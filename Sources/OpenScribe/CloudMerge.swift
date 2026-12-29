@@ -20,17 +20,22 @@ enum CloudMerge {
         var content: String
         var body: String
         var owner: Owner
+        var title: String
+        var tags: [String]
 
-        init(hash: String, content: String, body: String, owner: Owner) {
+        init(hash: String, content: String, body: String, owner: Owner, title: String = "", tags: [String] = []) {
             self.hash = hash
             self.content = content
             self.body = body
             self.owner = owner
+            self.title = title
+            self.tags = tags
         }
 
         init(_ document: ContextDocument, owner: Owner) {
             let document = CloudDocuments.fitted(document)
-            self.init(hash: CloudDocuments.fingerprint(document), content: CloudDocuments.contentHash(document), body: document.body, owner: owner)
+            self.init(hash: CloudDocuments.fingerprint(document), content: CloudDocuments.contentHash(document), body: document.body, owner: owner,
+                      title: document.title, tags: document.tags)
         }
     }
 
@@ -51,8 +56,11 @@ enum CloudMerge {
         case keepAsNew
         /// The server deleted it. It stays on this Mac and isn't uploaded again.
         case keepHere
-        /// The server deleted a day note that has gone on since: upload it again.
+        /// The server deleted a day note that has gone on since, or this Mac deleted a document and it was restored:
+        /// upload it again.
         case revive
+        /// Another device changed only a day note's title and tags: take those, and keep the text.
+        case takeNames
         /// Another device edited a day note's text: that text becomes a note of its own, and the day stays as it is.
         case copyServer
     }
@@ -60,10 +68,14 @@ enum CloudMerge {
     static func decide(local: Local?, entry: CloudSyncState.Entry?, server: ServerDocument) -> Action {
         if let rev = entry?.rev, server.rev <= rev { return .nothing }
         let unchanged = local != nil && local?.hash == entry?.hash
+        // Back to the synced text after an upload that may have arrived is a change too, and so is restoring a deleted note.
+        let untouched = unchanged && entry?.deleted != true && (entry?.sent == nil || entry?.sent == local?.content)
         if server.deleted {
             guard let local else { return .deleteLocal }
+            // Our own deletion, whose reply was lost.
+            if entry?.deleted == true || entry?.sent == CloudSyncState.Entry.tombstone { return .revive }
             switch local.owner {
-            case .text: return unchanged ? .deleteLocal : .keepAsNew
+            case .text: return untouched ? .deleteLocal : .keepAsNew
             case .timeline: return unchanged || entry?.kept != nil ? .keepHere : .revive
             case .recording: return .keepHere
             }
@@ -74,10 +86,16 @@ enum CloudMerge {
         if ours { return .keepLocal }
         switch local.owner {
         case .recording: return .keepLocal
-        case .text: return unchanged ? .takeServer : .keepBoth
+        case .text: return untouched ? .takeServer : .keepBoth
         case .timeline:
-            guard server.body.trimmingCharacters(in: .whitespacesAndNewlines) == local.body else { return .copyServer }
-            return unchanged ? .takeServer : .keepLocal
+            let body = CloudDocuments.bodyHash(server.body)
+            let sameText = body == CloudDocuments.bodyHash(local.body)
+            if sameText && unchanged { return .takeServer }
+            if body == entry?.remoteBody || body == entry?.sentBody { return .takeNames }
+            guard sameText else { return .copyServer }
+            if CloudDocuments.title(server.title, body: server.body) == local.title && server.tags == local.tags { return .keepLocal }
+            // Without an earlier sync to compare with, there's no telling which title is newer: keep both.
+            return (entry?.hash ?? "").isEmpty ? .copyServer : .takeNames
         }
     }
 }
@@ -150,7 +168,10 @@ struct CloudApply {
             var entry = state.entries[key] ?? .init(hash: local?.hash ?? "", kind: server.kind, createdAt: server.createdAt)
             entry.rev = server.rev
             entry.remote = nil
+            entry.remoteBody = nil
             entry.sent = nil
+            entry.sentBody = nil
+            entry.copy = nil
             entry.deleted = nil
             if action == .revive {
                 entry.hash = ""
@@ -161,8 +182,19 @@ struct CloudApply {
             state.entries[key] = entry
             state.dropMedia(of: key) // The server removed the files with the document.
         case .copyServer:
-            copyServer(server, key: key)
+            let copy = copyServer(server, key: key)
             keep(server, key: key, local: local)
+            state.entries[key]?.copy = copy
+        case .takeNames:
+            guard let index, let local else { return }
+            let entry = state.entries[key]
+            // The text on the server is what this Mac sent last, and it has changed here since.
+            let body = CloudDocuments.bodyHash(server.body)
+            let ownUpload = body == entry?.sentBody && body != entry?.remoteBody
+            takeNames(server, index: index)
+            keep(server, key: key, local: local)
+            state.entries[key]?.hash = entry?.hash == local.hash && !ownUpload
+                ? CloudDocuments.local(notes[index])?.hash ?? "" : CloudSyncState.Entry.unsent
         }
     }
 
@@ -174,6 +206,7 @@ struct CloudApply {
     private mutating func record(_ server: ServerDocument, key: String, hash: String) {
         var entry = CloudSyncState.Entry(hash: hash, kind: server.kind, createdAt: server.createdAt, rev: server.rev)
         entry.remote = server.content
+        entry.remoteBody = CloudDocuments.bodyHash(server.body)
         entry.id = server.id
         entry.created = server.created
         state.entries[key] = entry
@@ -181,9 +214,13 @@ struct CloudApply {
 
     private mutating func keep(_ server: ServerDocument, key: String, local: CloudMerge.Local?) {
         var entry = state.entries[key] ?? .init(hash: "", kind: server.kind, createdAt: server.createdAt)
+        // Our own upload arrived without a reply, and the text has gone back to the one synced before it: send that.
+        if let local, entry.sent == server.content, entry.hash == local.hash { entry.hash = CloudSyncState.Entry.unsent }
         entry.rev = server.rev
         entry.remote = server.content
+        entry.remoteBody = CloudDocuments.bodyHash(server.body)
         entry.sent = nil
+        entry.sentBody = nil
         entry.kept = nil
         entry.id = server.id
         entry.created = server.created
@@ -210,11 +247,16 @@ struct CloudApply {
         }
         // Only what the other device changed. Pinning, the original transcript and the rest stay.
         guard let current = CloudDocuments.document(for: notes[index]) else { return }
-        if CloudDocuments.title(server.title, body: server.body) != current.title { notes[index].title = server.title }
+        takeNames(server, index: index)
         if server.body.trimmingCharacters(in: .whitespacesAndNewlines) != current.body { notes[index].editedText = server.body }
+        record(server, key: key, hash: CloudDocuments.local(notes[index])?.hash ?? "")
+    }
+
+    private mutating func takeNames(_ server: ServerDocument, index: Int) {
+        guard let current = CloudDocuments.document(for: notes[index]) else { return }
+        if CloudDocuments.title(server.title, body: server.body) != current.title { notes[index].title = server.title }
         if server.tags != current.tags { notes[index].tags = server.tags }
         notesChanged = true
-        record(server, key: key, hash: CloudDocuments.local(notes[index])?.hash ?? "")
     }
 
     private mutating func insert(_ note: VoiceNote) {
@@ -231,24 +273,28 @@ struct CloudApply {
         if held { state.held.insert(note.id.uuidString) }
     }
 
-    /// One copy per day note on this Mac, brought up to date with later edits unless someone changed it.
-    private mutating func copyServer(_ server: ServerDocument, key: String) {
-        let id = CloudDocuments.uuid(from: "\(state.device):\(key)")
-        let title = CloudDocuments.copyTitle(CloudDocuments.title(server.title, body: server.body), device: "another device")
-        if let index = notes.firstIndex(where: { $0.id == id }) {
-            let entry = state.entries[id.uuidString]
-            if notes[index].displayText == server.body { return }
-            if let entry, entry.hash == CloudDocuments.local(notes[index])?.hash {
+    /// Puts another device's text of a day note into a note of its own: the one from its last edit if that still goes
+    /// on from there, or a new one.
+    private mutating func copyServer(_ server: ServerDocument, key: String) -> CloudSyncState.Entry.Copy {
+        let text = CloudDocuments.sha256(server.body)
+        if let copy = state.entries[key]?.copy, let index = notes.firstIndex(where: { $0.id.uuidString == copy.id }),
+           CloudDocuments.sha256(notes[index].displayText) == copy.text {
+            if copy.text != text {
                 notes[index].editedText = server.body
                 notesChanged = true
-                return
             }
+            return .init(id: copy.id, text: text)
         }
-        let taken = state.entries[id.uuidString] != nil || notes.contains { $0.id == id }
-        var copy = VoiceNote(id: taken ? UUID() : id, createdAt: Date(timeIntervalSince1970: server.createdAt.timeIntervalSince1970.rounded(.down)),
+        // The same id when a page is applied again after a crash.
+        var id = CloudDocuments.uuid(from: "\(state.device):\(key):\(server.rev)")
+        if notes.contains(where: { $0.id == id && $0.displayText == server.body }) { return .init(id: id.uuidString, text: text) }
+        if state.entries[id.uuidString] != nil || notes.contains(where: { $0.id == id }) { id = UUID() }
+        let title = CloudDocuments.copyTitle(CloudDocuments.title(server.title, body: server.body), device: "another device")
+        var copy = VoiceNote(id: id, createdAt: Date(timeIntervalSince1970: server.createdAt.timeIntervalSince1970.rounded(.down)),
                              title: title, rawText: "", cleanedText: server.body, duration: 0, source: "Note")
         copy.tags = server.tags
         insert(copy)
+        return .init(id: id.uuidString, text: text)
     }
 }
 
@@ -276,8 +322,10 @@ enum CloudPlan {
             let hash = CloudDocuments.fingerprint(document)
             let current = state.entries[key]
             // After a download, a document without a revision isn't on the server (any more).
-            guard current?.hash != hash || (twoWay && (current?.rev ?? 0) == 0), current?.rejected != hash else { continue }
             let content = CloudDocuments.contentHash(document)
+            // Nor can an uploading session find out whether something else it sent arrived.
+            let unsure = twoWay ? (current?.rev ?? 0) == 0 : current?.sent.map { $0 != content } ?? false
+            guard current?.hash != hash || unsure, current?.rejected != hash else { continue }
             document.id = current?.id ?? key
             // Older servers only take something newer than what they have, and local edits don't always move `updatedAt`.
             document.updatedAt = max(document.updatedAt, now)
@@ -321,10 +369,17 @@ enum CloudPlan {
 
     /// Notes that a batch is on its way, so a lost reply is recognized by the next download.
     static func willSend(_ batch: [CloudUpload], state: inout CloudSyncState) {
-        for upload in batch where !upload.document.deleted {
+        for upload in batch {
+            guard !upload.document.deleted else {
+                state.entries[upload.key]?.sent = CloudSyncState.Entry.tombstone
+                state.entries[upload.key]?.sentBody = nil
+                continue
+            }
             var entry = state.entries[upload.key]
                 ?? .init(hash: "", kind: upload.document.kind.rawValue, createdAt: upload.document.createdAt, rev: 0)
             entry.sent = upload.content
+            entry.sentBody = CloudDocuments.bodyHash(upload.document.body)
+            entry.copy = nil
             state.entries[upload.key] = entry
         }
     }
@@ -343,7 +398,9 @@ enum CloudPlan {
             if upload.baseRev == 0 { state.dropMedia(of: upload.key) }
             entry.hash = upload.hash
             entry.remote = upload.content
+            entry.remoteBody = CloudDocuments.bodyHash(upload.document.body)
             entry.sent = nil
+            entry.sentBody = nil
             entry.rejected = nil
             entry.rev = rev
         case let .conflict(rev):
@@ -358,6 +415,7 @@ enum CloudPlan {
         case .refused:
             guard !upload.document.deleted else { return }
             entry.sent = nil
+            entry.sentBody = nil
             entry.rejected = upload.hash
         }
         state.entries[upload.key] = entry

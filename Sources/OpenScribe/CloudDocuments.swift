@@ -149,6 +149,8 @@ enum CloudDocuments {
         return sha256((try? JSONEncoder().encode(fields)) ?? Data())
     }
 
+    static func bodyHash(_ body: String) -> String { sha256(body.trimmingCharacters(in: .whitespacesAndNewlines)) }
+
     static func contentHash(_ document: ContextDocument) -> String {
         contentHash(kind: document.kind.rawValue, title: document.title, body: document.body, summary: document.summary,
                     transcript: document.transcript, actionItems: document.actionItems, duration: document.durationSeconds, tags: document.tags)

@@ -15,7 +15,14 @@ struct CloudSyncState: Codable, Sendable, Equatable {
         /// `CloudDocuments.contentHash` of the server's copy as last synced.
         var remote: String?
         /// The same hash for an upload whose reply hasn't been recorded. It recognizes our own write if the reply is lost.
+        /// `Entry.tombstone` stands for a deletion.
         var sent: String?
+        /// `CloudDocuments.bodyHash` of the same two versions. They tell a renamed day note from one with an edited text.
+        var remoteBody: String?
+        var sentBody: String?
+        /// The note made here from another device's edit of this day note's text. Later edits go into it until this Mac
+        /// uploads the day again: that takes the other device's text out of it, so the next edit no longer has it.
+        var copy: Copy?
         /// The local `hash` the server refused. It isn't sent again until the document changes.
         var rejected: String?
         /// Someone deleted it on this Mac and the server doesn't know yet.
@@ -26,6 +33,17 @@ struct CloudSyncState: Codable, Sendable, Equatable {
         /// The server's spelling of the id and creation date, when they came from another device.
         var id: String?
         var created: String?
+
+        struct Copy: Codable, Sendable, Equatable {
+            var id: String
+            /// `CloudDocuments.sha256` of the text put into it. Once it reads differently, it's left alone.
+            var text: String
+        }
+
+        /// `sent` for a deletion.
+        static let tombstone = "deleted"
+        /// `hash` for a document the server has, whose local copy has to be uploaded.
+        static let unsent = "unsent"
 
         init(hash: String, kind: String, createdAt: Date, rev: Int? = nil) {
             self.hash = hash
@@ -142,7 +160,10 @@ struct CloudSyncState: Codable, Sendable, Equatable {
         for key in entries.keys {
             entries[key]?.rev = 0
             entries[key]?.remote = nil
+            entries[key]?.remoteBody = nil
             entries[key]?.sent = nil
+            entries[key]?.sentBody = nil
+            entries[key]?.copy = nil
             entries[key]?.forgetHash()
         }
     }
