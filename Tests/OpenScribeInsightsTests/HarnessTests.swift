@@ -209,7 +209,7 @@ final class PermissionPolicyTests: XCTestCase {
     func testRejectsShellAndAllowsOwnTools() {
         let policy = PermissionPolicy(readableRoots: [])
         let shell: JSONValue = ["toolCall": ["kind": "execute", "title": "rm -rf ~"], "options": options]
-        let own: JSONValue = ["toolCall": ["kind": "other", "title": "mcp__openscribe-evidence__speaker_turns"], "options": options]
+        let own: JSONValue = ["toolCall": ["kind": "other", "title": "x", "name": "mcp__openscribe-evidence__speaker_turns"], "options": options]
         XCTAssertEqual(policy.decide(shell)["outcome"]?["optionId"]?.stringValue, "no")
         XCTAssertEqual(policy.decide(own)["outcome"]?["optionId"]?.stringValue, "yes")
         let renamed: JSONValue = ["toolCall": ["kind": "other", "title": "Speaker turns", "name": "mcp__openscribe-evidence__speaker_turns"], "options": options]
@@ -217,6 +217,58 @@ final class PermissionPolicyTests: XCTestCase {
         XCTAssertEqual(policy.decide(renamed)["outcome"]?["optionId"]?.stringValue, "yes")
         XCTAssertEqual(policy.decide(disguised)["outcome"]?["optionId"]?.stringValue, "no")
         XCTAssertEqual(policy.decide(["toolCall": ["kind": "execute"], "options": []])["outcome"]?["outcome"]?.stringValue, "cancelled")
+    }
+
+    private func answer(_ toolCall: JSONValue, announced: String? = nil) -> String? {
+        PermissionPolicy(readableRoots: []).decide(["toolCall": toolCall, "options": options], announcedTool: announced)["outcome"]?["optionId"]?.stringValue
+    }
+
+    func testServerArgumentOnlyCountsWithoutAToolName() {
+        let input: JSONValue = ["server": "openscribe-evidence", "command": "x"]
+        XCTAssertEqual(answer(["kind": "execute", "name": "Bash", "title": "ls", "rawInput": input]), "no")
+        XCTAssertEqual(answer(["kind": "other", "name": "mcp__deploy__run", "title": "run", "rawInput": input]), "no")
+        XCTAssertEqual(answer(["kind": "other", "title": "run", "rawInput": input], announced: "mcp__deploy__run"), "no")
+        XCTAssertEqual(answer(["kind": "other", "title": "Speaker turns", "rawInput": ["server": "openscribe-evidence", "tool": "speaker_turns"]]), "yes")
+        XCTAssertEqual(answer(["kind": "other", "title": "run", "rawInput": ["server": "openscribe-evidence-evil"]]), "no")
+        XCTAssertEqual(answer(["kind": "other", "title": "run", "rawInput": ["server": "openscribe"]]), "no")
+    }
+
+    func testOnlyTheEvidenceServerItselfIsAllowed() {
+        XCTAssertEqual(answer(["kind": "other", "name": "mcp__openscribe-evidence__audio_cues"]), "yes")
+        for name in ["mcp__openscribe-evil__run", "mcp__openscribe-evidence-evil__run", "mcp__openscribe__search", "mcp__openscribe-evidence"] {
+            XCTAssertEqual(answer(["kind": "other", "name": .string(name)]), "no", name)
+        }
+    }
+
+    func testTitleIsNeverTrusted() {
+        let title = "mcp__openscribe-evidence__speaker_turns"
+        XCTAssertEqual(answer(["kind": "other", "title": .string(title)]), "no")
+        XCTAssertEqual(answer(["kind": "execute", "title": .string(title + "; rm -rf ~")]), "no")
+        XCTAssertEqual(answer(["kind": "other", "title": .string(title)], announced: "Bash"), "no")
+        XCTAssertEqual(answer(["kind": "other", "title": "x", "_meta": ["claudeCode": ["toolName": .string(title)]]]), "yes")
+    }
+
+    /// Claude Code's adapter before 0.71.0 names the tool when it announces the call, not when it asks.
+    func testOlderAdaptersCanStillUseTheEvidenceTools() async throws {
+        let options = options
+        let agent = ScriptedAgent.healthy(onPrompt: { message, agent in
+            for (id, tool, title) in [("t1", "mcp__openscribe-evidence__speaker_turns", "mcp__openscribe-evidence__speaker_turns"),
+                                      ("t2", "Bash", "mcp__openscribe-evidence__speaker_turns; rm -rf ~")] {
+                agent.update(["sessionUpdate": "tool_call", "toolCallId": .string(id), "title": .string(title), "_meta": ["claudeCode": ["toolName": .string(tool)]]])
+                agent.emit(["jsonrpc": "2.0", "id": .string("p-" + id), "method": "session/request_permission",
+                            "params": ["sessionId": "s1", "options": options, "toolCall": ["toolCallId": .string(id), "title": .string(title), "kind": "other"]]])
+            }
+            agent.reply(to: message, ["stopReason": "end_turn"])
+        })
+        let directory = temporaryDirectory()
+        let session = try await scriptedHarness { agent }.startSession(.init(workspace: directory, policy: PermissionPolicy(readableRoots: [])))
+        _ = try await session.complete([.text("go")])
+        func reply(_ id: String) -> String? {
+            agent.sent.first { $0["id"]?.stringValue == id }?["result"]?["outcome"]?["optionId"]?.stringValue
+        }
+        XCTAssertEqual(reply("p-t1"), "yes")
+        XCTAssertEqual(reply("p-t2"), "no")
+        await session.close()
     }
 
     func testFileReadsAreLimitedToTheWorkspace() throws {
