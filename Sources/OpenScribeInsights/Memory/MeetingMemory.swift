@@ -204,12 +204,13 @@ public struct MeetingMemory: Codable, Equatable, Sendable {
     /// The same summary after a voice was named: only the wording and people change. Statuses, tickets and threads stay.
     public mutating func refreshText(meetingID: String, invitees: [Invitee], insights: MeetingInsights) {
         let people = Self.keys(for: insights.attendees, invitees: invitees)
+        // Item ids are only unique within their own list, so the kind is part of the key.
         var items: [String: (text: String, owner: String?)] = [:]
-        for item in insights.actionItems { items["\(meetingID)/\(item.id)"] = (item.text, item.owner) }
-        for item in insights.openQuestions { items["\(meetingID)/\(item.id)"] = (item.text, item.raisedBy) }
-        for item in insights.parkingLot { items["\(meetingID)/\(item.id)"] = (item.text, nil) }
+        for item in insights.actionItems { items["\(ItemKind.action):\(meetingID)/\(item.id)"] = (item.text, item.owner) }
+        for item in insights.openQuestions { items["\(ItemKind.question):\(meetingID)/\(item.id)"] = (item.text, item.raisedBy) }
+        for item in insights.parkingLot { items["\(ItemKind.parked):\(meetingID)/\(item.id)"] = (item.text, nil) }
         for index in self.items.indices {
-            guard let new = items[self.items[index].ref] else { continue }
+            guard let new = items["\(self.items[index].kind):\(self.items[index].ref)"] else { continue }
             self.items[index].text = new.text; self.items[index].owner = new.owner; self.items[index].people = people
         }
         for decision in insights.decisions {
