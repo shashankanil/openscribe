@@ -339,6 +339,8 @@ enum CloudPlan {
                 state.dropMedia(of: upload.key)
                 return
             }
+            // It wasn't on the server, so neither are its files.
+            if upload.baseRev == 0 { state.dropMedia(of: upload.key) }
             entry.hash = upload.hash
             entry.remote = upload.content
             entry.sent = nil

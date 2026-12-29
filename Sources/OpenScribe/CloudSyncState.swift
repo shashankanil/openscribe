@@ -34,6 +34,12 @@ struct CloudSyncState: Codable, Sendable, Equatable {
             self.rev = rev
         }
 
+        /// Makes the local copy count as changed. A recording's download never replaces it, and the hash of a deleted
+        /// document still tells whether the server has the text that was deleted.
+        mutating func forgetHash() {
+            if kind != ContextDocument.Kind.meeting.rawValue && deleted != true { hash = "" }
+        }
+
         /// The server has this document, so files can be attached to it.
         var onServer: Bool { (rev ?? 1) > 0 && kept == nil && !hash.isEmpty }
     }
@@ -115,7 +121,20 @@ struct CloudSyncState: Codable, Sendable, Equatable {
         }
     }
 
-    /// The cloud library was deleted and started over: forget every revision and keep every document.
+    /// The first answer that names the library. Revisions from uploads before it may belong to a library that has been
+    /// deleted since, so documents that have one are compared again as if they had changed here: the same text settles,
+    /// a different one keeps both. `remote` stays, to recognize what this Mac uploaded.
+    mutating func adopt(library: String) {
+        self.library = library
+        for (key, entry) in entries where entry.rev != nil {
+            cursor = 0
+            entries[key]?.rev = nil
+            entries[key]?.forgetHash()
+        }
+    }
+
+    /// The cloud library was deleted and started over: forget every revision and keep every document. What's in the new
+    /// one may be an old copy from another device, so nothing here counts as unchanged any more.
     mutating func startOver(library: String?) {
         self.library = library
         cursor = 0
@@ -124,6 +143,7 @@ struct CloudSyncState: Codable, Sendable, Equatable {
             entries[key]?.rev = 0
             entries[key]?.remote = nil
             entries[key]?.sent = nil
+            entries[key]?.forgetHash()
         }
     }
 

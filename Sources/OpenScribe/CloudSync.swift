@@ -517,9 +517,8 @@ final class CloudSyncController: ObservableObject {
                 throw URLError(.cannotParseResponse)
             }
             if let library = page.library, library != state.library {
-                let known = state.library != nil
-                if known { state.startOver(library: library) } else { state.library = library }
-                if known && since > 0 {
+                if state.library != nil { state.startOver(library: library) } else { state.adopt(library: library) }
+                if state.cursor < since {
                     // This page only has what follows a cursor that no longer means anything.
                     restarts += 1
                     guard restarts < 4 else { throw URLError(.cannotParseResponse) }
