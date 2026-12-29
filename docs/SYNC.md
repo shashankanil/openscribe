@@ -77,3 +77,13 @@ For each document, keep the last synced `rev` and a hash of the content as synce
 ## Privacy
 
 Uploading is off until the person turns it on for that device. On a phone, the sign-in screen says that notes sync, and has the switch. Screenshots and recordings remain a separate choice. Signing out keeps the local library; "Delete cloud data" removes the server copy for all devices.
+
+## On the Mac
+
+- `CloudMerge` holds the table, `CloudPlan` decides uploads, `CloudSyncState` is saved in `cloud-library.json` in the profile. The older `cloud-sync.json` is read once and left as it is.
+- Only a deletion someone makes on the Mac is sent. A synced document that's missing for another reason is downloaded again.
+- Written notes are edited both ways. A remote edit changes the text, title and tags; pinning and the original transcript stay.
+- A day note's text is generated from its dictations, screenshots and meetings, so other devices can change only its title and tags. An edited text becomes a note of its own, `<title> (copy from another device)`, and the day stays as it is. A day note deleted elsewhere stays on the Mac and syncs again, under its own id, once something is added to it.
+- A meeting recorded on the Mac is never changed or deleted by a download. If it's deleted elsewhere, the recording stays on the Mac and isn't uploaded again.
+- Meetings from other devices, and kinds this version doesn't know, are kept as JSON in `CloudLibrary/`. The local MCP server reads the meetings there.
+- After the account or server changes, what was already on the Mac is held back until the person chooses to upload it.

@@ -478,6 +478,7 @@ struct NoteEditorView: View {
         .onChange(of: controller.store.note(withID: note.id)) { _, stored in synchronize(stored) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in persist() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in persist() }
+        .onReceive(NotificationCenter.default.publisher(for: .cloudSyncWillApply)) { _ in persist() }
         .task {
             guard focusOnOpen else { return }
             // Focus after the editor has entered the native view hierarchy.
