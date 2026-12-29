@@ -83,6 +83,15 @@ fun View.haptic(kind: Haptic, enabled: Boolean) {
 
 enum class TalkMode { DISABLED, IDLE, HOLDING, LOCKED, BUSY }
 
+/** What TalkBack says for the button. */
+data class TalkLabels(
+    val idle: String = "Talk. Hold to talk, or double tap for hands-free",
+    val holding: String = "Recording. Release to send",
+    val locked: String = "Send to Mac",
+    val busy: String = "Transcribing on the Mac",
+    val disabled: String = "Talk, unavailable until connected",
+)
+
 /** A press shorter than this, without sliding, is a tap: it starts hands-free instead of failing. */
 private const val TAP_MS = 280L
 
@@ -100,6 +109,9 @@ fun TalkPad(
     onLock: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
+    labels: TalkLabels = TalkLabels(),
+    /** Hands-free takes two taps, and a single one is dropped. Otherwise one tap is enough. */
+    doubleTapToLock: Boolean = false,
 ) {
     val view = LocalView.current
     val density = LocalDensity.current
@@ -112,6 +124,7 @@ fun TalkPad(
     val lock by rememberUpdatedState(onLock)
     val cancel by rememberUpdatedState(onCancel)
     val hapticsOn by rememberUpdatedState(haptics)
+    val twoTaps by rememberUpdatedState(doubleTapToLock)
     var dragX by remember { mutableFloatStateOf(0f) }
     var dragY by remember { mutableFloatStateOf(0f) }
     var pressed by remember { mutableStateOf(false) }
@@ -171,13 +184,13 @@ fun TalkPad(
     Box(Modifier.fillMaxWidth().height(172.dp).align(Alignment.BottomCenter), contentAlignment = Alignment.Center) {
         // Live level rings.
         Canvas(Modifier.size(172.dp)) {
-            val base = 64.dp.toPx()
-            val color = if (recording) colors.error else colors.primary
+            val base = 66.dp.toPx()
+            val color = colors.error
             if (recording) {
                 drawCircle(color.copy(alpha = 0.10f + 0.20f * ring), radius = base + 10.dp.toPx() + ring * 46.dp.toPx())
             }
-            drawCircle(
-                color.copy(alpha = if (recording) 0.5f else if (mode == TalkMode.IDLE) 0.22f else 0.08f),
+            if (recording) drawCircle(
+                color.copy(alpha = 0.5f),
                 radius = base + 8.dp.toPx() + ring * 24.dp.toPx(),
                 style = Stroke(width = 2.dp.toPx() + ring * 4.dp.toPx()),
             )
@@ -229,15 +242,15 @@ fun TalkPad(
                         (dragY.coerceAtMost(0f) * 0.5f * follow).roundToInt(),
                     )
                 }
-                .size(128.dp).scale(scale).clip(CircleShape).background(buttonColor)
+                .size(132.dp).scale(scale).clip(CircleShape).background(buttonColor)
                 .semantics {
                     role = Role.Button
                     contentDescription = when (mode) {
-                        TalkMode.LOCKED -> "Send to Mac"
-                        TalkMode.HOLDING -> "Recording. Release to send"
-                        TalkMode.BUSY -> "Transcribing on the Mac"
-                        TalkMode.DISABLED -> "Talk, unavailable until connected"
-                        TalkMode.IDLE -> "Talk. Hold to talk, or double tap for hands-free"
+                        TalkMode.LOCKED -> labels.locked
+                        TalkMode.HOLDING -> labels.holding
+                        TalkMode.BUSY -> labels.busy
+                        TalkMode.DISABLED -> labels.disabled
+                        TalkMode.IDLE -> labels.idle
                     }
                     // Accessibility services tap; a tap starts hands-free, and a tap while hands-free sends.
                     onClick {
@@ -295,6 +308,15 @@ fun TalkPad(
                         }
                         dragX = 0f
                         dragY = 0f
+                        if (outcome == 3 && twoTaps) {
+                            // Recording goes on while waiting for the second tap, so nothing said meanwhile is lost.
+                            val second = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) { awaitFirstDown() }
+                            if (second == null) {
+                                cancel()
+                                return@awaitEachGesture
+                            }
+                            second.consume()
+                        }
                         when (outcome) {
                             1, 3 -> { view.haptic(Haptic.LOCK, hapticsOn); lock() }
                             2 -> { view.haptic(Haptic.CANCEL, hapticsOn); cancel() }
@@ -307,7 +329,7 @@ fun TalkPad(
             when (mode) {
                 TalkMode.LOCKED -> Icon(Icons.AutoMirrored.Filled.Send, null, Modifier.size(46.dp).offset(x = 3.dp), tint = contentColor)
                 TalkMode.BUSY -> CircularProgressIndicator(Modifier.size(44.dp), color = contentColor, strokeWidth = 3.dp)
-                else -> Icon(painterResource(R.drawable.ic_mic), null, Modifier.size(52.dp), tint = contentColor)
+                else -> Icon(FlowIcons.Mic, null, Modifier.size(46.dp), tint = contentColor)
             }
         }
     }

@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,19 +46,16 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -75,7 +71,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -83,8 +78,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -100,40 +93,30 @@ import org.opensource.openscribe.ClipSource
 import org.opensource.openscribe.ImageClips
 import org.opensource.openscribe.LinkHub
 import org.opensource.openscribe.R
-import org.opensource.openscribe.TalkUi
 import org.opensource.openscribe.link.LinkPhase
 import org.opensource.openscribe.link.LinkState
 import org.opensource.openscribe.link.LinkVia
 import java.io.File
 
-private fun Context.hasPermission(permission: String) =
+fun Context.hasPermission(permission: String) =
     ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(onOpenSettings: () -> Unit, onAddMac: () -> Unit) {
+fun ClipboardScreen(onOpenSettings: () -> Unit, onAddMac: () -> Unit, accountButton: @Composable () -> Unit) {
     val context = LocalContext.current
     val link by LinkHub.link.collectAsStateWithLifecycle()
-    val talk by LinkHub.talk.collectAsStateWithLifecycle()
-    val level by LinkHub.level.collectAsStateWithLifecycle()
     val clips by LinkHub.clips.collectAsStateWithLifecycle()
     val cloudConfigs by LinkHub.cloud.collectAsStateWithLifecycle()
     val pairing by LinkHub.pairing.collectAsStateWithLifecycle()
     val hasCloud = pairing?.macId?.let { cloudConfigs[it] } != null
-    var showMicRationale by remember { mutableStateOf(false) }
-    var micDenied by remember { mutableStateOf(false) }
     var notificationsGranted by remember {
         mutableStateOf(Build.VERSION.SDK_INT < 33 || context.hasPermission(Manifest.permission.POST_NOTIFICATIONS))
     }
     var notificationCardDismissed by remember { mutableStateOf(LinkHub.prefs.notificationRationaleDismissed) }
     var switching by remember { mutableStateOf(false) }
 
-    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        micDenied = !granted
-        // The service adds the microphone type now that it is allowed.
-        if (granted) LinkHub.micPermissionChanged.value++
-    }
     val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         notificationsGranted = granted
         if (!granted) {
@@ -148,20 +131,10 @@ fun HomeScreen(onOpenSettings: () -> Unit, onAddMac: () -> Unit) {
         topBar = {
             TopAppBar(
                 title = { ConnectionTitle(link, onClick = { switching = true }) },
-                actions = { IconButton(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, "Settings") } },
-            )
-        },
-        bottomBar = {
-            TalkDock(
-                talk = talk,
-                connected = connected,
-                level = level,
-                micDenied = micDenied,
-                onPress = {
-                    if (!context.hasPermission(Manifest.permission.RECORD_AUDIO)) {
-                        showMicRationale = true
-                        false
-                    } else LinkHub.startTalk()
+                actions = {
+                    IconButton(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, "Settings") }
+                    accountButton()
+                    Spacer(Modifier.width(6.dp))
                 },
             )
         },
@@ -196,27 +169,6 @@ fun HomeScreen(onOpenSettings: () -> Unit, onAddMac: () -> Unit) {
 
     if (switching) {
         MacSwitcherSheet(onAddMac = { switching = false; onAddMac() }, onDismiss = { switching = false })
-    }
-
-    if (showMicRationale) {
-        AlertDialog(
-            onDismissRequest = { showMicRationale = false },
-            icon = { Icon(painterResource(R.drawable.ic_mic), null) },
-            title = { Text("Talk through your phone") },
-            text = {
-                Text(
-                    "While you talk, OpenScribe streams your voice to ${LinkHub.macName} over your Wi-Fi. The Mac " +
-                        "turns it into text and types it. The microphone is only on while the talk button is red."
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showMicRationale = false
-                    micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                }) { Text("Allow microphone") }
-            },
-            dismissButton = { TextButton(onClick = { showMicRationale = false }) { Text("Not now") } },
-        )
     }
 }
 
@@ -665,202 +617,6 @@ private fun TilePrompt() {
         },
         onDismiss = ::done,
     )
-}
-
-// MARK: Talk
-
-@Composable
-private fun TalkDock(
-    talk: TalkUi,
-    connected: Boolean,
-    level: Float,
-    micDenied: Boolean,
-    onPress: () -> Boolean,
-) {
-    val view = LocalView.current
-    val haptics = remember { LinkHub.prefs.haptics }
-    val recording = talk as? TalkUi.Recording
-    val mode = when {
-        recording?.locked == true -> TalkMode.LOCKED
-        recording != null -> TalkMode.HOLDING
-        talk is TalkUi.Transcribing -> TalkMode.BUSY
-        !connected -> TalkMode.DISABLED
-        else -> TalkMode.IDLE
-    }
-    // Keep the screen on while the microphone is live, so a long hands-free dictation isn't cut off.
-    DisposableEffect(recording != null) {
-        view.keepScreenOn = recording != null
-        onDispose { view.keepScreenOn = false }
-    }
-    val elapsed by produceState(0L, recording?.id) {
-        val started = recording?.startedAt ?: return@produceState
-        while (true) {
-            value = System.currentTimeMillis() - started
-            delay(200)
-        }
-    }
-
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shadowElevation = 16.dp,
-        border = flowBorder(),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            Modifier.navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            ResultCard(talk)
-            TalkStatus(mode, recording, talk, elapsed, micDenied)
-            TalkPad(
-                mode = mode,
-                level = level,
-                haptics = haptics,
-                onPress = onPress,
-                onRelease = { LinkHub.endTalk() },
-                onLock = {
-                    LinkHub.lockTalk()
-                    view.announceForAccessibility("Hands-free. Tap send when you're done.")
-                },
-                onCancel = { LinkHub.cancelTalk() },
-            )
-        }
-    }
-}
-
-@Composable
-private fun TalkStatus(mode: TalkMode, recording: TalkUi.Recording?, talk: TalkUi, elapsedMs: Long, micDenied: Boolean) {
-    val mac = LinkHub.macName
-    val target = recording?.target ?: (talk as? TalkUi.Transcribing)?.target
-    val pastes = (recording?.pasted ?: (talk as? TalkUi.Transcribing)?.pasted) != false
-    val destination = if (target != null && pastes) "$target on $mac" else mac
-    val seconds = elapsedMs / 1000
-    val clock = "%d:%02d".format(seconds / 60, seconds % 60)
-    val experienced = LinkHub.prefs.talkCount >= 5
-
-    val (title, detail) = when (mode) {
-        TalkMode.DISABLED -> "Talk" to "Available once $mac is connected"
-        TalkMode.IDLE -> "Hold to talk" to (
-            LinkHub.prefs.talkKey?.takeIf { LinkHub.talkKeyServiceOn.value }?.let { "Or hold ${it.name} from any app" }
-                ?: if (experienced) "Tap for hands-free" else "Release to send · or tap once for hands-free"
-            )
-        TalkMode.HOLDING -> clock to "Typing into $destination · release to send"
-        TalkMode.LOCKED -> "$clock · hands-free" to "Tap ➤ to send to $destination"
-        TalkMode.BUSY -> "Writing it up…" to (if (target != null && pastes) "Then typing into $target" else "On $mac")
-    }
-    Column(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (mode == TalkMode.HOLDING || mode == TalkMode.LOCKED) {
-                Box(Modifier.size(10.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error))
-                Spacer(Modifier.width(8.dp))
-            }
-            Text(
-                title,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = if (mode == TalkMode.HOLDING || mode == TalkMode.LOCKED) FontWeight.Medium else null,
-            )
-        }
-        Text(
-            if (micDenied && mode == TalkMode.IDLE) "Microphone access is off. Allow it in Settings → Apps → OpenScribe → Permissions." else detail,
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (micDenied && mode == TalkMode.IDLE) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )        // What the phone has transcribed so far, newest words visible.
-        val heard = recording?.heard?.trim()?.takeIf { it.isNotEmpty() }
-        if (heard != null) {
-            Text(
-                "Hearing: " + heard.takeLast(HEARD_CHARS).let { if (heard.length > HEARD_CHARS) "…" + it.substringAfter(' ') else it },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-    }
-}
-
-/** About two lines of the talk dock. */
-private const val HEARD_CHARS = 90
-
-/** The outcome of the last dictation, just above the talk button where the eye already is. */
-@Composable
-private fun ResultCard(talk: TalkUi) {
-    val mac = LinkHub.macName
-    val shown = talk is TalkUi.Done || talk is TalkUi.Failed || talk is TalkUi.Discarded
-    AnimatedVisibility(shown, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-        // Hold on to the last outcome while the card animates away.
-        var last by remember { mutableStateOf(talk) }
-        if (shown) last = talk
-        val (title, body, isError) = when (val t = last) {
-            is TalkUi.Done -> Triple(
-                when {
-                    t.text.isEmpty() -> "Nothing to type"
-                    t.pasted == false -> "Saved to Notes on $mac"
-                    t.target != null -> "Typed into ${t.target}"
-                    else -> "Typed on $mac"
-                },
-                t.text.takeIf { it.isNotEmpty() },
-                false,
-            )
-            TalkUi.Discarded -> Triple(
-                "Didn't catch that",
-                "It was too short or too quiet. Hold the button while you speak, or speak up a little.",
-                true,
-            )
-            is TalkUi.Failed -> Triple("Couldn't send", t.message, true)
-            else -> Triple("", null, false)
-        }
-        Card(
-            Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-            ),
-        ) {
-            Row(Modifier.padding(start = 14.dp, top = 12.dp, end = 4.dp, bottom = 4.dp)) {
-                Box(
-                    Modifier.padding(top = 6.dp).size(8.dp).clip(CircleShape)
-                        .background(if (isError) MaterialTheme.colorScheme.error else Flow.colors.success),
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
-                    )
-                    if (body != null) {
-                        Text(
-                            if (last is TalkUi.Done) "“$body”" else body,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    val done = last as? TalkUi.Done
-                    if (done != null && done.text.isNotEmpty()) {
-                        FilledTonalButton(
-                            onClick = { LinkHub.copyToPhone(done.text) },
-                            modifier = Modifier.padding(top = 6.dp, bottom = 6.dp).height(34.dp),
-                            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
-                        ) {
-                            Icon(painterResource(R.drawable.ic_copy), null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Copy to phone", style = MaterialTheme.typography.labelMedium)
-                        }
-                    } else Spacer(Modifier.height(8.dp))
-                }
-                IconButton(onClick = { LinkHub.clearTalkResult() }) {
-                    Icon(Icons.Filled.Close, "Dismiss", tint = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-    }
 }
 
 @Composable

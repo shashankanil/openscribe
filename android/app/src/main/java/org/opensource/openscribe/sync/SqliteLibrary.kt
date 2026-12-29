@@ -62,8 +62,21 @@ class SqliteLibrary(context: Context, name: String? = "library.db") : LibrarySto
     override fun active(): String =
         query("SELECT library FROM active") { it.getString(0) }.firstOrNull() ?: LibraryStore.LOCAL
 
-    override fun activate(library: String) = transaction {
+    override fun activate(library: String, formerly: String?) = transaction {
         val local = LibraryStore.LOCAL
+        if (formerly != null && formerly != local && formerly != library) {
+            val names = arrayOf(library, formerly)
+            db.execSQL("UPDATE OR IGNORE libraries SET library = ? WHERE library = ?", names)
+            db.execSQL("UPDATE OR IGNORE documents SET library = ? WHERE library = ?", names)
+            // What is left was in both. An edit that was never uploaded stays, as a note of its own.
+            db.execSQL(
+                "UPDATE documents SET library = ?, id = lower(hex(randomblob(16))), rev = 0, synced_hash = NULL, sent_hash = NULL " +
+                    "WHERE library = ? AND dirty = 1 AND deleted = 0",
+                names,
+            )
+            db.delete("documents", "library = ?", arrayOf(formerly))
+            db.delete("libraries", "library = ?", arrayOf(formerly))
+        }
         if (library != local) {
             db.execSQL(
                 "INSERT OR IGNORE INTO libraries (library, uploads) VALUES (?, COALESCE((SELECT uploads FROM libraries WHERE library = ?), 0))",

@@ -38,6 +38,8 @@ class SyncEngine(
     private val sessions: SyncSessions,
     private val deviceName: () -> String,
     private val onChanged: () -> Unit = {},
+    /** Notes were kept twice, because this phone and another device had both changed them. */
+    private val onCopies: (Int) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
     private val newId: () -> String = { UUID.randomUUID().toString() },
     private val io: CoroutineDispatcher = Dispatchers.IO,
@@ -89,7 +91,10 @@ class SyncEngine(
             repeat(MAX_ROUNDS) {
                 download()
                 if (!upload()) {
-                    store.setLastSyncedAt(library, now())
+                    store.transaction {
+                        checkSession()
+                        store.setLastSyncedAt(library, now())
+                    }
                     return SyncResult.Done(downloaded, uploaded, copies)
                 }
                 // Something changed on the server since the download: get it and apply the table again.
@@ -114,11 +119,15 @@ class SyncEngine(
                     store.startOver(library, page.library)
                     continue
                 }
+                val copiesBefore = copies
                 store.transaction {
+                    // In here too: a sign-in may have moved this library to its account's id during the request.
+                    checkSession()
                     page.documents.forEach(::apply)
                     store.saveSyncPoint(library, SyncPoint(page.cursor, page.library ?: point.cloudLibrary))
                 }
                 if (page.documents.isNotEmpty()) onChanged()
+                if (copies > copiesBefore) onCopies(copies - copiesBefore)
                 if (!page.hasMore) return
             }
         }
@@ -200,7 +209,10 @@ class SyncEngine(
                 }
                 listOf(UploadResult(UploadStatus.INVALID, 0))
             }
-            store.transaction { batch.zip(results).forEach { (sent, result) -> record(sent.stored, result) } }
+            store.transaction {
+                checkSession()
+                batch.zip(results).forEach { (sent, result) -> record(sent.stored, result) }
+            }
             return results.any { it.status == UploadStatus.CONFLICT }
         }
 
@@ -214,7 +226,11 @@ class SyncEngine(
                     if (current.deleted == sent.deleted && current.document.contentHash == hash) store.put(library, current.copy(rejected = true))
                 UploadStatus.ACCEPTED -> {
                     uploaded++
-                    if (sent.deleted) store.remove(library, sent.document.id)
+                    if (sent.deleted) {
+                        if (current.deleted) store.remove(library, sent.document.id)
+                        // The person undid it meanwhile: the note goes up again on top of its own deletion.
+                        else store.put(library, current.copy(rev = result.rev, syncedHash = null, sentHash = null))
+                    }
                     else store.put(library, current.copy(rev = result.rev, syncedHash = hash, sentHash = null))
                 }
             }

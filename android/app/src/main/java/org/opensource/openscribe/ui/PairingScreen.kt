@@ -43,7 +43,7 @@ import org.opensource.openscribe.R
 import org.opensource.openscribe.link.PairingLink
 
 @Composable
-fun PairingScreen(onPaired: (PairingLink) -> Unit, onCancel: (() -> Unit)? = null) {
+fun PairingScreen(onPaired: (PairingLink) -> Unit, modifier: Modifier = Modifier, another: Boolean = false, onCancel: (() -> Unit)? = null) {
     val context = LocalContext.current
     var pasted by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -58,7 +58,7 @@ fun PairingScreen(onPaired: (PairingLink) -> Unit, onCancel: (() -> Unit)? = nul
         }
     }
 
-    Surface(Modifier.fillMaxSize()) {
+    Surface(modifier.fillMaxSize()) {
         Column(
             Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -74,7 +74,7 @@ fun PairingScreen(onPaired: (PairingLink) -> Unit, onCancel: (() -> Unit)? = nul
                 Spacer(Modifier.height(32.dp))
             }
             WhisperlightLogo(72.dp)
-            Text(if (onCancel != null) "Add another Mac" else "Link OpenScribe to your Mac", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+            Text(if (another) "Add another Mac" else "Link OpenScribe to your Mac", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
             Text(
                 "Scan the QR code on your Mac (OpenScribe → Phone → Pair a phone)",
                 style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,

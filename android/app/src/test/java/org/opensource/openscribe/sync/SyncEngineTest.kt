@@ -416,7 +416,70 @@ open class SyncEngineTest {
         assertEquals(SyncResult.Failed(CloudError.SignedOut), sync())
         assertEquals(listOf("GET /api/v1/documents"), cloud.requests)
         assertTrue(store.recent("bob@example.com", null, 10, 0).isEmpty())
-        assertNotNull(local("a"))
+        assertNull("a page that comes after signing out is left for the next sync", local("a"))
+        assertEquals(SyncPoint(), store.syncPoint(ann))
+    }
+
+    @Test fun aSyncDoesNotWriteToALibraryThatMovedToItsAccountsId() {
+        synced("a", "one")
+        cloud.write(note("b", "two"))
+        cloud.before = {
+            // Someone signs in again during the download, and the account's id is now known.
+            sessions.session = Session(Account(ann, "Ann", "42"), "osk_test")
+            store.activate("id:42", formerly = ann)
+            null
+        }
+        assertEquals(SyncResult.Failed(CloudError.SignedOut), sync())
+        assertTrue("no second library", store.recent(ann, null, 10, 0).isEmpty())
+        cloud.before = { null }
+        assertDone(sync())
+        assertEquals(setOf("a", "b"), store.recent("id:42", null, 10, 0).map { it.id }.toSet())
+    }
+
+    @Test fun anUndoneDeletionSurvivesEveryPointOfTheUpload() {
+        fun undo(document: Document) = runBlocking { saved(library.restoreNote(document)) }
+        fun delete(id: String) = runBlocking { library.get(id)!!.also { assertNull(library.deleteNote(id)) } }
+
+        synced("a", "before the upload")
+        undo(delete("a"))
+        assertDone(sync())
+        assertSettled()
+
+        val again = delete("a")
+        cloud.before = { if (it.startsWith("POST")) undo(again); null }
+        assertDone(sync())
+        cloud.before = { null }
+        assertDone(sync())
+        assertSettled()
+        assertEquals("during the upload", 1, cloud.live().size)
+
+        var lose = true
+        val lost = delete("a")
+        cloud.loseReply = { lose.also { lose = false } }
+        assertEquals(SyncResult.Failed(CloudError.Network), sync())
+        undo(lost)
+        assertDone(sync())
+        assertSettled()
+        assertEquals("after a lost reply", 1, cloud.live().size)
+
+        val gone = delete(notes().single().id)
+        assertDone(sync())
+        assertTrue(cloud.live().isEmpty())
+        undo(gone)
+        assertDone(sync())
+        assertSettled()
+        assertEquals("after the upload", "before the upload", cloud.live().single().getString("body"))
+    }
+
+    @Test fun copiesAreReported() {
+        var reported = 0
+        val engine = SyncEngine(store, cloud.api(), sessions, { "Pixel" }, now = { ++time }, onCopies = { reported += it })
+        synced("a", "one")
+        edit("a", "from the phone")
+        cloud.write(note("a", "from the Mac"))
+        assertEquals(1, (sync(engine) as SyncResult.Done).copies)
+        assertDone(sync(engine))
+        assertEquals(1, reported)
     }
 
     @Test fun uploadsCarryTheDocumentShape() {

@@ -8,9 +8,11 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.widget.Toast
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import org.opensource.openscribe.audio.TalkRecorder
 import org.opensource.openscribe.link.BlobCipher
 import org.opensource.openscribe.link.CloudBlobs
@@ -29,6 +31,7 @@ import org.opensource.openscribe.link.TalkState
 import org.opensource.openscribe.speech.PhoneTalk
 import org.opensource.openscribe.speech.PhoneTalkEvents
 import org.opensource.openscribe.speech.SpeechConfig
+import org.opensource.openscribe.speech.StreamingTransport
 import org.opensource.openscribe.speech.TalkLink
 import org.opensource.openscribe.speech.Transcribers
 import java.io.File
@@ -126,6 +129,32 @@ object LinkHub {
 
     /** Whether the active Mac lets this phone transcribe (and how), for the UI. */
     val activeSpeechMode: Transcribers.Mode get() = Transcribers.mode(_pairing.value?.macId?.let { _speech.value[it] })
+
+    /** Whether this phone can turn speech into a note by itself, and if not, why. */
+    enum class NoteSpeech { READY, NO_MAC, NOT_SHARED, NOT_SUPPORTED }
+
+    val noteSpeech: Flow<NoteSpeech> = combine(_pairings, _pairing, _speech) { macs, _, _ ->
+        when {
+            speechForNotes() != null -> NoteSpeech.READY
+            macs.isEmpty() -> NoteSpeech.NO_MAC
+            _speech.value.isEmpty() -> NoteSpeech.NOT_SHARED
+            else -> NoteSpeech.NOT_SUPPORTED
+        }
+    }
+
+    /** The active Mac's speech settings, or another paired Mac's, if the phone can use them. */
+    private fun speechForNotes(): SpeechConfig? {
+        val all = _speech.value
+        return (listOfNotNull(_pairing.value?.macId) + _pairings.value.map { it.macId }).firstNotNullOfOrNull { mac ->
+            all[mac]?.takeIf { Transcribers.mode(it) != Transcribers.Mode.MAC }
+        }
+    }
+
+    /** For [NoteTalk]: transcribes on the phone, or null without usable settings. */
+    fun noteTranscriber(): TranscriberFactory? = Transcribers.factory(speechForNotes(), speechHttp)
+
+    /** AssemblyAI refuses audio that arrives faster than speech; the others keep up with this much. */
+    fun notePaceMs(): Long = if (speechForNotes()?.streaming == StreamingTransport.ASSEMBLYAI) 100 else 20
 
     private lateinit var secrets: MacSecrets
     private val http by lazy { CloudBlobs.httpClient() }
@@ -708,6 +737,11 @@ object LinkHub {
     /** The talk button went down: start talking, or send if a hands-free dictation is running. */
     fun hardwareTalkDown() {
         val current = _talk.value
+        if (LibraryHub.noteTalk.isRecording) {
+            // One recording at a time, and the one on screen came first.
+            buzz(Buzz.ERROR)
+            return
+        }
         if (current is TalkUi.Recording) {
             hardwarePressAt = 0L
             endTalk()

@@ -51,10 +51,12 @@ class AuthRedirect private constructor(val state: String, val code: String?, val
     }
 }
 
-/** The person's own OpenScribe account, separate from any Mac's. */
-data class Account(val email: String, val name: String) {
-    /** Which library in [LibraryStore] is theirs. The API identifies an account only by its address. */
-    val library: String get() = email.trim().lowercase()
+/** The person's own OpenScribe account, separate from any Mac's. [id] is the server's, and outlives a change of address. */
+data class Account(val email: String, val name: String, val id: String? = null) {
+    /** Which library in [LibraryStore] is theirs. A server that sends no id leaves only the address to go by. */
+    val library: String get() = if (id == null) libraryByEmail else "id:$id"
+    /** Where the library was kept before its account's id was known. */
+    val libraryByEmail: String get() = email.trim().lowercase()
 }
 
 /** A signed-in account and its app token (`osk_…`). */
@@ -162,8 +164,10 @@ class AccountStore(private val store: StringStore, private val box: SecretBox) {
             .put("uploads", it.uploads).putOpt("code", it.code).putOpt("token", it.token)
     })
 
-    private fun json(account: Account) = JSONObject().put("email", account.email).put("name", account.name)
-    private fun account(json: JSONObject) = json.string("email")?.let { Account(it, json.string("name").orEmpty()) }
+    private fun json(account: Account) =
+        JSONObject().put("email", account.email).put("name", account.name).putOpt("id", account.id)
+    private fun account(json: JSONObject) =
+        json.string("email")?.let { Account(it, json.string("name").orEmpty(), json.string("id")) }
 
     private fun <T> load(key: String, parse: (JSONObject) -> T?): T? = try {
         store.get(key)?.let { parse(JSONObject(box.open(it))) }
@@ -287,8 +291,8 @@ class AccountManager(
                 store.savePending(pending)
             }
             val me = api.me(token)
-            val account = Account(me.email, me.name)
             val previous = session
+            val account = identified(me, previous?.account ?: store.last().last)
             val current = Session(account, token)
             // The session first: if the app dies before the library switches, load() finishes the job.
             store.saveSession(current)
@@ -324,6 +328,41 @@ class AccountManager(
         } catch (e: Exception) {
             Log.w("OpenScribe", "Sign-in could not be stored (${e.javaClass.simpleName})")
             return giveUp(SignInError.STORAGE)
+        }
+    }
+
+    /** [me], keeping the id already known for the same address if the server didn't send one this time. */
+    private fun identified(me: CloudAccount, known: Account?): Account {
+        val byEmail = Account(me.email, me.name)
+        return byEmail.copy(id = me.id ?: known?.takeIf { it.libraryByEmail == byEmail.library }?.id)
+    }
+
+    /**
+     * Asks for the id of an account that was stored by its address only, and moves its library over. Does nothing once the
+     * id is known. Must not run during a sync, which works on the library it started with.
+     */
+    suspend fun learnId() {
+        val before = current()?.takeIf { it.account.id == null } ?: return
+        val me = try {
+            api.me(before.token)
+        } catch (e: CloudApiException) {
+            return // The sync that follows runs into the same problem and reports it.
+        }
+        locked {
+            if (me.id == null || !isCurrent(before)) return@locked
+            val account = identified(me, before.account)
+            val current = Session(account, before.token)
+            try {
+                // The session first, as in finish(): load() moves the library if the app dies in between.
+                store.saveSession(current)
+                session = current
+                onSignedIn(account, null)
+                _account.value = AccountState.SignedIn(account)
+            } catch (e: Exception) {
+                Log.w("OpenScribe", "Account id could not be stored (${e.javaClass.simpleName})")
+                session = before
+                store.saveSession(before)
+            }
         }
     }
 

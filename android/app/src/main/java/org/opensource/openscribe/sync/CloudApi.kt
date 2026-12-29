@@ -55,7 +55,7 @@ sealed interface CloudResult<out T> {
 }
 
 /** `GET /api/v1/me`. */
-data class CloudAccount(val email: String, val name: String, val documentCount: Int, val lastSyncAt: Long?)
+data class CloudAccount(val email: String, val name: String, val documentCount: Int, val lastSyncAt: Long?, val id: String? = null)
 
 data class DocumentPage(val documents: List<ServerDocument>, val cursor: Long, val hasMore: Boolean, val library: String?)
 
@@ -91,7 +91,8 @@ class CloudApi(http: OkHttpClient, server: String = DEFAULT_SERVER) {
     suspend fun me(token: String): CloudAccount {
         val json = send(authorized("api/v1/me", token))
         val email = json.string("email")?.trim()?.takeIf { it.isNotEmpty() } ?: throw CloudApiException(CloudError.BadReply)
-        return CloudAccount(email, json.string("name").orEmpty(), json.optInt("documentCount"), DocumentJson.time(json.string("lastSyncAt")))
+        return CloudAccount(email, json.string("name").orEmpty(), json.optInt("documentCount"), DocumentJson.time(json.string("lastSyncAt")),
+            json.string("id")?.trim()?.takeIf { it.isNotEmpty() })
     }
 
     suspend fun logout(token: String) {

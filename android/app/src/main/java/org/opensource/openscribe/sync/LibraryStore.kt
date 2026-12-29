@@ -40,8 +40,11 @@ interface LibraryStore {
     /**
      * Shows [library] from now on. Notes in [LOCAL] move into it, with [LOCAL]'s upload choice if the library is new
      * here. Any other account's library is left alone.
+     *
+     * [formerly] is the name the same account's library may still have on this phone. It becomes [library], or joins it if
+     * both exist, so an account never has two.
      */
-    fun activate(library: String)
+    fun activate(library: String, formerly: String? = null)
 
     fun syncPoint(library: String): SyncPoint
     fun saveSyncPoint(library: String, point: SyncPoint)

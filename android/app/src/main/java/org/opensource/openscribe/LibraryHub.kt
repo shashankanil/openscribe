@@ -9,7 +9,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.opensource.openscribe.audio.TalkRecorder
 import org.opensource.openscribe.link.CloudBlobs
 import org.opensource.openscribe.sync.AccountManager
 import org.opensource.openscribe.sync.AccountState
@@ -21,6 +26,7 @@ import org.opensource.openscribe.sync.SyncResult
 import org.opensource.openscribe.sync.SyncRunner
 import org.opensource.openscribe.sync.SyncState
 import org.opensource.openscribe.sync.SyncWorker
+import java.io.File
 
 /**
  * The person's own account and library, next to [LinkHub]'s link to a Mac. Neither needs the other: this works without a
@@ -31,6 +37,8 @@ object LibraryHub {
     private lateinit var app: Context
     private lateinit var engine: SyncEngine
     private lateinit var runner: SyncRunner
+    /** Learning an account's id moves its library, which must not happen under a running sync. */
+    private val syncing = Mutex()
 
     /** Sign-in and sign-out. */
     lateinit var account: AccountManager
@@ -40,7 +48,26 @@ object LibraryHub {
     lateinit var library: Library
         private set
 
+    /** Speech to a note on this phone. Main thread only. */
+    lateinit var noteTalk: NoteTalk
+        private set
+
+    private val _noteLevel = MutableStateFlow(0f)
+    /** How loud the person is while [noteTalk] records, 0..1. */
+    val noteLevel: StateFlow<Float> = _noteLevel.asStateFlow()
+
     val sync: StateFlow<SyncState> get() = engine.state
+
+    /** Whether the phone has a network at all. */
+    lateinit var online: StateFlow<Boolean>
+        private set
+
+    private val _copies = MutableStateFlow(0)
+    /** Notes a sync kept twice since the person last said they saw that. */
+    val copies: StateFlow<Int> = _copies.asStateFlow()
+
+    /** For saves that have to finish even if the screen that started them is gone. */
+    val saves: CoroutineScope get() = scope
 
     @Synchronized fun init(context: Context) {
         if (::app.isInitialized) return
@@ -50,16 +77,38 @@ object LibraryHub {
         library = Library(store, deviceName = { LinkHub.deviceName(app) }, onEdited = ::onEdited)
         account = AccountManager(PairingStore.account(app), api) { account, uploads ->
             store.transaction {
-                store.activate(account.library)
+                store.activate(account.library, formerly = account.libraryByEmail)
                 if (uploads != null) store.setUploads(account.library, uploads)
             }
             library.changed()
             // Here and not on AccountState, which stays the same when someone signs in again to replace their token.
             runner.now()
         }
-        engine = SyncEngine(store, api, account, deviceName = { LinkHub.deviceName(app) }, onChanged = library::changed)
-        runner = SyncRunner(scope, networkState(app)) { engine.sync() }
+        val prefs = AppPrefs(app)
+        _copies.value = prefs.unseenCopies
+        engine = SyncEngine(
+            store, api, account, deviceName = { LinkHub.deviceName(app) }, onChanged = library::changed,
+            onCopies = { count -> prefs.unseenCopies = _copies.updateAndGet { it + count } },
+        )
+        online = networkState(app)
+        runner = SyncRunner(scope, online) { syncNow() }
         this.app = app
+        noteTalk = NoteTalk(
+            dir = File(app.filesDir, "voice-notes"),
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main),
+            transcriber = LinkHub::noteTranscriber,
+            recorder = { onFrame, onLost ->
+                val recorder = TalkRecorder(
+                    whisperBoost = LinkHub.prefs.whisperBoost, onFrame = onFrame, onLevel = { _noteLevel.value = it }, onError = { onLost() },
+                )
+                object : NoteRecorder {
+                    override fun start() = recorder.start()
+                    override fun stop() = recorder.stop()
+                }
+            },
+            save = { text, at -> library.saveAsNote(text, at = at) },
+            paceMs = LinkHub::notePaceMs,
+        )
         scope.launch {
             account.account.collect { state ->
                 when (state) {
@@ -81,7 +130,16 @@ object LibraryHub {
     }
 
     /** Syncs now and says how it went. Waits for a sync that is already running. */
-    suspend fun syncNow(): SyncResult = engine.sync()
+    suspend fun syncNow(): SyncResult = syncing.withLock {
+        account.learnId()
+        engine.sync()
+    }
+
+    /** The person has read about the notes in [copies]. */
+    fun copiesSeen() {
+        _copies.value = 0
+        AppPrefs(app).unseenCopies = 0
+    }
 
     private fun onEdited() = ifSignedIn {
         runner.edited()

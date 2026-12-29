@@ -203,6 +203,48 @@ class AccountTest {
         assertEquals("bob@example.com", (manager.account.value as AccountState.SignedIn).account.library)
     }
 
+    @Test fun theServersIdOutlivesAChangeOfAddress() = runBlocking {
+        cloud.accountId = "a1b2"
+        val manager = manager()
+        signIn(manager)
+        assertEquals("id:a1b2", signedIn.last().first.library)
+        assertEquals("ann@example.com", signedIn.last().first.libraryByEmail)
+        assertEquals("a restart knows it", "id:a1b2", manager().current()!!.account.library)
+
+        cloud.email = "ann@new.example"
+        signIn(manager)
+        assertEquals(Account("ann@new.example", "Ann", "a1b2"), signedIn.last().first)
+        assertEquals("id:a1b2", signedIn.last().first.library)
+
+        // A server that has forgotten about ids, and an unrelated account on it.
+        cloud.accountId = null
+        manager.signOut()
+        signIn(manager)
+        assertEquals("id:a1b2", signedIn.last().first.library)
+        cloud.email = "bob@example.com"
+        signIn(manager)
+        assertEquals("bob@example.com", signedIn.last().first.library)
+    }
+
+    @Test fun anAccountStoredByAddressLearnsItsId() = runBlocking {
+        signIn(manager())
+        val manager = manager()
+        cloud.before = { cloud.error(500) }
+        manager.learnId()
+        cloud.before = { null }
+        manager.learnId()
+        assertEquals("nothing to learn yet", "ann@example.com", manager.current()!!.account.library)
+        cloud.accountId = "a1b2"
+        signedIn.clear()
+        manager.learnId()
+        assertEquals(Account("ann@example.com", "Ann", "a1b2") to null, signedIn.single())
+        assertEquals("osk_test", manager.current()!!.token)
+        val asked = cloud.requests.size
+        manager.learnId()
+        assertEquals("asked once", asked, cloud.requests.size)
+        assertEquals("id:a1b2", manager().current()!!.account.library)
+    }
+
     @Test fun secretsAreSealedAndNeverPrinted() = runBlocking {
         val macs = MacSecrets(strings, TestBox)
         macs.saveCloud(mapOf("MAC" to CloudConfig("https://cloud.example", "oslp_mac")))

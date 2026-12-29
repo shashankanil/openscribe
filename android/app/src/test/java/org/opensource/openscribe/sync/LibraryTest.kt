@@ -58,6 +58,64 @@ open class LibraryTest {
         assertEquals("Plan", kept.document.title)
     }
 
+    @Test fun aDeletedNoteComesBackAsItWas() = runBlocking {
+        val local = saved(library.createNote("Plan", "one", listOf("work"))).document
+        assertNull(library.deleteNote(local.id))
+        val back = saved(library.restoreNote(local)).document
+        assertEquals(local.contentHash, back.contentHash)
+        assertEquals(local.createdAt, back.createdAt)
+        assertEquals(1, store.recent(LibraryStore.LOCAL, null, 10, 0).size)
+
+        store.put(LibraryStore.LOCAL, StoredDocument(note("s", "synced"), 4, note("s", "synced").contentHash))
+        val synced = library.get("s")!!
+        assertNull(library.deleteNote("s"))
+        assertEquals("s", saved(library.restoreNote(synced)).document.id)
+        assertEquals(4L, store.get(LibraryStore.LOCAL, "s")!!.rev)
+
+        // The sync brought another device's version back before the person tapped Undo.
+        val newer = note("s", "from the Mac")
+        store.put(LibraryStore.LOCAL, StoredDocument(newer, 6, newer.contentHash))
+        assertTrue(saved(library.restoreNote(synced)).keptAsCopy)
+        assertEquals("from the Mac", library.get("s")!!.body)
+    }
+
+    @Test fun aLibraryMovesToItsAccountsId() {
+        val old = "ann@example.com"
+        store.activate(old)
+        store.setUploads(old, true)
+        store.saveSyncPoint(old, SyncPoint(7, "lib"))
+        store.setLastSyncedAt(old, 5)
+        store.put(old, StoredDocument(note("a", "synced"), 7, note("a", "synced").contentHash))
+        store.put(old, StoredDocument(note("b", "not uploaded")))
+        repeat(2) { store.activate("id:1", formerly = old) }
+        assertEquals("id:1", store.active())
+        assertEquals(setOf("a", "b"), store.recent("id:1", null, 10, 0).map { it.id }.toSet())
+        assertEquals(7L, store.get("id:1", "a")!!.rev)
+        assertEquals(listOf("b"), store.toUpload("id:1"))
+        assertEquals(SyncPoint(7, "lib"), store.syncPoint("id:1"))
+        assertEquals(5L, store.lastSyncedAt("id:1"))
+        assertTrue(store.uploads("id:1"))
+        assertTrue(store.recent(old, null, 10, 0).isEmpty())
+        assertFalse(store.uploads(old))
+        assertEquals("search moved too", listOf("b"), store.search("id:1", "uploaded", null, 10).map { it.id })
+    }
+
+    @Test fun twoLibrariesOfOneAccountBecomeOneWithoutLosingAnEdit() {
+        val old = "ann@example.com"
+        store.put("id:1", StoredDocument(note("a", "newer"), 9, note("a", "newer").contentHash))
+        store.put("id:1", StoredDocument(note("b", "same"), 3, note("b", "same").contentHash))
+        store.put(old, StoredDocument(note("a", "typed here"), 7, "earlier"))
+        store.put(old, StoredDocument(note("b", "same"), 3, note("b", "same").contentHash))
+        store.put(old, StoredDocument(note("c", "only there")))
+        store.saveSyncPoint("id:1", SyncPoint(9, "lib"))
+        store.saveSyncPoint(old, SyncPoint(7, "lib"))
+        store.activate("id:1", formerly = old)
+        assertEquals(listOf("newer", "only there", "same", "typed here"), store.recent("id:1", null, 10, 0).map { it.preview }.sorted())
+        assertEquals("newer", store.get("id:1", "a")!!.document.body)
+        assertEquals(SyncPoint(9, "lib"), store.syncPoint("id:1"))
+        assertTrue(store.recent(old, null, 10, 0).isEmpty())
+    }
+
     @Test fun badTextIsRefusedWithAReason() = runBlocking {
         assertEquals(WriteResult.Failed(WriteError.EMPTY), library.createNote(" ", "\n"))
         assertEquals(WriteResult.Failed(WriteError.TOO_LONG), library.createNote("x".repeat(2_001), ""))

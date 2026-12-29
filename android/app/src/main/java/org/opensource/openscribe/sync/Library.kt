@@ -144,8 +144,26 @@ class Library(
     }.let { if (it is Outcome.Ok) it.value else WriteError.STORAGE }
 
     /**
-     * Saves something dictated on this phone, or a clip it received, as a note. Nothing calls this yet: whether that
-     * happens by itself is a product decision. [title] stays empty unless given.
+     * Undoes [deleteNote] with [deleted], the note as it was. The deletion may have reached the server already, or may be on
+     * its way there, so the note counts as changed here and is uploaded again.
+     */
+    suspend fun restoreNote(deleted: Document): WriteResult = write(deleted.title, deleted.body, deleted.tags) { library ->
+        val stored = store.get(library, deleted.id)
+        when {
+            stored == null -> create(library, deleted.title, deleted.body, deleted.tags, deleted)
+            stored.deleted -> {
+                val back = deleted.copy(updatedAt = now())
+                store.put(library, stored.copy(document = back, deleted = false, syncedHash = null, sentHash = null, rejected = false))
+                WriteResult.Saved(back)
+            }
+            // Another device had changed it, so the sync brought that version back.
+            stored.document.contentHash == deleted.contentHash -> WriteResult.Saved(stored.document)
+            else -> create(library, copyTitle(deleted.title, deviceName()), deleted.body, deleted.tags, deleted).copy(keptAsCopy = true)
+        }
+    }
+
+    /**
+     * Saves something dictated on this phone, or a clip it received, as a note. [title] stays empty unless given.
      */
     suspend fun saveAsNote(text: String, title: String = "", at: Long = now()): WriteResult =
         text.trim().let { body ->

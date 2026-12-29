@@ -71,6 +71,21 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean("tile_prompt_done", false)
         set(value) = prefs.edit().putBoolean("tile_prompt_done", value).apply()
 
+    /** Someone who has been in the app is never sent back to the first launch screen. */
+    var welcomed: Boolean
+        get() = prefs.getBoolean("welcomed", false)
+        set(value) = prefs.edit().putBoolean("welcomed", value).apply()
+
+    /** The choice on the Talk screen, or null until the person makes one. */
+    var talkToMac: Boolean?
+        get() = if (prefs.contains("talk_to_mac")) prefs.getBoolean("talk_to_mac", false) else null
+        set(value) = prefs.edit().apply { if (value == null) remove("talk_to_mac") else putBoolean("talk_to_mac", value) }.apply()
+
+    /** Notes a sync kept twice, until the person has been told. */
+    var unseenCopies: Int
+        get() = prefs.getInt("unseen_copies", 0)
+        set(value) = prefs.edit().putInt("unseen_copies", value).apply()
+
     /** Successful dictations so far; the gesture hints get quieter once someone has used it a few times. */
     var talkCount: Int
         get() = prefs.getInt("talk_count", 0)

@@ -33,6 +33,8 @@ class FakeCloud {
     var rev = 0L
     var token = "osk_test"
     var email = "ann@example.com"
+    /** The account's stable id. Null plays a server from before it had one. */
+    var accountId: String? = null
     /** Documents per page. */
     var pageSize = 100
     val requests = mutableListOf<String>()
@@ -83,7 +85,7 @@ class FakeCloud {
         }
         if (request.headers["Authorization"] != "Bearer $token") return error(401, "unauthorized")
         return when (name) {
-            "GET /api/v1/me" -> reply(JSONObject().put("email", email).put("name", "Ann").put("documentCount", live().size).put("lastSyncAt", JSONObject.NULL))
+            "GET /api/v1/me" -> reply(JSONObject().put("email", email).put("name", "Ann").put("documentCount", live().size).put("lastSyncAt", JSONObject.NULL).putOpt("id", accountId))
             "POST /api/v1/logout" -> reply(JSONObject().put("revoked", true))
             "GET /api/v1/documents" -> {
                 val since = request.url.queryParameter("since")!!.toLong()

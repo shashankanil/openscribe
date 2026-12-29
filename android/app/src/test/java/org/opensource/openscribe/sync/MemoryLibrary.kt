@@ -27,7 +27,15 @@ open class MemoryLibrary : LibraryStore {
     private fun of(library: String) = documents.filterKeys { it.first == library }.values
 
     @Synchronized override fun active() = active
-    @Synchronized override fun activate(library: String) {
+    @Synchronized override fun activate(library: String, formerly: String?) {
+        if (formerly != null && formerly != LibraryStore.LOCAL && formerly != library) {
+            infos.remove(formerly)?.let { infos.putIfAbsent(library, it) }
+            of(formerly).toList().forEach { old ->
+                remove(formerly, old.document.id)
+                if (get(library, old.document.id) == null) put(library, old)
+                else if (old.dirty && !old.deleted) put(library, StoredDocument(old.document.copy(id = java.util.UUID.randomUUID().toString())))
+            }
+        }
         if (library != LibraryStore.LOCAL) {
             if (library !in infos) infos[library] = Info(uploads = uploads(LibraryStore.LOCAL))
             of(LibraryStore.LOCAL).toList().forEach { put(library, it); remove(LibraryStore.LOCAL, it.document.id) }
