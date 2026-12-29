@@ -52,6 +52,8 @@ Unit tests (JVM, no device needed):
 - `NoteDraftTest`: autosave, copies, deleting and undo, and never saving to another account.
 - `NoteTalkTest`: recordings that become notes, and keeping them when that fails.
 - `MarkdownTest`, `DocumentTextTest`: what the Mac uploads, as text on the screen.
+- `PhoneScreensTest`: draws every screen with made-up notes, light and dark, into the folder in `OPENSCRIBE_SCREENS`, and is
+  skipped without it. The pictures in [`docs/mockups/phone-built`](../docs/mockups/phone-built) come from it.
 
 `./gradlew connectedDebugAndroidTest` runs `DeviceStorageTest` (the phone's own SQLite and Keystore) on a device or emulator.
 It uninstalls the app afterwards, so don't point it at a phone whose pairing you want to keep.

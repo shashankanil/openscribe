@@ -33,6 +33,7 @@ class FakeCloud {
     var rev = 0L
     var token = "osk_test"
     var email = "ann@example.com"
+    var name = "Ann"
     /** The account's stable id. Null plays a server from before it had one. */
     var accountId: String? = "a1b2"
     /** Documents per page. */
@@ -74,18 +75,18 @@ class FakeCloud {
     fun startOver(name: String) { documents.clear(); rev = 0; library = name }
 
     private fun handle(request: RecordedRequest): MockResponse {
-        val name = "${request.method} ${request.url.encodedPath}"
-        requests += name
-        before(name)?.let { return it }
-        if (name == "POST /app/token") {
+        val path = "${request.method} ${request.url.encodedPath}"
+        requests += path
+        before(path)?.let { return it }
+        if (path == "POST /app/token") {
             val body = JSONObject(request.body!!.utf8())
             val challenge = codes.remove(body.getString("code"))
             return if (challenge != null && challenge == Pkce.challenge(body.getString("verifier"))) reply(JSONObject().put("token", token))
             else error(400, "invalid_grant")
         }
         if (request.headers["Authorization"] != "Bearer $token") return error(401, "unauthorized")
-        return when (name) {
-            "GET /api/v1/me" -> reply(JSONObject().put("email", email).put("name", "Ann").put("documentCount", live().size).put("lastSyncAt", JSONObject.NULL).putOpt("id", accountId))
+        return when (path) {
+            "GET /api/v1/me" -> reply(JSONObject().put("email", email).put("name", name).put("documentCount", live().size).put("lastSyncAt", JSONObject.NULL).putOpt("id", accountId))
             "POST /api/v1/logout" -> reply(JSONObject().put("revoked", true))
             "GET /api/v1/documents" -> {
                 val since = request.url.queryParameter("since")!!.toLong()

@@ -58,6 +58,8 @@ android {
     testOptions {
         // android.util.Log on the JVM.
         unitTests.isReturnDefaultValues = true
+        // PhoneScreensTest draws the real screens, icons included.
+        unitTests.isIncludeAndroidResources = true
     }
 }
 
