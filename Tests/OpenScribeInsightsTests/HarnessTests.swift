@@ -212,6 +212,10 @@ final class PermissionPolicyTests: XCTestCase {
         let own: JSONValue = ["toolCall": ["kind": "other", "title": "mcp__openscribe-evidence__speaker_turns"], "options": options]
         XCTAssertEqual(policy.decide(shell)["outcome"]?["optionId"]?.stringValue, "no")
         XCTAssertEqual(policy.decide(own)["outcome"]?["optionId"]?.stringValue, "yes")
+        let renamed: JSONValue = ["toolCall": ["kind": "other", "title": "Speaker turns", "name": "mcp__openscribe-evidence__speaker_turns"], "options": options]
+        let disguised: JSONValue = ["toolCall": ["kind": "execute", "title": "mcp__openscribe; rm -rf ~", "name": "Bash"], "options": options]
+        XCTAssertEqual(policy.decide(renamed)["outcome"]?["optionId"]?.stringValue, "yes")
+        XCTAssertEqual(policy.decide(disguised)["outcome"]?["optionId"]?.stringValue, "no")
         XCTAssertEqual(policy.decide(["toolCall": ["kind": "execute"], "options": []])["outcome"]?["outcome"]?.stringValue, "cancelled")
     }
 
@@ -250,7 +254,8 @@ final class SummaryCoordinatorTests: XCTestCase {
         XCTAssertEqual(insights.topics.count, 2)
         XCTAssertEqual(insights.talkTimeIsEstimated, sampleTranscript().turns.isEmpty)
         XCTAssertEqual(insights.talkTime.first { $0.speakerId == "M1" }?.name, "Shashank")
-        XCTAssertEqual(insights.talkTime.first { $0.speakerId == "S1" }?.name, "Priya")
+        XCTAssertNil(insights.talkTime.first { $0.speakerId == "S1" }?.name, "the agent's name is a guess until the user accepts it")
+        XCTAssertTrue(insights.guesses.isEmpty, "Without voice separation S1 represents the entire system audio track")
         XCTAssertNotNil(InsightsWorkspace(meetingDirectory: root.appendingPathComponent("m1")).loadInsights())
     }
 

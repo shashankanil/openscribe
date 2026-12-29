@@ -11,7 +11,9 @@ import {
   beginAppLogin,
   clearAppLoginCookie,
   finishAppLogin,
+  issueAppCode,
   issueAppToken,
+  redeemAppCode,
   revokeAppToken,
   validateAppLoginParams,
   type AppPrincipal,
@@ -34,7 +36,7 @@ import {
 } from "./attachments";
 import { CITATION_PREFIX, citationId, finishCitation, showCitation, startCitation } from "./citations";
 import { randomToken } from "./crypto";
-import { deleteDocument, MAX_BATCH_BYTES, MAX_DOCUMENTS_PER_BATCH, upsertDocuments } from "./documents";
+import { changesSince, DEFAULT_CHANGES, deleteDocument, MAX_BATCH_BYTES, MAX_CHANGES, MAX_DOCUMENTS_PER_BATCH, upsertDocuments } from "./documents";
 import { exchangeGoogleCode, googleAuthorizeUrl, GoogleAuthError, upsertUser } from "./google";
 import { consentPage, errorPage, HTML_HEADERS, landingPage, samplePage, privacyPage, termsPage } from "./html";
 import {
@@ -271,7 +273,7 @@ app.get("/app/login", async (c) => {
   if ("error" in params) return htmlError(params.error);
   const misconfigured = requireSecrets(c.env);
   if (misconfigured) return misconfigured;
-  const { googleState, verifier, setCookie } = await beginAppLogin(c.env.OAUTH_KV, params.appState);
+  const { googleState, verifier, setCookie } = await beginAppLogin(c.env.OAUTH_KV, params);
   return new Response(null, {
     status: 302,
     headers: { Location: await googleAuthorizeUrl(c.env, googleState, verifier), "Set-Cookie": setCookie, "Cache-Control": "no-store" },
@@ -292,14 +294,29 @@ async function appCallback(c: AppContext, googleState: string): Promise<Response
   try {
     const user = await exchangeGoogleCode(c.env, code, pending.verifier);
     await upsertUser(c.env.DB, user);
-    const token = await issueAppToken(c.env.DB, user.sub);
-    headers.set("Location", appRedirect({ token, state: pending.appState }));
+    const grant: Record<string, string> = pending.challenge
+      ? { code: await issueAppCode(c.env.DB, user.sub, pending.challenge) }
+      : { token: await issueAppToken(c.env.DB, user.sub) };
+    headers.set("Location", appRedirect({ ...grant, state: pending.appState }));
     return new Response(null, { status: 302, headers });
   } catch (error) {
     if (error instanceof GoogleAuthError) return htmlError(error.message, 403);
     throw error;
   }
 }
+
+app.post("/app/token", async (c) => {
+  const text = await readBodyLimited(c.req.raw, 4_096);
+  let body: { code?: unknown; verifier?: unknown } | null = null;
+  try {
+    body = text === null ? null : JSON.parse(text);
+  } catch {
+    // Answered like any other bad grant.
+  }
+  const token = await redeemAppCode(c.env.DB, body?.code, body?.verifier);
+  c.header("Cache-Control", "no-store");
+  return token ? c.json({ token }) : jsonError(400, "invalid_grant");
+});
 
 // ---------------------------------------------------------------------------------------------
 // Sync API (app token auth)
@@ -382,6 +399,16 @@ api.get("/me", async (c) => {
   });
 });
 
+api.get("/documents", async (c) => {
+  if (!c.get("principal").canRead) return jsonError(403, "sign_in_again", "This session can only upload. Sign in again to download.");
+  const since = c.req.query("since") ?? "0";
+  const limit = c.req.query("limit") ?? String(DEFAULT_CHANGES);
+  if (!/^\d{1,15}$/.test(since) || !/^\d{1,3}$/.test(limit) || Number(limit) < 1 || Number(limit) > MAX_CHANGES) {
+    return jsonError(400, "invalid_request", `since is a revision, limit is 1-${MAX_CHANGES}`);
+  }
+  return c.json(await changesSince(c.env.DB, c.get("principal").userId, Number(since), Number(limit)));
+});
+
 api.post("/documents/batch", async (c) => {
   const text = await readBodyLimited(c.req.raw, MAX_BATCH_BYTES);
   if (text === null) return jsonError(413, "payload_too_large", `Body must be at most ${MAX_BATCH_BYTES} bytes`);
@@ -434,6 +461,7 @@ api.delete("/account", async (c) => {
     c.env.DB.prepare("DELETE FROM link_devices WHERE user_id = ?1").bind(userId),
     c.env.DB.prepare("DELETE FROM attachments WHERE user_id = ?1").bind(userId),
     c.env.DB.prepare("DELETE FROM documents WHERE user_id = ?1").bind(userId),
+    c.env.DB.prepare("DELETE FROM app_codes WHERE user_id = ?1").bind(userId),
     c.env.DB.prepare("DELETE FROM app_tokens WHERE user_id = ?1").bind(userId),
     c.env.DB.prepare("DELETE FROM users WHERE id = ?1").bind(userId),
   ]);

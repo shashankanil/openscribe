@@ -139,6 +139,23 @@ final class MeetingMemoryTests: XCTestCase {
         XCTAssertEqual(memory.items.first { $0.ref == "m1/a1" }?.status, .open)
     }
 
+    /// Agents may number every list from 1, so an id alone doesn't identify an item.
+    func testNamingAVoiceKeepsItemsThatShareAnID() throws {
+        var insights = try MeetingInsights.parse("""
+        {"topics":[{"id":"1","title":"Launch","start":0,"end":15}],
+         "actionItems":[{"id":"1","text":"Send budget","ownerSpeakerId":"S1"}],
+         "openQuestions":[{"id":"1","text":"Which bank?","raisedBy":"S1"}],
+         "parkingLot":[{"id":"1","text":"Offsite"}]}
+        """, transcript: sampleTranscript())
+        insights.talkTime = [.init(speakerId: "S1", name: nil, seconds: 15, share: 1)]
+        var memory = MeetingMemory()
+        memory.ingest(meetingID: "m", title: "T", date: Date(), invitees: [], insights: insights.readable)
+        insights.talkTime[0].name = "Priya"
+        memory.refreshText(meetingID: "m", invitees: [], insights: insights.readable)
+        XCTAssertEqual(memory.items.map(\.text), ["Send budget", "Which bank?", "Offsite"])
+        XCTAssertEqual(memory.items.map(\.owner), ["Priya", "Priya", nil])
+    }
+
     func testMemoryFromBeforeRetainedItemsStillLoads() throws {
         let memory = try JSONDecoder().decode(MeetingMemory.self, from: Data(#"{"items":[],"threads":[],"decisions":[]}"#.utf8))
         XCTAssertTrue(memory.retained.isEmpty)

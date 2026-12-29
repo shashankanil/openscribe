@@ -10,7 +10,7 @@ Custom URL schemes can be claimed by any app on a device, so a token must not tr
 2. After Google sign-in the browser opens `openscribe://auth?code=<code>&state=<state>`, or `?error=access_denied&state=<state>`. Reject a `state` that wasn't sent from this device.
 3. `POST /app/token` with JSON `{"code","verifier"}` returns `{"token":"osk_…"}`. A code works once and expires after 2 minutes. Any failure is `400 {"error":"invalid_grant"}`; start again.
 
-Without `code_challenge` the old reply (`?token=…`) still works, for Mac versions already installed. New clients must not use it.
+Without `code_challenge` the old reply (`?token=…`) still works, for Mac versions already installed. Such a token can upload but not download: `GET /api/v1/documents` answers `403 {"error":"sign_in_again"}`, and the app should offer to sign in again while uploads go on. New clients must reject a reply without `code`. `/app/token` can also answer `429` (plain text) when tried too often.
 
 Store the token in the Keychain, Android Keystore or Windows Credential Manager. On `401` from any `/api/v1` call, drop the token, keep the local library, and ask the person to sign in again. `POST /api/v1/logout` revokes this device only.
 
@@ -23,10 +23,11 @@ The server gives every accepted write (create, edit or deletion) a `rev`: an int
 `GET /api/v1/documents?since=<rev>&limit=<1–200, default 100>`
 
 ```json
-{ "documents": [ { "...document fields": "", "deleted": false, "rev": 42 } ], "cursor": 42, "hasMore": false }
+{ "library": "1767000000000", "documents": [ { "...document fields": "", "deleted": false, "rev": 42 } ], "cursor": 42, "hasMore": false }
 ```
 
 - Ordered by `rev`, only documents with `rev > since`. Start from `0`. Send `cursor` back as the next `since`, and repeat while `hasMore` is true.
+- `library` is an opaque id. If it differs from the one stored with the cursor, the cloud library was deleted and started over, so revisions did too: forget the cursor and every stored `rev`, start again from `0`, and delete nothing locally.
 - Deletions arrive as documents with `deleted: true` and empty content.
 - A page may hold fewer than `limit` documents, because pages are also capped at about 4 MB.
 - Save the cursor only after every document in the page has been saved locally.
@@ -37,7 +38,8 @@ The server gives every accepted write (create, edit or deletion) a `rev`: an int
 `POST /api/v1/documents/batch`, as before, with an optional `baseRev` on each document: the `rev` this device last saw for it, or `0` for a document it created.
 
 - With `baseRev`, the write is accepted only if the server's `rev` still equals it (or, for `0`, the document doesn't exist). `updatedAt` is not compared.
-- Without `baseRev`, the older rule applies: accepted only when `updatedAt` is newer.
+- Without `baseRev`, the older rule applies: accepted only when `updatedAt` is newer, and never over a document that a device using `baseRev` has written. That one is a `conflict`, also listed in `errors`.
+- `updatedAt` is capped at the server's time.
 
 The reply gains `results`, one entry per submitted document, in order:
 

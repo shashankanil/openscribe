@@ -19,8 +19,8 @@ public struct ACPAgentDefinition: Sendable {
     /// Agent-specific `_meta` sent with `session/new`.
     public var sessionMeta: JSONValue?
     public var handshakeTimeout: TimeInterval = 20
-    /// No update at all for this long means the session is stuck.
-    public var stallTimeout: TimeInterval = 180
+    /// No update at all for this long means the session is stuck. Agents can think for minutes without sending one.
+    public var stallTimeout: TimeInterval = 10 * 60
     /// Upper bound for one prompt turn, however busy the agent looks.
     public var turnTimeout: TimeInterval = 20 * 60
 

@@ -174,7 +174,7 @@ describe("sync API documents", () => {
     const docs = [makeDoc({ id: "1" }), makeDoc({ id: "2", kind: "meeting" })];
     const res = await post(token, JSON.stringify({ documents: docs }));
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ accepted: 2, skipped: 0, errors: [] });
+    expect(await res.json()).toMatchObject({ accepted: 2, skipped: 0, errors: [] });
     expect(await (await post(token, JSON.stringify({ documents: docs }))).json()).toMatchObject({ accepted: 0, skipped: 2 });
 
     const del = await call("/api/v1/documents/2", bearer(token, { method: "DELETE" }));
