@@ -858,7 +858,7 @@ fn start_live(app: tauri::AppHandle, id: Id) -> Result<(), String> {
                         progress(
                             &app,
                             id,
-                            &format!("Transcribing {} Â· {}", chunk.track, timestamp(chunk.start)),
+                            &format!("Transcribing {} · {}", chunk.track, timestamp(chunk.start)),
                         );
                         transcribe_chunk(&app, id, chunk, &cancel).await
                     }
@@ -981,7 +981,7 @@ async fn process_inner(
             progress(
                 app,
                 id,
-                &format!("Transcribing section {} of {}â€¦", index + 1, chunks.len()),
+                &format!("Transcribing section {} of {}…", index + 1, chunks.len()),
             );
             if let Err(error) = transcribe_chunk(app, id, chunk.clone(), cancel).await {
                 if !crate::provider::is_transient(&error) {
@@ -1007,7 +1007,7 @@ async fn process_inner(
             record.status = MeetingStatus::Summarizing;
             save(app, c, record)
         })?;
-        progress(app, id, "Summarizing with transcript referencesâ€¦");
+        progress(app, id, "Summarizing with transcript references…");
         let result = cancelled(cancel, summary::summarize(&record)).await?;
         if cancel.load(Ordering::SeqCst) {
             return Err("Processing stopped. Completed sections are saved; you can resume.".into());
