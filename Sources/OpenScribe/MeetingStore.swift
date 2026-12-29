@@ -9,6 +9,8 @@ final class MeetingStore: ObservableObject {
     let root: URL
     /// Empty failed starts removed while loading, so their day-note entries can go too.
     private(set) var discarded: [UUID] = []
+    /// A meeting was deleted here on purpose.
+    var onDeleted: ((UUID) -> Void)?
 
     init(root: URL? = nil) {
         self.root = root ?? AppPaths.root.appendingPathComponent("Meetings")
@@ -159,5 +161,6 @@ final class MeetingStore: ObservableObject {
         try FileManager.default.removeItem(at: directory(for: id))
         pending.removeValue(forKey: id)?.cancel()
         meetings.removeAll { $0.id == id }
+        onDeleted?(id)
     }
 }

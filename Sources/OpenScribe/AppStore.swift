@@ -7,7 +7,7 @@ final class AppStore: ObservableObject {
         didSet { if !settingsAlreadyPersisted { persistSettings() } }
     }
     @Published private(set) var notes: [VoiceNote] {
-        didSet { persistNotes() }
+        didSet { if !notesAlreadyPersisted { persistNotes() } }
     }
     @Published private(set) var storageError: String?
 
@@ -19,6 +19,9 @@ final class AppStore: ObservableObject {
     private var writeFailures: [URL: String] = [:]
     private var lastNotesWriteSucceeded = true
     private var settingsAlreadyPersisted = false
+    private var notesAlreadyPersisted = false
+    /// Notes removed by someone's own action, never by a missing or unreadable file or by sync.
+    var onNotesRemoved: (([UUID]) -> Void)?
 
     init(rootURL overrideRootURL: URL? = nil) {
         let appRoot = overrideRootURL ?? AppPaths.root
@@ -154,7 +157,10 @@ final class AppStore: ObservableObject {
         let removed = notes[index].captures?.first { $0.id == captureID }
         var note = notes[index]
         note.removeCapture(captureID)
-        if note.captures?.isEmpty == true { notes.remove(at: index) } else { notes[index] = note }
+        if note.captures?.isEmpty == true {
+            notes.remove(at: index)
+            onNotesRemoved?([noteID])
+        } else { notes[index] = note }
         if let removed { deleteAttachment(of: removed) }
     }
 
@@ -213,6 +219,19 @@ final class AppStore: ObservableObject {
         let removed = notes.first { $0.id == note.id }
         notes.removeAll { $0.id == note.id }
         removed?.captures?.forEach(deleteAttachment)
+        if removed != nil { onNotesRemoved?([note.id]) }
+    }
+
+    /// Notes on disk match the ones in memory, so sync can rely on them and save into them.
+    var canSyncNotes: Bool { !blockedFiles.contains(notesURL) && writeFailures[notesURL] == nil }
+
+    /// Notes changed by a download. They show up only once they're on disk, so a failed write loses nothing.
+    func applySynced(_ updated: [VoiceNote]) -> Bool {
+        guard persist(updated, to: notesURL) else { return false }
+        notesAlreadyPersisted = true
+        notes = updated
+        notesAlreadyPersisted = false
+        return true
     }
 
     func togglePin(_ note: VoiceNote) {
@@ -230,6 +249,7 @@ final class AppStore: ObservableObject {
         let removed = notes
         notes.removeAll()
         removed.flatMap { $0.captures ?? [] }.forEach(deleteAttachment)
+        onNotesRemoved?(removed.map(\.id))
     }
 
     func hasPersistedNote(_ id: UUID) -> Bool {
@@ -344,7 +364,7 @@ private extension FileManager {
     }
 }
 
-private extension JSONEncoder {
+extension JSONEncoder {
     static var whisperFlow: JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
