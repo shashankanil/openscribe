@@ -1,8 +1,13 @@
-# OpenScribe for Android (Phone Link companion)
+# OpenScribe for Android
 
-The phone becomes a wireless microphone and clipboard for OpenScribe on your Mac:
+Your notes and meetings on the phone, and a wireless microphone and clipboard for OpenScribe on your Mac. Neither part
+needs the other.
 
-- **Hold to talk.** Hold the big button, speak (or whisper), let go. The text is cleaned up and pasted into
+- **Library.** Sign in with the Google account you use on your computer to read, search and write notes, and to read your
+  meetings with their transcripts. All of it stays on the phone and works offline.
+- **Talk into a note.** Hold the button in **Talk**, and what you say is saved as a note. The phone uses the speech
+  service a paired Mac shares with it (**Transcribe on the phone**).
+- **Type on Mac.** Hold the big button, speak (or whisper), let go. The text is cleaned up and pasted into
   whatever Mac app is focused, exactly as if you had used the Mac's own microphone. When the Mac allows it
   (**Transcribe on the phone**), the phone transcribes while you speak (a realtime socket for OpenAI, Mistral,
   Deepgram and AssemblyAI streaming models; otherwise pieces cut at pauses and uploaded as you go) and sends the
@@ -43,17 +48,24 @@ Unit tests (JVM, no device needed):
 - `MergeTest`, `SyncEngineTest`: every row of the table in [`docs/SYNC.md`](../docs/SYNC.md), and whole syncs against a
   fake cloud. `SqliteSyncEngineTest` repeats them on Android's SQLite through Robolectric.
 - `LibraryTest`, `SqliteLibraryTest`: the notes and meetings kept on the phone, and search.
-- `SyncRunnerTest`: when to sync, and backing off.
+- `SyncRunnerTest`, `SyncWorkerTest`: when to sync, backing off, and the run after an edit when the app is closed.
+- `NoteDraftTest`: autosave, copies, deleting and undo, and never saving to another account.
+- `NoteTalkTest`: recordings that become notes, and keeping them when that fails.
+- `MarkdownTest`, `DocumentTextTest`: what the Mac uploads, as text on the screen.
 
 `./gradlew connectedDebugAndroidTest` runs `DeviceStorageTest` (the phone's own SQLite and Keystore) on a device or emulator.
 It uninstalls the app afterwards, so don't point it at a phone whose pairing you want to keep.
 
 ## Account and library
 
-`LibraryHub` is the foundation for using the phone without a Mac; no screen uses it yet. `LibraryHub.account` signs in
+`LibraryHub` is everything that works without a Mac. `LibraryHub.account` signs in
 with the person's own OpenScribe account, `LibraryHub.library` holds their notes and meetings on the phone (offline, with
 search), and both are kept in step with the cloud as [`docs/SYNC.md`](../docs/SYNC.md) describes. The app token (`osk_`) is
-separate from the phone token (`oslp_`) a Mac hands over. Whether the phone uploads is the switch on the sign-in screen.
+separate from the phone token (`oslp_`) a Mac hands over. Whether the phone uploads is the switch on the sign-in screen and in the account sheet.
+
+Each account has a library of its own on the phone, named after the `id` from `/api/v1/me`. Everything the screens edit is a
+`LibraryDocument`, which carries the library it was read from, and new notes and recordings keep the library they were begun
+in. So nothing is saved to another account when someone signs in halfway.
 
 ## Install
 
@@ -69,7 +81,7 @@ them, paste the link instead.
 
 ## Pair
 
-1. On the Mac: **OpenScribe → Phone → Pair a phone**. A QR code appears (it expires after 10 minutes).
+1. On the phone: **Pair with a Mac only** on the first screen, or **Clipboard**. On the Mac: **OpenScribe → Phone → Pair a phone**. A QR code appears (it expires after 10 minutes).
 2. On the phone: open OpenScribe and tap **Scan QR code**. You can also paste the `openscribe://link?…` text, or
    open the link on the phone, since the app handles `openscribe://link` deep links.
 3. The phone stores the link encrypted with an Android Keystore key. It is excluded from backups and device
@@ -81,7 +93,11 @@ reconnects right away when the network changes. Tap the status chip to retry imm
 
 ## Use
 
-- **Talk:** hold the big button and let go to send, or tap it once to talk hands-free and tap ➤ to send. While
+- **Library:** pull down to sync. The plus button starts a note, which is saved as you type. The round button at the top opens
+  your account: the upload switch, when it last synced, signing out, and Settings.
+- **Talk, Save as note:** hold the button and let go to save, or tap twice to keep recording. If the text can't be fetched,
+  the recording stays on the phone and **Try again** uses it.
+- **Talk, Type on Mac:** hold the big button and let go to send, or tap it once to talk hands-free and tap ➤ to send. While
   holding, slide **up** to lock hands-free or **left** to cancel. The ring follows your voice; the status line
   says where the text is going ("Typing into Notes on MacBook Pro"), and the result card shows what was typed,
   with **Copy to phone**.
@@ -92,12 +108,12 @@ reconnects right away when the network changes. Tap the status chip to retry imm
 - **Whisper boost** (Settings, on by default): adaptive gain toward about −20 dBFS, up to +24 dB, with a noise gate
   at −54 dBFS so room hiss isn't amplified, and a soft limiter.
 - **Clipboard:** copies on the Mac land on the phone automatically (or only when you press **Send to phone**,
-  ⌥⇧P, if automatic sending is off on the Mac). To send from the phone: **Send copied text/image** on the home
-  screen, **Share → OpenScribe** from any app, the **Send clipboard** Quick Settings tile, or the notification
+  ⌥⇧P, if automatic sending is off on the Mac). To send from the phone: **Send copied text/image** in
+  **Clipboard**, **Share → OpenScribe** from any app, the **Send clipboard** Quick Settings tile, or the notification
   action. **Recent** lists the last items both ways; tap one to copy it again.
 - **Images** go both ways when the Mac is signed in to OpenScribe Cloud with Google. They're encrypted on the
   device, kept in R2 for 2 days, and over 10 MB are re-encoded as JPEG.
-- **Several Macs:** tap the Mac's name at the top to switch, add another Mac, or forget one. One is connected at
+- **Several Macs:** tap the Mac's name at the top of **Clipboard** to switch, add another Mac, or forget one. One is connected at
   a time.
 - **Away from home:** with the Mac signed in to OpenScribe Cloud, the phone connects through the cloud relay when
   it can't reach the Mac on the local network ("Connected via cloud"). Everything stays end-to-end encrypted.
