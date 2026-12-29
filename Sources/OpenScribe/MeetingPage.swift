@@ -201,7 +201,7 @@ struct MeetingTimeline<Trailing: View>: View {
         if let topic = pointed, let section = outline.section(of: topic) {
             GeometryReader { area in
                 let width = min(290, area.size.width)
-                let middle = area.size.width * (topic.start + topic.end) / 2 / outline.duration
+                let middle = area.size.width * CGFloat((topic.start + topic.end) / 2 / outline.duration)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         SectionDot(color: section.color)
