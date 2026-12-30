@@ -124,6 +124,11 @@ fun LibraryScreen(model: AppModel, account: AccountState, messageHeight: Dp, acc
         if (top != null && lastTop != null && top != lastTop && list.firstVisibleItemIndex <= 2) list.scrollToItem(0)
         lastTop = top
     }
+    // The list stays where it is when a card is put above it, which would leave the card out of sight.
+    val notice = noticeFor(account, sync, online, copies, refused, unreadable, onSignIn)
+    LaunchedEffect(notice?.text) {
+        if (notice != null && list.firstVisibleItemIndex <= 2) list.scrollToItem(0)
+    }
     val nearEnd by remember(list) { derivedStateOf { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= list.layoutInfo.totalItemsCount - 20 } }
     LaunchedEffect(nearEnd, found) {
         val size = found?.let { it.documents.size + it.todos.size } ?: 0
@@ -157,7 +162,9 @@ fun LibraryScreen(model: AppModel, account: AccountState, messageHeight: Dp, acc
             Filters(filter) { filter = it }
             val content: @Composable () -> Unit = {
                 LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(start = Gutter, end = Gutter, bottom = 88.dp)) {
-                    notice(account, sync, online, copies, refused, unreadable, onSignIn)
+                    if (notice != null) item("notice") {
+                        NoticeCard(notice.text, notice.action, notice.onAction, Modifier.padding(top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite })
+                    }
                     when {
                         rows == null -> {}
                         rows.isEmpty() -> item("empty") { Empty(query, filter, account, sync) }
@@ -245,31 +252,29 @@ private fun Filters(selected: LibraryFilter, onSelect: (LibraryFilter) -> Unit) 
     }
 }
 
+private class Notice(val text: String, val action: String? = null, val onAction: () -> Unit = {})
+
 /** At most one card, for what matters most. Nothing while all is well. */
-private fun androidx.compose.foundation.lazy.LazyListScope.notice(
+private fun noticeFor(
     account: AccountState, sync: SyncState, online: Boolean, copies: Int, refused: Int, unreadable: Boolean, onSignIn: () -> Unit,
-) {
+): Notice? {
     val signedIn = account is AccountState.SignedIn
-    val (text, action, onAction) = when {
-        unreadable -> Triple("This phone couldn't read your library. Free up some space, then open the app again.", null, {})
-        (account as? AccountState.SignedOut)?.expired == true -> Triple("Sign in again to keep your notes in sync.", "Sign in", onSignIn)
-        signedIn && sync.error == CloudError.SignInAgain -> Triple("Sign in again to get notes from your other devices.", "Sign in", onSignIn)
-        copies > 0 -> Triple(
+    return when {
+        unreadable -> Notice("This phone couldn't read your library. Free up some space, then open the app again.")
+        (account as? AccountState.SignedOut)?.expired == true -> Notice("Sign in again to keep your notes in sync.", "Sign in", onSignIn)
+        signedIn && sync.error == CloudError.SignInAgain -> Notice("Sign in again to get notes from your other devices.", "Sign in", onSignIn)
+        copies > 0 -> Notice(
             if (copies == 1) "A note was changed on two devices. Both versions are here, one marked as a copy."
             else "$copies notes were changed on two devices. Both versions are here, one marked as a copy.",
             "OK", LibraryHub::copiesSeen,
         )
-        signedIn && sync.error == CloudError.Storage -> Triple("This phone couldn't save everything. Free up some space.", null, {})
-        signedIn && refused > 0 -> Triple(
+        signedIn && sync.error == CloudError.Storage -> Notice("This phone couldn't save everything. Free up some space.")
+        signedIn && refused > 0 -> Notice(
             if (refused == 1) "1 note can't be uploaded. It is marked in the list, and still on this phone."
             else "$refused notes can't be uploaded. They are marked in the list, and still on this phone.",
-            null, {},
         )
-        signedIn && !online -> Triple("Offline. Changes sync when you're connected again.", null, {})
-        else -> return
-    }
-    item("notice") {
-        NoticeCard(text, action, onAction, Modifier.padding(top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite })
+        signedIn && !online -> Notice("Offline. Changes sync when you're connected again.")
+        else -> null
     }
 }
 

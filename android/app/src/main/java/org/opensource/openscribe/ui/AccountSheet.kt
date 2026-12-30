@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
@@ -25,6 +26,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.opensource.openscribe.LibraryHub
+import org.opensource.openscribe.sync.AccountManager
 import org.opensource.openscribe.sync.AccountState
 import org.opensource.openscribe.sync.CloudError
 import org.opensource.openscribe.sync.PendingUploads
@@ -77,7 +79,7 @@ private fun SignedIn(state: AccountState.SignedIn) {
         style = FlowText.small, color = problemColor,
     )
     Spacer(Modifier.height(18.dp))
-    if (sync.error == CloudError.SignInAgain) SignInControls(switchGap = 14, initialUploads = uploads ?: return)
+    if (sync.error == CloudError.SignInAgain) UploadsAndSignIn(uploads)
     else FlowCard {
         SwitchRow(UPLOAD_TITLE, UPLOAD_DETAIL, uploads == true, { on -> LibraryHub.saves.launch { library.setUploads(on) } })
     }
@@ -102,10 +104,16 @@ private fun SignedOut(state: AccountState.SignedOut) {
         },
         Modifier.padding(top = 2.dp, bottom = 18.dp), style = FlowText.body, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    // Someone who turned uploads off before finds the switch as they left it.
-    val known = uploads
-    if (last == null) SignInControls(switchGap = 14)
-    else if (known != null) SignInControls(switchGap = 14, initialUploads = known)
+    if (last == null) SignInControls(switchGap = 14) else UploadsAndSignIn(uploads)
+}
+
+/**
+ * Someone who turned uploads off before finds the switch as they left it. The controls are there before that is read: a
+ * sheet that grows while it opens can stop halfway, with the button below the edge of the screen.
+ */
+@Composable
+private fun UploadsAndSignIn(uploads: Boolean?) = key(uploads == null) {
+    SignInControls(switchGap = 14, initialUploads = uploads ?: AccountManager.UPLOADS_BY_DEFAULT)
 }
 
 @Composable

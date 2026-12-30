@@ -23,13 +23,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -39,6 +37,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.opensource.openscribe.sync.WriteError
 
@@ -49,11 +49,26 @@ fun NoteScreen(note: OpenDocument.Note, onBack: () -> Unit, onDelete: () -> Unit
     val copied by note.draft.copied.collectAsStateWithLifecycle()
     val base by note.draft.base.collectAsStateWithLifecycle()
     val days = rememberDays()
+    val titleFocus = remember { FocusRequester() }
     val bodyFocus = remember { FocusRequester() }
-    var focused by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(note) {
-        if (note.isNew && !focused) bodyFocus.requestFocus()
-        focused = true
+        when (note.typingIn) {
+            note.title -> titleFocus.requestFocus()
+            note.body -> bodyFocus.requestFocus()
+        }
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    /** The field that has the focus on this screen. A field without it says so as soon as it appears. */
+    val focused = remember(note) { arrayOfNulls<TextFieldState>(1) }
+    fun Modifier.remembersTyping(field: TextFieldState) = onFocusChanged {
+        if (it.isFocused) {
+            focused[0] = field
+            note.typingIn = field
+        } else if (focused[0] === field) {
+            focused[0] = null
+            // Losing it because the screen is being rebuilt doesn't count.
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) note.typingIn = null
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -66,13 +81,13 @@ fun NoteScreen(note: OpenDocument.Note, onBack: () -> Unit, onDelete: () -> Unit
             style = FlowText.small, color = if (problem != null) problemColor else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Field(
-            note.title, "Title", FlowText.document, Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            note.title, "Title", FlowText.document, Modifier.fillMaxWidth().heightIn(min = 48.dp).focusRequester(titleFocus).remembersTyping(note.title),
             // A title is one line, however long. Enter goes on to the text.
             input = InputTransformation.byValue { _, typed -> if ('\n' in typed) typed.toString().replace('\n', ' ') else typed },
             limits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3), action = ImeAction.Next, onNext = { bodyFocus.requestFocus() },
         )
         base?.let { Text(days.moment(it.document.createdAt), Modifier.padding(horizontal = Gutter), style = FlowText.small, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        Field(note.body, "Write something", FlowText.body, Modifier.weight(1f).fillMaxWidth().focusRequester(bodyFocus))
+        Field(note.body, "Write something", FlowText.body, Modifier.weight(1f).fillMaxWidth().focusRequester(bodyFocus).remembersTyping(note.body))
     }
 
     note.stuck?.let { error ->

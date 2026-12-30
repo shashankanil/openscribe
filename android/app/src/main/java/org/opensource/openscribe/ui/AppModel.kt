@@ -38,7 +38,10 @@ enum class Tab { LIBRARY, TALK, CLIPBOARD }
 sealed interface OpenDocument {
     data object Loading : OpenDocument
     data class Meeting(val document: Document) : OpenDocument
-    class Note(val draft: NoteDraft, val title: TextFieldState, val body: TextFieldState, val isNew: Boolean) : OpenDocument {
+    class Note(val draft: NoteDraft, val title: TextFieldState, val body: TextFieldState, isNew: Boolean) : OpenDocument {
+        /** Where the person is typing. Kept here to survive rotation, which takes the focus and the keyboard away. */
+        var typingIn: TextFieldState? = if (isNew) body else null
+
         /** Leaving failed: the person decides whether to go without saving. */
         var stuck by mutableStateOf<WriteError?>(null)
     }

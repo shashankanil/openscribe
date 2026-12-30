@@ -52,6 +52,7 @@ Unit tests (JVM, no device needed):
 - `NoteDraftTest`: autosave, copies, deleting and undo, and never saving to another account.
 - `NoteTalkTest`: recordings that become notes, and keeping them when that fails.
 - `MarkdownTest`, `DocumentTextTest`: what the Mac uploads, as text on the screen.
+- `ScreensTest`: the screens themselves: notices above a long list, typing on after a rotation, the account sheet.
 - `PhoneScreensTest`: draws every screen with made-up notes, light and dark, into the folder in `OPENSCRIBE_SCREENS`, and is
   skipped without it. The pictures in [`docs/mockups/phone-built`](../docs/mockups/phone-built) come from it.
 
