@@ -10,6 +10,7 @@ import org.opensource.openscribe.link.CloudConfig
 import org.opensource.openscribe.link.LinkProtocol
 import org.opensource.openscribe.link.PairingLink
 import org.opensource.openscribe.speech.SpeechConfig
+import org.opensource.openscribe.sync.AccountStore
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -69,6 +70,21 @@ class AppPrefs(context: Context) {
     var tilePromptDone: Boolean
         get() = prefs.getBoolean("tile_prompt_done", false)
         set(value) = prefs.edit().putBoolean("tile_prompt_done", value).apply()
+
+    /** Someone who has been in the app is never sent back to the first launch screen. */
+    var welcomed: Boolean
+        get() = prefs.getBoolean("welcomed", false)
+        set(value) = prefs.edit().putBoolean("welcomed", value).apply()
+
+    /** The choice on the Talk screen, or null until the person makes one. */
+    var talkToMac: Boolean?
+        get() = if (prefs.contains("talk_to_mac")) prefs.getBoolean("talk_to_mac", false) else null
+        set(value) = prefs.edit().apply { if (value == null) remove("talk_to_mac") else putBoolean("talk_to_mac", value) }.apply()
+
+    /** Notes a sync kept twice, until the person has been told. */
+    var unseenCopies: Int
+        get() = prefs.getInt("unseen_copies", 0)
+        set(value) = prefs.edit().putInt("unseen_copies", value).apply()
 
     /** Successful dictations so far; the gesture hints get quieter once someone has used it a few times. */
     var talkCount: Int
@@ -154,6 +170,8 @@ object PairingStore {
 
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    /** Synchronized: two first uses at once must not make two keys, or whatever the first one sealed is lost. */
+    @Synchronized
     private fun key(): SecretKey {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (keyStore.getKey(ALIAS, null) as? SecretKey)?.let { return it }
@@ -198,6 +216,9 @@ object PairingStore {
 
     /** Cloud access and speech settings per Mac. */
     fun secrets(context: Context) = MacSecrets(PrefsStore(context), KeystoreBox)
+
+    /** The person's own account, encrypted the same way but separate from what any Mac granted. */
+    fun account(context: Context) = AccountStore(PrefsStore(context), KeystoreBox)
 
     fun loadAll(context: Context): List<PairingLink> {
         val prefs = prefs(context)

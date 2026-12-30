@@ -6,6 +6,7 @@ class OpenScribeApp : Application() {
     override fun onCreate() {
         super.onCreate()
         LinkHub.init(this)
+        LibraryHub.init(this)
         LinkService.createChannel(this)
     }
 }

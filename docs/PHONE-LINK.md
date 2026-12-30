@@ -7,8 +7,10 @@ The Android app pairs with OpenScribe on the Mac over the local network. It does
    runs its normal dictation pipeline: transcribe, clean up, and paste into the focused Mac app. The
    Flowbar animates with the phone's audio exactly as it does for the Mac microphone.
 
-The phone is only a microphone and a clipboard. Transcription, cleanup, the dictionary, snippets and
-API keys all stay on the Mac. The phone stores no provider keys.
+Pairing shares the Mac's speech service and clipboard with the phone. If the Mac's setting allows it, the phone
+transcribes with the Mac's speech service and keeps that one key, encrypted; otherwise the Mac transcribes. Cleanup, the
+dictionary, snippets and every other key stay on the Mac. The phone's own library of notes and meetings doesn't need a
+Mac (see [SYNC.md](SYNC.md)).
 
 ## Local network first, cloud when away
 

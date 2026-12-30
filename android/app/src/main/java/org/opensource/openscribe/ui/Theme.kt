@@ -63,6 +63,9 @@ private val Light = lightColorScheme(
     onError = Color(0xFFFFFFFF),
     errorContainer = Color(0xFFFBE4E4),
     onErrorContainer = Color(0xFF8C1D22),
+    inverseSurface = Color(0xFF1F241C),
+    inverseOnSurface = Color(0xFFF9F7F3),
+    inversePrimary = Color(0xFFF0B863),
 )
 
 private val Dark = darkColorScheme(
@@ -94,6 +97,9 @@ private val Dark = darkColorScheme(
     onError = Color(0xFF1F241C),
     errorContainer = Color(0xFF3A2122),
     onErrorContainer = Color(0xFFFF9A9C),
+    inverseSurface = Color(0xFFF5F2E8),
+    inverseOnSurface = Color(0xFF1F241C),
+    inversePrimary = Color(0xFFAD521A),
 )
 
 private val base = Typography()

@@ -71,7 +71,7 @@ For each document, keep the last synced `rev` and a hash of the content as synce
 | changed, but the same as this device last synced or sent | changed or deleted | keep the local change and upload it on the new `rev` |
 
 - A `conflict` reply means: download again, then apply the table.
-- A lost reply also shows up as a `conflict`. The "same content" row resolves it, so uploads are safe to retry.
+- A lost reply also shows up as a `conflict`. The "same content" row resolves it, so uploads are safe to retry. Remember the hash of what was sent until the reply is recorded, and forget it when the reply is `invalid`.
 - After a lost reply, going back to the text synced before is a change too: when the server turns out to have the upload, send the older text on the new `rev`. If another device has changed or deleted it since, keep both. A document deleted here and then restored is uploaded again on the `rev` of its own deletion.
 - Right before each request, leave out documents that were deleted since the uploads were planned.
 - If another device deletes a note while someone here is typing in it, save what they type as a new note.
@@ -83,7 +83,7 @@ For each document, keep the last synced `rev` and a hash of the content as synce
 
 ## Privacy
 
-Uploading is off until the person turns it on for that device. On a phone, the sign-in screen says that notes sync, and has the switch. Screenshots and recordings remain a separate choice. Signing out keeps the local library; "Delete cloud data" removes the server copy for all devices.
+On a phone, the sign-in screen has the upload switch and says where notes go. It starts on, and nothing uploads before the person continues. On a computer, uploading is off until the person turns it on. Screenshots and recordings remain a separate choice. Signing out keeps the local library; "Delete cloud data" removes the server copy for all devices and signs them out. A device that signs in again with uploading on sends its local library again.
 
 ## On the Mac
 

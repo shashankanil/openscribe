@@ -4,20 +4,18 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.activity.viewModels
 import org.opensource.openscribe.ClipSource
+import org.opensource.openscribe.LibraryHub
 import org.opensource.openscribe.LinkHub
 import org.opensource.openscribe.LinkService
 import org.opensource.openscribe.link.PairingLink
 
 class MainActivity : ComponentActivity() {
+    private val model: AppModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         LinkHub.init(this)
@@ -25,21 +23,7 @@ class MainActivity : ComponentActivity() {
         handleDeepLink(intent)
         setContent {
             OpenScribeTheme {
-                val pairing by LinkHub.pairing.collectAsStateWithLifecycle()
-                var showSettings by rememberSaveable { mutableStateOf(false) }
-                var addingMac by rememberSaveable { mutableStateOf(false) }
-                when {
-                    pairing == null -> PairingScreen(onPaired = { LinkHub.pair(it) })
-                    addingMac -> {
-                        BackHandler { addingMac = false }
-                        PairingScreen(onPaired = { LinkHub.pair(it); addingMac = false }, onCancel = { addingMac = false })
-                    }
-                    showSettings -> {
-                        BackHandler { showSettings = false }
-                        SettingsScreen(onBack = { showSettings = false })
-                    }
-                    else -> HomeScreen(onOpenSettings = { showSettings = true }, onAddMac = { addingMac = true })
-                }
+                App(model)
             }
         }
     }
@@ -53,9 +37,13 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         LinkHub.uiVisible.value = true
         LinkService.start(this)
+        LibraryHub.onForeground()
     }
 
     override fun onStop() {
+        model.saveNow()
+        // Without a link to a Mac there is no service, and Android silences the microphone of an app that isn't on screen.
+        if (!isChangingConfigurations) LibraryHub.noteTalk.end()
         LinkHub.uiVisible.value = false
         super.onStop()
     }
@@ -76,6 +64,12 @@ class MainActivity : ComponentActivity() {
     private fun handleDeepLink(intent: Intent?) {
         val data = intent?.data ?: return
         if (data.scheme != "openscribe") return
+        if (data.host == "auth") {
+            LibraryHub.onAuthRedirect(data.toString())
+            // The code works once; don't leave it on the intent.
+            setIntent(Intent(intent).setData(null))
+            return
+        }
         val link = PairingLink.parse(data.toString())
         if (link == null) {
             LinkHub.toast("That pairing link isn't valid. Make a new one on your Mac.")

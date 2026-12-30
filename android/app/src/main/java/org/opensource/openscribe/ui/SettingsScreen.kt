@@ -59,11 +59,13 @@ fun SettingsScreen(onBack: () -> Unit) {
             Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            PhoneCopiesCard()
-            TalkButtonCard()
-            BackgroundCard()
+            if (pairing != null) {
+                PhoneCopiesCard()
+                TalkButtonCard()
+                BackgroundCard()
+            }
 
-            Card(Modifier.fillMaxWidth(), border = flowBorder(), colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+            if (pairing != null) Card(Modifier.fillMaxWidth(), border = flowBorder(), colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Mac", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(LinkHub.macName, style = MaterialTheme.typography.titleMedium)
@@ -91,7 +93,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                     Toggle("Haptics", "Vibrate when you press, lock, release or cancel the talk button.", haptics) {
                         haptics = it; LinkHub.prefs.haptics = it
                     }
-                    Toggle(
+                    if (pairing != null) Toggle(
                         "Auto-send clipboard",
                         "Send the clipboard to the Mac whenever you open OpenScribe.",
                         autoSend,
@@ -99,7 +101,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
             }
 
-            OutlinedButton(
+            if (pairing != null) OutlinedButton(
                 onClick = { confirmUnpair = true },
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),

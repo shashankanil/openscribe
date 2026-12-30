@@ -53,6 +53,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="openscribe" android:host="link" />
             </intent-filter>
+            <!-- The end of signing in to OpenScribe in the browser. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="openscribe" android:host="auth" />
+            </intent-filter>
         </activity>
 
         <activity
