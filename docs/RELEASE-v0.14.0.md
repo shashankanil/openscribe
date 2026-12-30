@@ -6,6 +6,8 @@ OpenScribe 0.14.0 keeps one library of notes and meetings on your Mac and your A
 - **Nothing is overwritten.** If the same note was changed on two devices, both versions are kept and one is marked as a copy.
 - **Accounts stay apart.** If you sign in with a different account, notes already on your Mac stay out of it until you choose **Add to this account**. Each account's downloaded meetings are kept separate.
 - **Safer sign-in.** Signing in now uses a one-time code that only the app that asked for it can use.
+- **A clearer meeting page on your Mac.** Finished meetings now have **Notes**, **Transcript** and **People** tabs. Notes start with a timeline and a short summary, and clicking a time plays that moment.
+- **AI summaries of longer meetings finish.** Some were stopped before they were done.
 - **Clipboard and phone dictation work as before.** On the same Wi-Fi they go directly between your paired phone and Mac, without an account. Away from it, they still use OpenScribe Cloud, end-to-end encrypted, if your Mac is signed in.
 
 ### Before you update
