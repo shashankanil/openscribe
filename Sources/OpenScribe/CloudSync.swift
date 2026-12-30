@@ -468,7 +468,8 @@ final class CloudSyncController: ObservableObject {
     /// How many of these notes disappear from the person's other devices when they're deleted here.
     func deletedElsewhere(_ ids: [UUID]) -> Int {
         // A server without downloads has no other devices to tell, and without an address the account isn't known yet.
-        guard enabled, signedIn, state.server == server.absoluteString, access != .uploadOnly(.olderServer),
+        // While sync is paused a deletion waits, and still reaches them once it's turned on.
+        guard signedIn, state.server == server.absoluteString, access != .uploadOnly(.olderServer),
               defaults.string(forKey: emailKey) != nil else { return 0 }
         return ids.filter { !state.held.contains($0.uuidString) && state.entries[$0.uuidString]?.deletionTravels == true }.count
     }

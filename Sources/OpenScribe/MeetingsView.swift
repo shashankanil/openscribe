@@ -74,6 +74,8 @@ struct MeetingsView: View {
         .onChange(of: controller.focusedMeetingID) { _, id in focus(id) }
         .onAppear { focus(controller.focusedMeetingID) }
         .onChange(of: meetings.activeID) { _, id in if let id { focus(id) } }
+        // The meeting shown first stays open when a newer one arrives from another device.
+        .onChange(of: selected?.id, initial: true) { _, id in if selection == nil { selection = id } }
     }
 
     @ViewBuilder private func detail(_ selected: MeetingItem?, isEmpty: Bool, compact: Bool) -> some View {

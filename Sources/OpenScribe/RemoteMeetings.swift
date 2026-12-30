@@ -39,13 +39,16 @@ struct RemoteMeeting: Identifiable, Sendable, Equatable {
         // A Mac puts the action items in the summary as well.
         let listed = sections.contains { $0.title.caseInsensitiveCompare("Action items") == .orderedSame && $0.lines.contains(where: \.bullet) }
         if !actions.isEmpty && !listed {
+            // Whatever else the summary says there stays.
+            let others = sections.filter { $0.title.caseInsensitiveCompare("Action items") == .orderedSame }
+                .flatMap(\.lines).filter { !actions.contains($0.text) }
             sections.removeAll { $0.title.caseInsensitiveCompare("Action items") == .orderedSame }
-            sections.append(Section(title: "Action items", lines: actions.map { Line(text: $0) }))
+            sections.append(Section(title: "Action items", lines: others + actions.map { Line(text: $0) }))
         }
         sections += Self.sections(document.body, first: "Notes")
         self.sections = sections
         passages = Self.passages(document.transcript ?? "")
-        preview = (sections.first?.lines.first?.text ?? passages.first.map(String.init)).map { String($0.prefix(280)) }
+        preview = (sections.lazy.compactMap(\.lines.first).first?.text ?? passages.first.map(String.init)).map { String($0.prefix(280)) }
     }
 
     func matches(_ query: String) -> Bool {
@@ -59,13 +62,13 @@ struct RemoteMeeting: Identifiable, Sendable, Equatable {
         var parts = ["# \(title)", createdAt.formatted(date: .long, time: .shortened)]
         for section in sections {
             let lines = section.lines.map { $0.bullet || section.title == "Action items" ? "- \($0.text)" : $0.text }
-            parts.append("## \(section.title)\n\n" + lines.joined(separator: "\n"))
+            parts.append((["## \(section.title)"] + (lines.isEmpty ? [] : [lines.joined(separator: "\n")])).joined(separator: "\n\n"))
         }
         if !passages.isEmpty { parts.append("## Transcript\n\n" + (document.transcript ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) }
         return parts.joined(separator: "\n\n") + "\n"
     }
 
-    /// Splits Markdown at its headings. Text before the first one goes under `first`.
+    /// Splits Markdown at its headings. Text before the first one goes under `first`. A heading with nothing below it stays.
     static func sections(_ markdown: String, first: String) -> [Section] {
         var sections = [Section(title: first, lines: [])]
         for raw in markdown.split(whereSeparator: \.isNewline) {
@@ -82,7 +85,8 @@ struct RemoteMeeting: Identifiable, Sendable, Equatable {
                 sections[sections.count - 1].lines.append(Line(text: line))
             }
         }
-        return sections.filter { !$0.lines.isEmpty }
+        if sections[0].lines.isEmpty { sections.removeFirst() }
+        return sections
     }
 
     static func passages(_ transcript: String, limit: Int = 2_000) -> [Substring] {

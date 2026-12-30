@@ -230,6 +230,15 @@ final class RemoteMeetingTests: XCTestCase {
         XCTAssertEqual(mac.sections, [.init(title: "Summary", lines: [.init(text: "Blue [00:12]", bullet: true)]),
                                       .init(title: "Decisions", lines: [.init(text: "None identified.")]),
                                       .init(title: "Action items", lines: [.init(text: "Ship it", bullet: true)])])
+        // Nothing written is left out: headings with nothing below them, and what a summary says besides the action items.
+        let sparse = try XCTUnwrap(RemoteMeeting(document("S", summary: "## Risks\n\n### Budget\nTight.\n\n## Action items\nNobody owns the venue yet.\nShip it",
+                                                           actions: ["Ship it"], body: "## Buy milk")))
+        XCTAssertEqual(sparse.sections, [.init(title: "Risks", lines: []), .init(title: "Budget", lines: [.init(text: "Tight.")]),
+                                         .init(title: "Action items", lines: [.init(text: "Nobody owns the venue yet."), .init(text: "Ship it")]),
+                                         .init(title: "Buy milk", lines: [])])
+        XCTAssertEqual(sparse.preview, "Tight.")
+        XCTAssertTrue(sparse.markdown.contains("## Risks\n\n## Budget\n\nTight."))
+        XCTAssertTrue(sparse.markdown.hasSuffix("## Buy milk\n"))
         let empty = try XCTUnwrap(RemoteMeeting(document("Empty")))
         XCTAssertTrue(empty.sections.isEmpty && empty.passages.isEmpty)
         XCTAssertNil(empty.preview)
@@ -462,6 +471,27 @@ final class CloudScreensTests: XCTestCase {
         XCTAssertEqual(cloud.live, [])
     }
 
+    func testAnArrivingMeetingDoesNotReplaceTheOneOnScreen() async throws {
+        let (app, sync) = try start()
+        try addMeeting(app, "Standup", at: Date().addingTimeInterval(-3_600))
+        app.workspaceSection = .meetings
+        let host = NSHostingView(rootView: MeetingsView(controller: app, cloud: sync))
+        let window = NSWindow(contentRect: .init(x: -5000, y: -5000, width: 980, height: 620), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        func editor(_ view: NSView) -> MeetingTextArea? { view as? MeetingTextArea ?? view.subviews.lazy.compactMap { editor($0) }.first }
+        func settle() async { for _ in 0..<20 { host.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(20)) } }
+        await settle()
+        let before = try XCTUnwrap(editor(host))
+        cloud.write(id: UUID().uuidString, title: "Newer, from the phone", kind: "meeting", extra: ["createdAt": ContextDate.string(Date())])
+        await sync.syncNow()
+        await app.remoteMeetings.loaded()
+        XCTAssertEqual(app.remoteMeetings.meetings.count, 1)
+        await settle()
+        XCTAssertTrue(editor(host) === before, "Someone may be typing in it")
+    }
+
     func testARemoteMeetingFollowsItsChangesAndDeletion() async throws {
         let (app, sync) = try start()
         let id = UUID().uuidString
@@ -504,13 +534,13 @@ final class CloudScreensTests: XCTestCase {
         XCTAssertEqual(sync.deletedElsewhere([a.id, b.id, new.id]), 2)
         await sync.syncNow()
         XCTAssertEqual(sync.deletedElsewhere([a.id, b.id, new.id, refused.id]), 3, "The server never took one")
+        // What it promises is what happens, also when sync is paused at that moment.
         app.updateSettings { $0.cloudSyncEnabled = false }
-        XCTAssertEqual(sync.deletedElsewhere([a.id]), 0)
-        app.updateSettings { $0.cloudSyncEnabled = true }
         XCTAssertEqual(sync.deletedElsewhere([a.id]), 1)
-
-        // What it promises is what happens.
         app.deleteNote(a)
+        await sync.syncNow()
+        XCTAssertTrue(cloud.live.contains(a.id.uuidString))
+        app.updateSettings { $0.cloudSyncEnabled = true }
         await sync.syncNow()
         XCTAssertFalse(cloud.live.contains(a.id.uuidString))
         await sync.signOut()

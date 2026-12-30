@@ -84,7 +84,7 @@ struct ContextAccessView: View {
 
     var cloudSection: some View {
         let status = status
-        return         VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 12) {
             if let error = cloud.error {
                 FlowBanner(symbol: "exclamationmark.triangle.fill", tint: FlowTheme.warning, title: "OpenScribe Cloud", detail: error) {
                     if !cloud.signedIn { Button("Sign in") { cloud.signIn() }.buttonStyle(.flowSecondary) }

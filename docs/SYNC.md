@@ -99,4 +99,4 @@ Uploading is off until the person turns it on for that device. On a phone, the s
 - Downloads bring no screenshots or recordings with them. Uploaded files are tracked with the account's documents, so they're forgotten when the account changes and never sent to another one.
 - After the account or server changes, what was already on the Mac is held back until the person chooses to upload it. Settings offers that as "Add to this account", only once the server has said whose session it is, and names the account. If the account can't be checked right after signing in, sync keeps its setting, and nothing moves until the check succeeds.
 - Settings says "Uploading only" for a session or server that can't download, and asks to sign in again when that helps. Documents the server refused as too long are named there, with a way to open them.
-- The delete messages mention other synced devices only for notes the deletion reaches.
+- The delete messages mention other synced devices only for notes the deletion reaches. While sync is paused, that includes the notes it reaches once sync is turned on.
