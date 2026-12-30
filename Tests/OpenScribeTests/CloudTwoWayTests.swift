@@ -242,7 +242,8 @@ final class CloudTwoWayTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Meetings/\(id)").path))
         let library = ContextLibrary.load(root: root)
         XCTAssertEqual(library.documents.map(\.title), ["Zurich sync"])
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("CloudLibrary").path).count, 2, "The unknown kind is kept")
+        let kept = FileManager.default.enumerator(atPath: root.appendingPathComponent("CloudLibrary").path)?.compactMap { $0 as? String }.filter { $0.hasSuffix(".json") }
+        XCTAssertEqual(kept?.count, 2, "The unknown kind is kept")
         XCTAssertTrue(ContextLibrary.loadForSync(root: root).documents.isEmpty)
         await sync.syncNow()
         XCTAssertEqual(cloud.uploads, 0)
@@ -1117,6 +1118,8 @@ final class FakeCloud: @unchecked Sendable {
     var onFile: ((FakeCloud) -> Void)?
     /// How many times `/me` fails.
     var failMe = 0
+    /// Like a server from before accounts had ids.
+    var hidesID = false
     var codes: [String: (challenge: String, token: String)] = [:]
     var uploads = 0
     var sawBaseRev = false
@@ -1169,7 +1172,9 @@ final class FakeCloud: @unchecked Sendable {
         switch (request.httpMethod ?? "GET", path) {
         case ("GET", "/api/v1/me"):
             if failMe > 0 { failMe -= 1; return .json(503, ["error": "busy"]) }
-            return .json(200, ["id": id, "email": email, "documentCount": live.count])
+            var me: [String: Any] = ["email": email, "documentCount": live.count]
+            if !hidesID { me["id"] = id }
+            return .json(200, me)
         case ("GET", "/api/v1/documents"):
             guard hasDownloads else { return .json(404, ["error": "not_found"]) }
             guard canRead else { return .json(403, ["error": "sign_in_again"]) }

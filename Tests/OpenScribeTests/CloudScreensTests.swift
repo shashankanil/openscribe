@@ -108,11 +108,12 @@ final class CloudSyncStatusTests: XCTestCase {
 @MainActor
 final class RemoteMeetingTests: XCTestCase {
     private var root: URL!
-    private var folder: URL { root.appendingPathComponent(ContextLibrary.cloudFolder) }
+    private var folder: URL { root.appendingPathComponent(ContextLibrary.cloudFolder + "/one") }
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("openscribe-remote-\(UUID())")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(#"{"server":"https://cloud.test","account":{"id":"one"},"downloads":["one"]}"#.utf8).write(to: root.appendingPathComponent(CloudSyncState.fileName))
     }
 
     override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
@@ -276,6 +277,7 @@ final class CloudScreensTests: XCTestCase {
         app.store.onNotesRemoved = { [weak sync] in sync?.documentsRemoved($0) }
         app.meetings.store.onDeleted = { [weak sync] in sync?.documentsRemoved([$0]) }
         sync.onDownloaded = { [weak app] in app?.remoteMeetings.refresh() }
+        sync.onLibrarySwitched = { [weak app] in app?.remoteMeetings.switchAccount() }
         sync.openURL = { _ in }
         sync.showApp = {}
         if signedIn { try CredentialStore.save(cloud.token, account: "openscribe-cloud:cloud.test", rootURL: root) }

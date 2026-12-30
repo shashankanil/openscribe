@@ -145,6 +145,7 @@ final class AppController: ObservableObject {
         }
         intelligence.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &noticeSubscriptions)
         cloud.onDownloaded = { [weak remoteMeetings] in remoteMeetings?.refresh() }
+        cloud.onLibrarySwitched = { [weak remoteMeetings] in remoteMeetings?.switchAccount() }
         remoteMeetings.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &noticeSubscriptions)
         cloud.onOtherURL = { [weak self] url in self?.openLink(url) }
         meetingSubscription = meetings.objectWillChange.sink { [weak self] in

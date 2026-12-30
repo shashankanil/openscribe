@@ -104,7 +104,7 @@ struct RemoteMeeting: Identifiable, Sendable, Equatable {
     }
 }
 
-/// The meetings in `CloudLibrary/`, read off the main thread when a sync changes them and kept in memory in between.
+/// The current account's meetings in `CloudLibrary/`, read off the main thread when a sync changes them and kept in memory in between.
 @MainActor
 final class RemoteMeetings: ObservableObject {
     @Published private(set) var meetings: [RemoteMeeting] = []
@@ -116,25 +116,37 @@ final class RemoteMeetings: ObservableObject {
         var meeting: RemoteMeeting?
     }
 
-    private let folder: URL
+    private let root: URL
     private var files: [String: File] = [:]
     private var loading: Task<Void, Never>?
     private var loadAgain = false
+    /// Counts the times another account's meetings became the current ones, to drop what was being read for the last one.
+    private var switches = 0
     /// How many files were read, for tests.
     private(set) var filesRead = 0
 
-    init(root: URL) { folder = root.appendingPathComponent(ContextLibrary.cloudFolder, isDirectory: true) }
+    init(root: URL) { self.root = root }
+
+    /// Another account is the current one: the last one's meetings go at once.
+    func switchAccount() {
+        switches += 1
+        files = [:]
+        if !meetings.isEmpty { meetings = [] }
+        refresh()
+    }
 
     func refresh() {
         guard loading == nil else { loadAgain = true; return }
         loading = Task { [weak self] in
             while let self {
                 loadAgain = false
-                let folder = folder, known = files
-                let result = await Task.detached(priority: .utility) { Self.load(folder, known: known) }.value
-                files = result.files
+                let root = root, known = files, started = switches
+                let result = await Task.detached(priority: .utility) { Self.load(root, known: known) }.value
                 filesRead += result.read
-                if let meetings = result.meetings { self.meetings = meetings }
+                if started == switches {
+                    files = result.files
+                    if let meetings = result.meetings { self.meetings = meetings }
+                }
                 if !loadAgain { loading = nil; return }
             }
         }
@@ -144,11 +156,11 @@ final class RemoteMeetings: ObservableObject {
     func loaded() async { while let loading { await loading.value } }
 
     /// Reads only the files that changed. `meetings` is nil when none did.
-    nonisolated private static func load(_ folder: URL, known: [String: File]) -> (files: [String: File], meetings: [RemoteMeeting]?, read: Int) {
+    nonisolated private static func load(_ root: URL, known: [String: File]) -> (files: [String: File], meetings: [RemoteMeeting]?, read: Int) {
         var files: [String: File] = [:]
         var read = 0
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where name.hasSuffix(".json") {
-            let url = folder.appendingPathComponent(name)
+        for url in CloudDownloads.files(in: root) {
+            let name = url.path
             guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { continue }
             let modified = attributes[.modificationDate] as? Date ?? .distantPast, size = (attributes[.size] as? NSNumber)?.intValue ?? 0
             if let file = known[name], file.modified == modified, file.size == size { files[name] = file; continue }
