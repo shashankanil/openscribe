@@ -58,6 +58,9 @@ struct CloudSyncState: Codable, Sendable, Equatable {
             if kind != ContextDocument.Kind.meeting.rawValue && deleted != true { hash = "" }
         }
 
+        /// The server has it or may have it, so deleting it here deletes it there.
+        var deletionTravels: Bool { kept == nil && !(rev == 0 && sent == nil) }
+
         /// The server has this document, so files can be attached to it.
         var onServer: Bool { (rev ?? 1) > 0 && kept == nil && !hash.isEmpty }
     }
@@ -84,6 +87,12 @@ struct CloudSyncState: Codable, Sendable, Equatable {
             if let id, let otherID = other.id { return id == otherID }
             return email != nil && email == other.email
         }
+
+        /// The folders in `CloudLibrary/` that can hold this account's downloads, the one in use first. Without an id
+        /// it's named after the address, and what's in there moves once the server sends an id.
+        func folders(server: String) -> [String] {
+            [id.map { "id:" + $0 }, email.map { "email:" + $0 }].compactMap { $0 }.map { CloudDocuments.sha256("\(server)\n\($0)") }
+        }
     }
 
     var server: String
@@ -101,6 +110,9 @@ struct CloudSyncState: Codable, Sendable, Equatable {
     var linkToken = false
     /// Names this Mac's own copies of edited day notes.
     var device = UUID().uuidString
+    /// `CloudDownloads` folders with this account's documents: the one in use, then any that still have to be moved into
+    /// it. Nil in a file from before accounts had folders.
+    var downloads: [String]?
 
     init(server: String) { self.server = server }
 
@@ -108,7 +120,7 @@ struct CloudSyncState: Codable, Sendable, Equatable {
     var used: Bool { cursor > 0 || library != nil || !entries.isEmpty }
 
     private enum CodingKeys: String, CodingKey {
-        case server, entries, lastSync, media, account, library, cursor, held, linkToken, device
+        case server, entries, lastSync, media, account, library, cursor, held, linkToken, device, downloads
     }
 
     init(from decoder: Decoder) throws {
@@ -123,6 +135,7 @@ struct CloudSyncState: Codable, Sendable, Equatable {
         held = try c.decodeIfPresent(Set<String>.self, forKey: .held) ?? []
         linkToken = try c.decodeIfPresent(Bool.self, forKey: .linkToken) ?? false
         device = try c.decodeIfPresent(String.self, forKey: .device) ?? UUID().uuidString
+        downloads = try c.decodeIfPresent([String].self, forKey: .downloads)
     }
 
     // MARK: Changes
@@ -131,7 +144,7 @@ struct CloudSyncState: Codable, Sendable, Equatable {
     mutating func markDeleted(_ key: String) {
         held.remove(key)
         guard var entry = entries[key] else { return }
-        if entry.kept != nil || (entry.rev == 0 && entry.sent == nil) {
+        if !entry.deletionTravels {
             entries.removeValue(forKey: key) // The server doesn't have it.
         } else {
             entry.deleted = true
@@ -188,6 +201,7 @@ struct CloudSyncState: Codable, Sendable, Equatable {
         next.device = device
         next.linkToken = linkToken
         next.held = used ? held.union(existing) : held
+        next.downloads = account?.folders(server: server) ?? []
         return next
     }
 
@@ -195,8 +209,10 @@ struct CloudSyncState: Codable, Sendable, Equatable {
 
     /// A file of its own: an older app sharing this profile would read downloaded documents in its
     /// `cloud-sync.json` as deleted here, and remove them from the cloud.
-    static let fileName = "cloud-library.json"
+    static let fileName = ContextLibrary.cloudStateFile
     static let legacyFileName = "cloud-sync.json"
+    /// `library` when there was a state file that couldn't be read.
+    static let unreadable = "unreadable"
 
     static func load(root: URL, server: String) -> CloudSyncState {
         for name in [fileName, legacyFileName] {
@@ -205,7 +221,7 @@ struct CloudSyncState: Codable, Sendable, Equatable {
             if let state = try? JSONDecoder().decode(CloudSyncState.self, from: Data(contentsOf: url)) { return state }
             // Unreadable: there was an account, but not which one.
             var state = CloudSyncState(server: server)
-            state.library = "unreadable"
+            state.library = unreadable
             return state
         }
         return CloudSyncState(server: server)

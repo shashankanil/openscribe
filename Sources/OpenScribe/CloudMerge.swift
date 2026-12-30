@@ -325,6 +325,8 @@ enum CloudPlan {
                 state.entries[key]?.kept = nil
             }
             let hash = CloudDocuments.fingerprint(document)
+            // Changed since the server refused it.
+            if let rejected = state.entries[key]?.rejected, rejected != hash { state.entries[key]?.rejected = nil }
             let current = state.entries[key]
             // After a download, a document without a revision isn't on the server (any more).
             let content = CloudDocuments.contentHash(document)

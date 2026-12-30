@@ -98,4 +98,85 @@ final class MCPServerTests: XCTestCase {
         XCTAssertEqual(responses.compactMap { $0["id"]?.stringValue }, ["a", "b"])
         XCTAssertEqual(responses[1]["result"]?["structuredContent"]?["actionItems"]?.arrayValue?.count, 2)
     }
+
+    // MARK: Whose downloads
+
+    private var state: URL { fixture.root.appendingPathComponent("cloud-library.json") }
+
+    private func download(_ id: String, _ title: String, folder: String) throws {
+        try fixture.writeJSON(["id": id, "kind": "meeting", "title": title, "createdAt": fixture.iso(fixture.now), "body": "", "rev": 7,
+                               "summary": "Chose the heliotrope palette.", "transcript": "[00:01] Ann\nheliotrope it is", "actionItems": ["Paint it heliotrope"]],
+                              to: fixture.root.appendingPathComponent("CloudLibrary/\(folder)/\(id).json"))
+    }
+
+    /// Everything the tools say about downloaded meetings.
+    private func answers() throws -> String {
+        var text = ""
+        for (tool, arguments) in [("search", ["query": "heliotrope"]), ("fetch", ["id": "a"]), ("fetch", ["id": "b"]), ("get_meeting", ["id": "a"]),
+                                  ("get_meeting", ["id": "b"]), ("get_transcript", ["id": "a"]), ("get_transcript", ["id": "b"]), ("list_recent", [:]),
+                                  ("list_meetings", [:]), ("list_action_items", [:])] as [(String, JSONValue)] {
+            text += try request(9, "tools/call", ["name": .string(tool), "arguments": arguments]).serialized()
+        }
+        return text
+    }
+
+    func testOnlyTheCurrentAccountsDownloadsAreServed() throws {
+        try download("a", "Alpha's meeting", folder: "aaa")
+        try download("b", "Beta's meeting", folder: "bbb")
+        for (folder, mine, other) in [("aaa", "Alpha's meeting", "Beta's meeting"), ("bbb", "Beta's meeting", "Alpha's meeting"), ("aaa", "Alpha's meeting", "Beta's meeting")] {
+            // The same process, while the app changes accounts.
+            try fixture.writeJSON(["server": "https://cloud.test", "account": ["id": folder], "downloads": [folder]], to: state)
+            let text = try answers()
+            XCTAssertTrue(text.contains(mine), folder)
+            XCTAssertFalse(text.contains(other), folder)
+        }
+    }
+
+    func testDownloadsNobodyCanAttributeAreNotServed() throws {
+        try download("a", "Alpha's meeting", folder: "aaa")
+        try download("b", "Beta's meeting", folder: "")
+        try download("c", "Gamma's meeting", folder: "unknown")
+        try FileManager.default.createDirectory(at: fixture.root.appendingPathComponent("outside"), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: fixture.root.appendingPathComponent("CloudLibrary/b.json"), to: fixture.root.appendingPathComponent("outside/b.json"))
+        for contents in [nil, "", "{ not json", "{}", #"{"downloads":["aaa"]}"#, #"{"account":{"id":"x"},"downloads":["unknown","../outside",".."]}"#] {
+            try? FileManager.default.removeItem(at: state)
+            if let contents { try Data(contents.utf8).write(to: state) }
+            let text = try answers()
+            for name in ["Alpha's", "Beta's", "Gamma's"] { XCTAssertFalse(text.contains(name), "\(name) with \(contents ?? "no file")") }
+            XCTAssertTrue(text.contains(FixtureProfile.planningMeetingID), "What was recorded here stays")
+        }
+    }
+
+    func testNothingIsMissingWhileAnotherProcessMovesFiles() throws {
+        let ids = (0..<150).map { "m\($0)" }
+        try fixture.writeJSON(["account": ["id": "one"], "downloads": ["aaa", ""]], to: state)
+        let root = fixture.root, local = ContextLibrary.load(root: root).documents.count
+        for id in ids { try download(id, id, folder: "") }
+        let flag = NSLock()
+        nonisolated(unsafe) var moving = true
+        let done = expectation(description: "moved")
+        DispatchQueue.global().async {
+            try? CloudDownloads.move(from: "", to: "aaa", in: root)
+            flag.withLock { moving = false }
+            done.fulfill()
+        }
+        while flag.withLock({ moving }) { XCTAssertEqual(ContextLibrary.load(root: root).documents.count, local + ids.count) }
+        wait(for: [done], timeout: 10)
+    }
+
+    func testEverythingIsServedOnceWhileFilesAreMoved() throws {
+        // Written by the version before accounts had folders.
+        try download("a", "Alpha's meeting", folder: "")
+        try download("b", "Beta's meeting", folder: "")
+        try fixture.writeJSON(["server": "https://cloud.test", "account": ["id": "one"]], to: state)
+        XCTAssertTrue(try answers().contains("Alpha's meeting"))
+        // Halfway: one moved, one copy newer than the other.
+        try download("a", "Alpha's newer meeting", folder: "aaa")
+        try fixture.touch(fixture.root.appendingPathComponent("CloudLibrary/a.json"), fixture.ago(hours: 1))
+        try fixture.writeJSON(["server": "https://cloud.test", "account": ["id": "one"], "downloads": ["aaa", ""]], to: state)
+        let text = try answers()
+        XCTAssertTrue(text.contains("Alpha's newer meeting"))
+        XCTAssertFalse(text.contains("Alpha's meeting"))
+        XCTAssertTrue(text.contains("Beta's meeting"))
+    }
 }

@@ -62,7 +62,10 @@ public struct ContextLibrary: Sendable {
     }
 
     /// Meetings and other documents from other devices, one JSON file each, as the server sent them. Read-only.
+    /// `CloudDownloads` finds the current account's.
     public static let cloudFolder = "CloudLibrary"
+    /// The app's sync state, which says whose downloads are current.
+    public static let cloudStateFile = "cloud-library.json"
 
     /// The document for one note in the shape `notes.json` stores it, exactly as `loadForSync` would produce it.
     public static func noteDocument(from data: Data) throws -> ContextDocument? {
@@ -228,18 +231,26 @@ public final class ContextLibraryCache {
     }
 
     private func downloadedDocuments(signature: inout [String: Stamp]) -> [ContextDocument] {
-        let folder = root.appendingPathComponent(ContextLibrary.cloudFolder, isDirectory: true)
-        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         var current: [String: (stamp: Stamp, document: ContextDocument?)] = [:]
-        for file in files where file.pathExtension == "json" {
-            guard let stamp = Self.stamp(file) else { continue }
-            signature[file.path] = stamp
-            if let known = cloudDocuments[file.path], known.stamp == stamp { current[file.path] = known; continue }
-            // A kind this version doesn't know stays on disk for a later one and is skipped here.
-            let document = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(ContextDocument.self, from: $0) }
-            current[file.path] = (stamp, document?.deleted == false ? document : nil)
+        // The app may be moving files between folders right now. Then look again.
+        for _ in 0..<4 {
+            current = [:]
+            var moved = false
+            for file in CloudDownloads.files(in: root) {
+                guard let stamp = Self.stamp(file) else { moved = true; continue }
+                if let known = cloudDocuments[file.path], known.stamp == stamp { current[file.path] = known; continue }
+                guard let data = try? Data(contentsOf: file) else {
+                    if Self.stamp(file) == nil { moved = true }
+                    continue
+                }
+                // A kind this version doesn't know stays on disk for a later one and is skipped here.
+                let document = try? JSONDecoder().decode(ContextDocument.self, from: data)
+                current[file.path] = (stamp, document?.deleted == false ? document : nil)
+            }
+            if !moved { break }
         }
         cloudDocuments = current
+        for (path, entry) in current { signature[path] = entry.stamp }
         return current.values.compactMap(\.document)
     }
 

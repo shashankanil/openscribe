@@ -29,6 +29,7 @@ struct ContextAccessView: View {
             Text("Synced notes and meetings, sessions and connector access are removed from the server. Everything on this Mac stays.")
         }
         .onAppear { serverDraft = controller.settings.cloudServerURL }
+        .task { await cloud.checkAccount() }
     }
 
     // MARK: Local
@@ -81,8 +82,9 @@ struct ContextAccessView: View {
 
     // MARK: Cloud
 
-    private var cloudSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    var cloudSection: some View {
+        let status = status
+        return VStack(alignment: .leading, spacing: 12) {
             if let error = cloud.error {
                 FlowBanner(symbol: "exclamationmark.triangle.fill", tint: FlowTheme.warning, title: "OpenScribe Cloud", detail: error) {
                     if !cloud.signedIn { Button("Sign in") { cloud.signIn() }.buttonStyle(.flowSecondary) }
@@ -102,11 +104,24 @@ struct ContextAccessView: View {
                         Button("Cancel") { cloud.cancelSignIn() }.buttonStyle(.flowSecondary)
                     }
                 case let .signedIn(email):
-                    FlowSettingsRow(title: email, detail: "Signed in to OpenScribe Cloud", symbol: "person.crop.circle") {
-                        Button("Sign out") { Task { await cloud.signOut() } }.buttonStyle(.flowSecondary)
+                    if let notice = status.signInAgain {
+                        FlowSettingsRow(title: notice.title, detail: notice.detail, symbol: "person") {
+                            signOutButton
+                            Button("Sign in with Google") { cloud.signIn() }.buttonStyle(.flowPrimary)
+                        }
+                    } else {
+                        FlowSettingsRow(title: email, detail: "Signed in to OpenScribe Cloud", symbol: "person") { signOutButton }
                     }
                     FlowRowDivider()
-                    FlowSettingsRow(title: "Sync notes and meetings", detail: syncDetail, symbol: "arrow.triangle.2.circlepath") {
+                    if let notice = status.heldNotice {
+                        FlowSettingsRow(title: notice.title, detail: notice.detail, symbol: "cloud") {
+                            Button("Add to this account") { cloud.uploadHeldDocuments() }.buttonStyle(.flowSecondary)
+                                .accessibilityHint(notice.detail)
+                        }
+                        .disabled(!controller.settings.cloudSyncEnabled)
+                        FlowRowDivider()
+                    }
+                    FlowSettingsRow(title: "Sync notes and meetings", detail: status.syncDetail(), symbol: "arrow.triangle.2.circlepath") {
                         HStack(spacing: 10) {
                             if cloud.syncing { ProgressView().controlSize(.small) }
                             Button("Sync now") { Task { await cloud.syncNow() } }
@@ -115,6 +130,13 @@ struct ContextAccessView: View {
                                 controller.updateSettings { $0.cloudSyncEnabled = value }
                                 if value { cloud.scheduleSync(after: 0) }
                             })).labelsHidden().toggleStyle(.switch)
+                        }
+                    }
+                    if let notice = status.refusedNotice {
+                        FlowRowDivider()
+                        FlowSettingsRow(title: notice.title, detail: notice.detail, symbol: "exclamationmark.triangle", tint: FlowTheme.warning) {
+                            Button("Show", action: showRefused).buttonStyle(.flowSecondary)
+                                .accessibilityLabel("Show “\(firstRefusedTitle ?? "")”")
                         }
                     }
                     FlowRowDivider()
@@ -182,15 +204,28 @@ struct ContextAccessView: View {
         .labelsHidden().toggleStyle(.switch)
     }
 
-    private var syncDetail: String {
-        if !controller.settings.cloudSyncEnabled { return "Paused. Turn on to upload changes automatically." }
-        if let progress = cloud.mediaProgress { return progress + "…" }
-        if cloud.syncing { return "Syncing…" }
-        var parts: [String] = []
-        if let count = cloud.documentCount { parts.append("\(count) in the cloud") }
-        if let last = cloud.lastSync { parts.append("synced \(last.formatted(.relative(presentation: .named)))") }
-        else { parts.append("not synced yet") }
-        return parts.joined(separator: " · ").prefix(1).uppercased() + parts.joined(separator: " · ").dropFirst()
+    private var signOutButton: some View {
+        Button("Sign out") { Task { await cloud.signOut() } }.buttonStyle(.flowSecondary)
+    }
+
+    var status: CloudSyncStatus {
+        var email = ""
+        if case let .signedIn(address) = cloud.account { email = address }
+        let meetings = cloud.refused.filter(\.isMeeting).count
+        return CloudSyncStatus(email: email, access: cloud.access, enabled: controller.settings.cloudSyncEnabled, syncing: cloud.syncing,
+                               failed: cloud.error != nil, mediaProgress: cloud.mediaProgress, documentCount: cloud.documentCount,
+                               lastSync: cloud.lastSync, held: cloud.held, heldAccount: cloud.heldAccount,
+                               refused: .init(notes: cloud.refused.count - meetings, meetings: meetings), firstRefusedTitle: firstRefusedTitle)
+    }
+
+    private var firstRefusedTitle: String? {
+        guard let first = cloud.refused.first else { return nil }
+        return first.isMeeting ? controller.meetings.store.record(first.id)?.title : controller.store.note(withID: first.id)?.displayTitle
+    }
+
+    private func showRefused() {
+        guard let first = cloud.refused.first else { return }
+        if first.isMeeting { controller.openMeeting(first.id) } else { controller.openNote(first.id) }
     }
 
     private var cloudFooter: String {

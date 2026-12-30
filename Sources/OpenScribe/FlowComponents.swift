@@ -467,6 +467,7 @@ struct FlowSettingsRow<Control: View>: View {
     let title: String
     var detail: String?
     var symbol: String?
+    var tint: Color = FlowTheme.accent
     @ViewBuilder var control: () -> Control
     @Environment(\.isEnabled) private var isEnabled
 
@@ -474,7 +475,7 @@ struct FlowSettingsRow<Control: View>: View {
         HStack(alignment: .center, spacing: 12) {
             Group {
                 if let symbol {
-                    Image(systemName: symbol).font(.system(size: 13, weight: .medium)).foregroundStyle(FlowTheme.accent)
+                    Image(systemName: symbol).font(.system(size: 13, weight: .medium)).foregroundStyle(tint)
                         .frame(width: 28, height: 28)
                         .background(FlowTheme.accentSoft, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
@@ -545,6 +546,13 @@ enum FlowFormat {
         let seconds = max(0, Int(interval.rounded()))
         if seconds >= 3600 { return String(format: "%d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60) }
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+
+    /// "24 min" or "1 hr 5 min", for lists.
+    static func minutes(_ interval: TimeInterval) -> String {
+        let minutes = max(1, Int((interval.isFinite ? min(interval, 1e9) : 0) / 60 + 0.5))
+        guard minutes >= 60 else { return "\(minutes) min" }
+        return minutes % 60 == 0 ? "\(minutes / 60) hr" : "\(minutes / 60) hr \(minutes % 60) min"
     }
 
     static func copy(_ text: String) {

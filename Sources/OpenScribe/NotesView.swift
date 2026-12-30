@@ -62,9 +62,9 @@ struct NotesView: View {
             }
             Button("Cancel", role: .cancel) { pendingDelete = nil }
         } message: {
-            Text(pendingDelete?.isDailyNote == true
-                 ? "This removes every dictation, screenshot, and entry from this day. Linked meetings are kept."
-                 : "This permanently removes the note from this Mac.")
+            if let pendingDelete {
+                Text(DeleteMessage.note(isDay: pendingDelete.isDailyNote, synced: controller.cloud.deletedElsewhere([pendingDelete.id]) > 0))
+            }
         }
     }
 
@@ -498,7 +498,7 @@ struct NoteEditorView: View {
         .alert("Delete this note?", isPresented: $showDelete) {
             Button("Delete", role: .destructive) { deleted = true; saveTask?.cancel(); onDelete() }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("This permanently removes the note from this Mac.") }
+        } message: { Text(DeleteMessage.note(isDay: false, synced: controller.cloud.deletedElsewhere([note.id]) > 0)) }
         .sheet(isPresented: $showCorrection) { CorrectionEditor(controller: controller, isPresented: $showCorrection) }
     }
 

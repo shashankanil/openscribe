@@ -143,7 +143,8 @@ final class ContextLibraryTests: XCTestCase {
         defer { fixture.remove() }
         let cache = ContextLibraryCache(root: fixture.root)
         let before = cache.library().documents
-        let folder = fixture.root.appendingPathComponent(ContextLibrary.cloudFolder)
+        let folder = fixture.root.appendingPathComponent(ContextLibrary.cloudFolder + "/one")
+        try fixture.writeJSON(["account": ["id": "one"], "downloads": ["one"]], to: fixture.root.appendingPathComponent("cloud-library.json"))
         func meeting(_ id: String, _ title: String) -> [String: Any] {
             ["id": id, "kind": "meeting", "title": title, "createdAt": fixture.iso(fixture.now), "body": "", "rev": 7,
              "summary": "## Summary\n\nChose the heliotrope palette.", "transcript": "[00:01] Ann\nheliotrope it is"]

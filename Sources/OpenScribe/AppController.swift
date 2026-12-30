@@ -15,6 +15,8 @@ final class AppController: ObservableObject {
     let meetings: MeetingController
     let calendar: CalendarMeetingController
     let cloud: CloudSyncController
+    /// Meetings from the person's other devices.
+    let remoteMeetings: RemoteMeetings
     let phoneLink: PhoneLinkController
     /// Claude Code summaries, meeting memory, decision log and ticket connectors. Never gates recording.
     let intelligence: MeetingIntelligence
@@ -116,6 +118,7 @@ final class AppController: ObservableObject {
         meetings = MeetingController(store: MeetingStore(root: root.appendingPathComponent("Meetings")), credentialRootURL: root)
         calendar = CalendarMeetingController()
         cloud = CloudSyncController(dataRoot: root)
+        remoteMeetings = RemoteMeetings(root: root)
         phoneLink = PhoneLinkController(root: root)
         intelligence = MeetingIntelligence(root: root, meetings: meetings, settings: { [store] in store.settings })
         playback = MeetingPlayback(store: meetings.store)
@@ -141,6 +144,9 @@ final class AppController: ObservableObject {
             self.intelligence.titleIfNeeded(record)
         }
         intelligence.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &noticeSubscriptions)
+        cloud.onDownloaded = { [weak remoteMeetings] in remoteMeetings?.refresh() }
+        cloud.onLibrarySwitched = { [weak remoteMeetings] in remoteMeetings?.switchAccount() }
+        remoteMeetings.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &noticeSubscriptions)
         cloud.onOtherURL = { [weak self] url in self?.openLink(url) }
         meetingSubscription = meetings.objectWillChange.sink { [weak self] in
             self?.objectWillChange.send()
@@ -224,6 +230,7 @@ final class AppController: ObservableObject {
         hasBooted = true
         calendar.boot(app: self)
         cloud.boot(app: self)
+        remoteMeetings.refresh()
         intelligence.boot()
         meetings.refreshEchoCleanup()
         phoneLink.talkHandler = self
