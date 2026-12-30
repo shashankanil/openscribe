@@ -58,6 +58,9 @@ struct CloudSyncState: Codable, Sendable, Equatable {
             if kind != ContextDocument.Kind.meeting.rawValue && deleted != true { hash = "" }
         }
 
+        /// The server has it or may have it, so deleting it here deletes it there.
+        var deletionTravels: Bool { kept == nil && !(rev == 0 && sent == nil) }
+
         /// The server has this document, so files can be attached to it.
         var onServer: Bool { (rev ?? 1) > 0 && kept == nil && !hash.isEmpty }
     }
@@ -131,7 +134,7 @@ struct CloudSyncState: Codable, Sendable, Equatable {
     mutating func markDeleted(_ key: String) {
         held.remove(key)
         guard var entry = entries[key] else { return }
-        if entry.kept != nil || (entry.rev == 0 && entry.sent == nil) {
+        if !entry.deletionTravels {
             entries.removeValue(forKey: key) // The server doesn't have it.
         } else {
             entry.deleted = true

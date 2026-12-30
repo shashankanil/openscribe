@@ -32,51 +32,40 @@ extension MeetingStatus {
 struct MeetingsView: View {
     @ObservedObject var controller: AppController
     @ObservedObject private var meetings: MeetingController
-    @State private var selectedID: UUID?
+    @ObservedObject private var remote: RemoteMeetings
+    @ObservedObject private var cloud: CloudSyncController
+    @State private var selection: MeetingSelection?
     @State private var search = ""
     @State private var browsing = false
     @State private var focused = false
 
-    init(controller: AppController) {
+    /// `cloud` is replaced in tests.
+    init(controller: AppController, cloud: CloudSyncController? = nil) {
         self.controller = controller
         meetings = controller.meetings
+        remote = controller.remoteMeetings
+        self.cloud = cloud ?? controller.cloud
     }
 
-    private var filtered: [MeetingRecord] {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return meetings.meetings }
-        return meetings.meetings.filter {
-            $0.title.localizedCaseInsensitiveContains(query) || $0.transcript.localizedCaseInsensitiveContains(query)
-                || ($0.editedSummary ?? $0.generatedSummary ?? "").localizedCaseInsensitiveContains(query)
-                || ($0.userNotes ?? "").localizedCaseInsensitiveContains(query)
-        }
-    }
-
-    private var groups: [(title: String, records: [MeetingRecord])] {
-        var result: [(title: String, records: [MeetingRecord])] = []
-        for record in filtered {
-            let title = Self.groupTitle(record.createdAt)
-            if result.last?.title == title { result[result.count - 1].records.append(record) }
-            else { result.append((title, [record])) }
-        }
-        return result
-    }
-
-    private var selected: MeetingRecord? {
-        selectedID.flatMap { meetings.store.record($0) } ?? (selectedID == nil ? meetings.meetings.first : nil)
+    private func selected(in listing: MeetingListing) -> MeetingItem? {
+        guard let selection else { return listing.items.first }
+        return listing.items.first { $0.id == selection }
     }
 
     var body: some View {
+        // Sorted, filtered and grouped once per update.
+        let listing = MeetingListing(local: meetings.meetings, remote: remote.meetings, search: search)
+        let selected = selected(in: listing)
         GeometryReader { geometry in
             let compact = geometry.size.width < 820
             let showLibrary = compact ? browsing || selected == nil : !focused || selected == nil
             HStack(spacing: 0) {
                 if showLibrary {
-                    library.frame(width: compact ? geometry.size.width : min(300, geometry.size.width * 0.32))
+                    library(listing, selected: selected?.id).frame(width: compact ? geometry.size.width : min(300, geometry.size.width * 0.32))
                     if !compact { Rectangle().fill(FlowTheme.line).frame(width: 1) }
                 }
                 if !compact || !showLibrary {
-                    detail(compact: compact)
+                    detail(selected, isEmpty: listing.items.isEmpty, compact: compact)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(FlowTheme.surface)
                 }
@@ -87,16 +76,21 @@ struct MeetingsView: View {
         .onChange(of: meetings.activeID) { _, id in if let id { focus(id) } }
     }
 
-    @ViewBuilder private func detail(compact: Bool) -> some View {
-        if let record = selected {
+    @ViewBuilder private func detail(_ selected: MeetingItem?, isEmpty: Bool, compact: Bool) -> some View {
+        let toggleLibrary = { if compact { browsing = true } else { focused.toggle() } }
+        switch selected {
+        case let .local(record):
             MeetingDetailView(record: record, controller: controller, isVisible: controller.workspaceSection == .meetings,
-                              compact: compact, toggleLibrary: {
-                if compact { browsing = true } else { focused.toggle() }
-            }) {
-                selectedID = nil
+                              compact: compact, toggleLibrary: toggleLibrary) {
+                selection = nil
                 browsing = true
             }.id(record.id)
-        } else if meetings.meetings.isEmpty {
+        case let .remote(meeting):
+            RemoteMeetingView(meeting: meeting, compact: compact, toggleLibrary: toggleLibrary) {
+                FlowFormat.copy(meeting.markdown)
+                controller.flash("Copied to clipboard")
+            }.id(meeting.id)
+        case nil where isEmpty:
             FlowEmptyState(symbol: "person.2.wave.2", title: "No meetings yet",
                            message: "Record your microphone and the other side of the call, then get a transcript, a summary, and a place for your own notes.") {
                 VStack(spacing: 10) {
@@ -107,7 +101,7 @@ struct MeetingsView: View {
                     }
                 }
             }
-        } else {
+        case nil:
             FlowEmptyState(symbol: "person.2.wave.2", title: "Select a meeting", message: "Choose a meeting from the list.")
         }
     }
@@ -115,14 +109,14 @@ struct MeetingsView: View {
     private func focus(_ id: UUID?) {
         guard let id else { return }
         search = ""
-        selectedID = id
+        selection = .local(id)
         browsing = false
         controller.focusedMeetingID = nil
     }
 
     // MARK: - Library
 
-    private var library: some View {
+    private func library(_ listing: MeetingListing, selected: MeetingSelection?) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("Meetings").font(.system(size: 21, weight: .semibold)).tracking(-0.4)
@@ -138,15 +132,21 @@ struct MeetingsView: View {
             Rectangle().fill(FlowTheme.line).frame(height: 1)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(groups, id: \.title) { group in
+                    ForEach(listing.groups, id: \.title) { group in
                         Text(group.title.uppercased()).font(.system(size: 10, weight: .semibold)).tracking(0.8)
                             .foregroundStyle(FlowTheme.inkFaint).padding(.leading, 10).padding(.top, 16).padding(.bottom, 4)
-                        ForEach(group.records) { record in
-                            MeetingRow(record: record, isActive: meetings.activeID == record.id,
-                                       selected: selected?.id == record.id, aiState: controller.intelligence.state(for: record.id)) { selectedID = record.id; browsing = false }
+                        ForEach(group.items) { item in
+                            let open = { selection = item.id; browsing = false }
+                            switch item {
+                            case let .local(record):
+                                MeetingRow(record: record, isActive: meetings.activeID == record.id, selected: selected == item.id,
+                                           onlyHere: cloud.onlyHere.contains(record.id), aiState: controller.intelligence.state(for: record.id), action: open)
+                            case let .remote(meeting):
+                                RemoteMeetingRow(meeting: meeting, selected: selected == item.id, action: open)
+                            }
                         }
                     }
-                    if !meetings.meetings.isEmpty && filtered.isEmpty {
+                    if !listing.items.isEmpty && listing.filtered.isEmpty {
                         VStack(spacing: 7) {
                             Text("No matching meetings").font(.system(size: 13, weight: .medium)).foregroundStyle(FlowTheme.inkMuted)
                             Button("Clear search") { search = "" }.buttonStyle(.flowGhost)
@@ -186,21 +186,16 @@ struct MeetingsView: View {
     private func setting(_ keyPath: WritableKeyPath<AppSettings, Bool>) -> Binding<Bool> {
         Binding(get: { controller.settings[keyPath: keyPath] }, set: { value in controller.updateSettings { $0[keyPath: keyPath] = value } })
     }
-
-    private static func groupTitle(_ date: Date) -> String {
-        if Calendar.current.isDateInToday(date) { return "Today" }
-        if Calendar.current.isDateInYesterday(date) { return "Yesterday" }
-        return date.formatted(.dateTime.month(.wide).year())
-    }
 }
 
 private struct MeetingRow: View {
     let record: MeetingRecord
     let isActive: Bool
     let selected: Bool
+    /// Deleted on another device and kept here.
+    var onlyHere = false
     var aiState: AISummaryState?
     let action: () -> Void
-    @State private var hovering = false
 
     /// "AI summary queued" while the agent hasn't written this meeting's summary yet.
     private var aiLabel: (text: String, color: Color)? {
@@ -219,28 +214,69 @@ private struct MeetingRow: View {
     }
 
     var body: some View {
+        MeetingRowBody(title: record.title, preview: preview, isActive: isActive, selected: selected, action: action) {
+            MeetingRowTime(date: record.createdAt, duration: record.duration)
+            if !isActive && record.status != .ready {
+                Text("·")
+                Text(record.status.label).foregroundStyle(record.status.color)
+            }
+            if !isActive, let aiLabel {
+                Text("·")
+                Label(aiLabel.text, systemImage: "sparkles").labelStyle(.titleAndIcon).foregroundStyle(aiLabel.color)
+            }
+            if onlyHere { Text("·"); Text("Only on this Mac") }
+        }
+    }
+}
+
+private struct RemoteMeetingRow: View {
+    let meeting: RemoteMeeting
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        MeetingRowBody(title: meeting.title, preview: meeting.preview, selected: selected, action: action) {
+            Image(systemName: "cloud").accessibilityHidden(true)
+            MeetingRowTime(date: meeting.createdAt, duration: meeting.duration)
+            Text("·")
+            Text("Other device")
+        }
+    }
+}
+
+private struct MeetingRowTime: View {
+    let date: Date
+    let duration: TimeInterval
+
+    var body: some View {
+        // Today and Yesterday are in the group's title.
+        Text(date.formatted(date: MeetingListing.dayName(date) == nil ? .abbreviated : .omitted, time: .shortened))
+        if duration > 0 { Text("·"); Text(FlowFormat.minutes(duration)).monospacedDigit() }
+    }
+}
+
+private struct MeetingRowBody<Details: View>: View {
+    let title: String
+    let preview: String?
+    var isActive = false
+    let selected: Bool
+    let action: () -> Void
+    @ViewBuilder let details: () -> Details
+    @State private var hovering = false
+
+    var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     if isActive { Circle().fill(FlowTheme.recording).frame(width: 7, height: 7) }
-                    Text(record.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     Spacer(minLength: 0)
                 }.foregroundStyle(FlowTheme.ink)
                 if let preview {
                     Text(preview).font(.system(size: 12)).foregroundStyle(FlowTheme.inkMuted).lineLimit(2)
                 }
-                HStack(spacing: 5) {
-                    Text(record.createdAt.formatted(date: Calendar.current.isDateInToday(record.createdAt) ? .omitted : .abbreviated, time: .shortened))
-                    if record.duration > 0 { Text("·"); Text(FlowFormat.duration(record.duration)).monospacedDigit() }
-                    if !isActive && record.status != .ready {
-                        Text("·")
-                        Text(record.status.label).foregroundStyle(record.status.color)
-                    }
-                    if !isActive, let aiLabel {
-                        Text("·")
-                        Label(aiLabel.text, systemImage: "sparkles").labelStyle(.titleAndIcon).foregroundStyle(aiLabel.color)
-                    }
-                }.font(.system(size: 10.5)).foregroundStyle(FlowTheme.inkFaint).lineLimit(1)
+                HStack(spacing: 5) { details() }
+                    .font(.system(size: 10.5)).foregroundStyle(FlowTheme.inkFaint).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
             .padding(.horizontal, 12).padding(.vertical, 11)

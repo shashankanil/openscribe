@@ -65,7 +65,7 @@ struct SettingsView: View {
             Button("Delete all", role: .destructive) { controller.clearNotes(); controller.flash("Note history deleted") }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This permanently removes your local notes. Meetings and provider keys are kept.")
+            Text(DeleteMessage.allNotes(count: controller.notes.count, synced: controller.cloud.deletedElsewhere(controller.notes.map(\.id))))
         }
     }
 

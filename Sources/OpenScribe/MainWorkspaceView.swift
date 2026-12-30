@@ -199,7 +199,9 @@ struct MainWorkspaceView: View {
     private func count(for group: SidebarGroup) -> Int {
         switch group.id {
         case SidebarGroup.notes.id: return controller.notes.count
-        case SidebarGroup.meetings.id: return controller.meetings.meetings.count
+        case SidebarGroup.meetings.id:
+            let local = controller.meetings.meetings
+            return local.count + MeetingListing.visible(controller.remoteMeetings.meetings, local: local).count
         default: return 0
         }
     }

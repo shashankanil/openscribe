@@ -49,9 +49,19 @@ final class CloudSyncController: ObservableObject {
     @Published private(set) var access: Access = .unknown
     /// Documents that were on this Mac before the account or server changed. They don't upload until
     /// `uploadHeldDocuments()`.
-    @Published private(set) var heldCount = 0
-    /// Documents the server refused as invalid or too large. Each is sent again once it changes.
-    @Published private(set) var refusedCount = 0
+    @Published private(set) var held = CloudSyncStatus.Documents()
+    var heldCount: Int { held.total }
+
+    struct Refused: Equatable {
+        var id: UUID
+        var isMeeting: Bool
+    }
+
+    /// Documents the server refused as invalid or too large, newest first. Each is sent again once it changes.
+    @Published private(set) var refused: [Refused] = []
+    var refusedCount: Int { refused.count }
+    /// Meetings recorded here that were deleted on another device.
+    @Published private(set) var onlyHere: Set<UUID> = []
 
     var needsSignInAgain: Bool { access == .uploadOnly(.signInAgain) }
 
@@ -66,7 +76,9 @@ final class CloudSyncController: ObservableObject {
     private let defaults: UserDefaults
     private var state: CloudSyncState
     /// The token whose account has been checked against `state`.
-    private var verifiedToken: String?
+    @Published private var verifiedToken: String?
+    /// Sign-ins that are finding out whose account it is.
+    private var signInsFinishing = 0
     /// True while a download changes the notes, which must not look like an edit.
     private var applying = false
     /// Something changed during a sync, so another one follows.
@@ -234,9 +246,12 @@ final class CloudSyncController: ObservableObject {
 
     private func finishSignIn(token: String, fromLink: Bool) async {
         let previous = self.token
+        signInsFinishing += 1
+        defer { signInsFinishing -= 1 }
         rememberEmail()
         do { try CredentialStore.save(token, account: credentialAccount, rootURL: dataRoot) }
         catch { restoreAccount(); self.error = "Couldn’t save your session: \(error.localizedDescription)"; return }
+        defaults.removeObject(forKey: emailKey) // The last session's. This one may be someone else's.
         state.linkToken = fromLink
         try? state.save(root: dataRoot)
         verifiedToken = nil
@@ -370,8 +385,15 @@ final class CloudSyncController: ObservableObject {
         return Set((app?.store.notes ?? []).map(\.id.uuidString)).union(meetings.compactMap { UUID(uuidString: $0)?.uuidString })
     }
 
+    /// The account that held documents would go to. Nil until the server has said whose session this is.
+    var heldAccount: String? {
+        guard case let .signedIn(email) = account, verifiedToken != nil, state.server == server.absoluteString else { return nil }
+        return email
+    }
+
     /// The person wants what was here before the account changed in this account too.
     func uploadHeldDocuments() {
+        guard heldAccount != nil, verifiedToken == token else { return }
         state.held = []
         try? state.save(root: dataRoot)
         publishCounts()
@@ -379,16 +401,43 @@ final class CloudSyncController: ObservableObject {
     }
 
     private func publishCounts() {
-        let refused = state.entries.values.filter { $0.rejected != nil && $0.rejected != $0.hash }.count
-        if heldCount != state.held.count { heldCount = state.held.count }
-        if refusedCount != refused { refusedCount = refused }
+        let notes = Set((app?.store.notes ?? []).map(\.id)), meetings = Set((app?.meetings.store.meetings ?? []).map(\.id))
+        let waiting = state.held.compactMap(UUID.init(uuidString:))
+        let held = CloudSyncStatus.Documents(notes: waiting.filter(notes.contains).count, meetings: waiting.filter(meetings.contains).count)
+        let refused = state.entries.filter { $0.value.rejected != nil && $0.value.rejected != $0.value.hash && $0.value.deleted != true }
+            .sorted { $0.value.createdAt == $1.value.createdAt ? $0.key < $1.key : $0.value.createdAt > $1.value.createdAt }
+            .compactMap { UUID(uuidString: $0.key) }.filter { notes.contains($0) || meetings.contains($0) }
+            .map { Refused(id: $0, isMeeting: meetings.contains($0)) }
+        let onlyHere = Set(state.entries.filter { $0.value.kept != nil }.compactMap { UUID(uuidString: $0.key) }).intersection(meetings)
+        if self.held != held { self.held = held }
+        if self.refused != refused { self.refused = refused }
+        if self.onlyHere != onlyHere { self.onlyHere = onlyHere }
+    }
+
+    /// How many of these notes disappear from the person's other devices when they're deleted here.
+    func deletedElsewhere(_ ids: [UUID]) -> Int {
+        // A server without downloads has no other devices to tell, and without an address the account isn't known yet.
+        guard enabled, signedIn, state.server == server.absoluteString, access != .uploadOnly(.olderServer),
+              defaults.string(forKey: emailKey) != nil else { return 0 }
+        return ids.filter { !state.held.contains($0.uuidString) && state.entries[$0.uuidString]?.deletionTravels == true }.count
+    }
+
+    /// With sync off, this is the only thing that finds out whose session this is.
+    func checkAccount() async {
+        if signedIn, heldAccount == nil { await refreshAccount() }
     }
 
     private func refreshAccount() async {
         guard let token else { return }
+        let server = server
         do {
             let me = try await fetchMe(token: token)
-            if self.token == token, signedIn { show(me) }
+            guard self.token == token, self.server == server, signedIn else { return }
+            show(me)
+            // Signing in and syncing check the account themselves, along with what depends on the answer.
+            guard !syncing, signInsFinishing == 0, verifiedToken != token || state.server != server.absoluteString else { return }
+            verifiedToken = token
+            if !adopt(me.account) { turnOffUploads() }
         } catch let failure as CloudError where failure == .unauthorized {
             sessionEnded(token)
         } catch {
@@ -589,7 +638,11 @@ final class CloudSyncController: ObservableObject {
         state = next
     }
 
+    /// Files in `CloudLibrary/` changed.
+    var onDownloaded: (@MainActor () -> Void)?
+
     private func saveDownloaded(_ documents: [String: Data?]) throws {
+        defer { if !documents.isEmpty { onDownloaded?() } }
         let folder = dataRoot.appendingPathComponent(ContextLibrary.cloudFolder, isDirectory: true)
         for (id, data) in documents {
             let url = folder.appendingPathComponent(CloudDocuments.sha256(id) + ".json")
