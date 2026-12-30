@@ -14,8 +14,8 @@ android {
         applicationId = "org.opensource.openscribe"
         minSdk = 29
         targetSdk = 36
-        versionCode = 70
-        versionName = "0.7.0"
+        versionCode = 140
+        versionName = "0.14.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
