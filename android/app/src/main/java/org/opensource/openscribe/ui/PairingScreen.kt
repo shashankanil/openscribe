@@ -110,8 +110,7 @@ fun PairingScreen(onPaired: (PairingLink) -> Unit, modifier: Modifier = Modifier
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center) }
             Text(
-                "Your phone and Mac need to be on the same Wi-Fi. Transcription happens on the Mac; " +
-                    "this phone is just a microphone and a clipboard.",
+                "Pair with your Mac to share its speech service and clipboard. Your phone and Mac need to be on the same Wi-Fi.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
