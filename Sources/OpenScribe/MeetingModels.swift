@@ -23,6 +23,17 @@ struct MeetingSegment: Codable, Identifiable, Equatable {
     var rawText: String? = nil
     /// An empty edited segment is a tombstone. Its audio must never be transcribed again.
     var edited: Bool? = nil
+    /// When each word of `rawText ?? text` was said, in seconds from `start`. Nil when the speech service gave no times.
+    var wordStarts: [Double]? = nil
+    /// Who said each part when the section was edited, so a correction never moves words to another voice.
+    var savedParts: [SpokenWords.Saved]? = nil
+    /// Audio of parts the user removed from a section that still has text, in seconds from `start`. Shared audio leaves it out.
+    var removedAudio: [ClosedRange<Double>]? = nil
+    /// When each word of `text` was said, in seconds from `start`.
+    var textStarts: [Double]? {
+        guard let rawText, let wordStarts else { return wordStarts }
+        return SpokenWords.starts(for: text, heard: SpokenWords.words(rawText), at: wordStarts, matching: 0)
+    }
     var timestamp: String { Self.timestamp(start) }
     static func timestamp(_ seconds: TimeInterval) -> String {
         let seconds = max(0, Int(seconds))

@@ -11,12 +11,15 @@ public struct InsightsTranscript: Codable, Equatable, Sendable {
         public var track: String
         /// Diarized voice, e.g. "S1". The microphone's main voice is the user.
         public var speakerId: String?
+        /// Everyone the transcript names for this entry. Several when its words can't be divided between them.
+        public var voices: [String]?
         /// BCP-47 code(s) detected for this entry, e.g. ["en", "hi"] for code-switched speech.
         public var languages: [String]
         public var text: String
-        public init(id: String, start: Double, end: Double, track: String, speakerId: String? = nil, languages: [String] = [], text: String) {
-            self.id = id; self.start = start; self.end = end; self.track = track; self.speakerId = speakerId; self.languages = languages; self.text = text
+        public init(id: String, start: Double, end: Double, track: String, speakerId: String? = nil, voices: [String]? = nil, languages: [String] = [], text: String) {
+            self.id = id; self.start = start; self.end = end; self.track = track; self.speakerId = speakerId; self.voices = voices; self.languages = languages; self.text = text
         }
+        var isShared: Bool { (voices?.count ?? 0) > 1 }
     }
     public var entries: [Entry]
     public var duration: Double
@@ -27,10 +30,10 @@ public struct InsightsTranscript: Codable, Equatable, Sendable {
 
     public var markdown: String {
         entries.map { entry in
-            let who = entry.speakerId ?? (entry.track == "microphone" ? "Microphone" : "System audio")
+            let who = entry.isShared ? entry.voices?.joined(separator: ", ") ?? "" : entry.speakerId ?? (entry.track == "microphone" ? "Microphone" : "System audio")
             let languages = entry.languages.isEmpty ? "" : " {\(entry.languages.joined(separator: "+"))}"
             var line = "[\(Self.stamp(entry.start))–\(Self.stamp(entry.end))] (\(entry.id)) \(who)\(languages): \(entry.text)"
-            let voices = turns(in: entry)
+            let voices = entry.voices?.count == 1 ? [] : turns(in: entry)
             if voices.count > 1 {
                 line += "\n    voices: " + voices.map { "\($0.speakerId) \(Self.stamp($0.start))–\(Self.stamp($0.end))" }.joined(separator: ", ")
             }
@@ -45,10 +48,10 @@ public struct InsightsTranscript: Codable, Equatable, Sendable {
             .map { SpeakerTurn(speakerId: $0.speakerId, track: $0.track, start: max($0.start, entry.start), end: min($0.end, entry.end)) }
     }
 
-    /// Sets each entry's speaker to the voice that talks longest within it.
+    /// Sets each entry's speaker to the voice that talks longest within it, unless the transcript names several.
     public func assigningSpeakers() -> InsightsTranscript {
         var copy = self
-        for index in copy.entries.indices where copy.entries[index].speakerId == nil {
+        for index in copy.entries.indices where copy.entries[index].speakerId == nil && !copy.entries[index].isShared {
             var totals: [String: Double] = [:]
             for turn in turns(in: copy.entries[index]) { totals[turn.speakerId, default: 0] += turn.end - turn.start }
             copy.entries[index].speakerId = totals.max { $0.value == $1.value ? $0.key > $1.key : $0.value < $1.value }?.key

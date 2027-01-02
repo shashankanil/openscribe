@@ -276,6 +276,19 @@ final class ProviderRequestTests: XCTestCase {
         XCTAssertTrue(items.contains(URLQueryItem(name: "keyterm", value: "Kenpath")))
     }
 
+    func testDeepgramWordTimesFollowTheText() async throws {
+        StubProtocol.replies = [.json(200, #"{"results":{"channels":[{"alternatives":[{"transcript":"It cost $5 million.","words":[{"word":"it","punctuated_word":"It","start":0.5},{"word":"cost","punctuated_word":"cost","start":0.812},{"word":"five million","punctuated_word":"$5 million.","start":1.2}]}]}]}}"#)]
+        let heard = try await client.hearReliably(audioFile: try audioFile(), settings: speech(.deepgram), apiKey: "test-key")
+        XCTAssertEqual(heard.text, "It cost $5 million.")
+        XCTAssertEqual(heard.starts(for: heard.text), [0.5, 0.81, 1.2, 1.2])
+        XCTAssertEqual(heard.starts(for: "It costs $5 million."), [0.5, 0.81, 1.2, 1.2], "A corrected word keeps its time")
+        XCTAssertNil(heard.starts(for: "Something else entirely was written"))
+        XCTAssertNil(ProviderClient.Heard(text: "No times").starts(for: "No times"))
+        StubProtocol.replies = [.json(200, #"{"results":{"channels":[{"alternatives":[{"transcript":"Ready? Secret plan.","words":[{"word":"Ready?","start":0},{"word":"Secret"},{"word":"plan.","start":8}]}]}]}}"#)]
+        let partial = try await client.hearReliably(audioFile: try audioFile(), settings: speech(.deepgram), apiKey: "test-key")
+        XCTAssertNil(partial.starts(for: partial.text), "a word without a time would be looked for in the wrong place")
+    }
+
     func testAssemblyAIUploadsCreatesAndPolls() async throws {
         StubProtocol.replies = [
             .json(200, #"{"upload_url":"https://assemblyai.test.invalid/upload/1"}"#),

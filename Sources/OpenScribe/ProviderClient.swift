@@ -99,11 +99,21 @@ struct ProviderClient {
         }
     }
 
-    func transcribe(
-        audioFile: URL,
-        settings: AppSettings,
-        apiKey: String
-    ) async throws -> String {
+    func transcribe(audioFile: URL, settings: AppSettings, apiKey: String) async throws -> String {
+        try await hear(audioFile: audioFile, settings: settings, apiKey: apiKey).text
+    }
+
+    /// What was said, and when each word was, if the service says so.
+    struct Heard: Sendable {
+        var text: String
+        var words: [(text: String, start: Double)] = []
+        /// The start of each word of `text` after it was corrected.
+        func starts(for text: String) -> [Double]? {
+            SpokenWords.starts(for: text, heard: words.map(\.text), at: words.map { ($0.start * 100).rounded() / 100 })
+        }
+    }
+
+    private func hear(audioFile: URL, settings: AppSettings, apiKey: String) async throws -> Heard {
         guard !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ClientError.missingAPIKey }
         var settings = settings
         if let capability = StreamingCapability.resolve(settings) { settings.speechModel = capability.fallbackModel }
@@ -111,22 +121,26 @@ struct ProviderClient {
         case .deepgram:
             return try await transcribeWithDeepgram(audioFile: audioFile, settings: settings, apiKey: apiKey)
         case .assemblyAI:
-            return try await transcribeWithAssemblyAI(audioFile: audioFile, settings: settings, apiKey: apiKey)
+            return Heard(text: try await transcribeWithAssemblyAI(audioFile: audioFile, settings: settings, apiKey: apiKey))
         case .openRouter, .openAI, .groq, .mistral, .custom:
-            return try await transcribeOpenAICompatible(audioFile: audioFile, settings: settings, apiKey: apiKey)
+            return Heard(text: try await transcribeOpenAICompatible(audioFile: audioFile, settings: settings, apiKey: apiKey))
         }
     }
 
-    func transcribeReliably(audioFile original: URL, settings: AppSettings, apiKey: String) async throws -> String {
+    func transcribeReliably(audioFile: URL, settings: AppSettings, apiKey: String) async throws -> String {
+        try await hearReliably(audioFile: audioFile, settings: settings, apiKey: apiKey).text
+    }
+
+    func hearReliably(audioFile original: URL, settings: AppSettings, apiKey: String) async throws -> Heard {
         // Recordings are 48 kHz float; speech models want 16 kHz, so send a file about six times smaller.
         let compact = SpeechUpload.compact(original)
         defer { if let compact { try? FileManager.default.removeItem(at: compact) } }
         let audioFile = compact ?? original
         // A total deadline also bounds providers that upload, create a job, then poll.
-        return try await withThrowingTaskGroup(of: String.self) { group in
+        return try await withThrowingTaskGroup(of: Heard.self) { group in
             group.addTask {
                 try await TranscriptionRetry.run {
-                    try await transcribe(audioFile: audioFile, settings: settings, apiKey: apiKey)
+                    try await hear(audioFile: audioFile, settings: settings, apiKey: apiKey)
                 }
             }
             group.addTask {
@@ -134,7 +148,7 @@ struct ProviderClient {
                 throw URLError(.timedOut)
             }
             defer { group.cancelAll() }
-            return try await group.next() ?? ""
+            return try await group.next() ?? Heard(text: "")
         }
     }
 
@@ -207,7 +221,7 @@ struct ProviderClient {
         audioFile: URL,
         settings: AppSettings,
         apiKey: String
-    ) async throws -> String {
+    ) async throws -> Heard {
         let baseEndpoint = try url(base: settings.speechBaseURL, path: "/listen")
         var components = URLComponents(url: baseEndpoint, resolvingAgainstBaseURL: false)
         components?.queryItems = [
@@ -228,10 +242,15 @@ struct ProviderClient {
         request.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
         let data = try await send(request, bodyFile: audioFile)
         let response = try JSONDecoder().decode(DeepgramResponse.self, from: data)
-        guard let text = response.results?.channels?.first?.alternatives?.first?.transcript else {
+        guard let best = response.results?.channels?.first?.alternatives?.first, let text = best.transcript else {
             throw ClientError.malformedResponse
         }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Formatting can turn a word into several ("$5 million"). Times are only used when every word has one.
+        let timed = (best.words ?? []).allSatisfy { $0.start != nil } ? best.words ?? [] : []
+        let words = timed.flatMap { word in
+            SpokenWords.words(word.punctuated_word ?? word.word ?? "").map { (text: $0, start: word.start ?? 0) }
+        }
+        return Heard(text: text.trimmingCharacters(in: .whitespacesAndNewlines), words: words)
     }
 
     private func transcribeWithAssemblyAI(
@@ -543,7 +562,8 @@ private struct TranscriptionResponse: Decodable {
 private struct DeepgramResponse: Decodable {
     struct Results: Decodable {
         struct Channel: Decodable {
-            struct Alternative: Decodable { let transcript: String? }
+            struct Word: Decodable { let word: String?; let punctuated_word: String?; let start: Double? }
+            struct Alternative: Decodable { let transcript: String?; let words: [Word]? }
             let alternatives: [Alternative]?
         }
         let channels: [Channel]?

@@ -493,7 +493,8 @@ struct MeetingPeopleView: View {
                     VStack(alignment: .leading, spacing: 9) {
                         HStack(spacing: 8) {
                             InitialsAvatar(name: people.label(entry), color: color)
-                            if people.estimated {
+                            // Names are saved with the summary, so they can be changed once it exists.
+                            if people.estimated || insights == nil {
                                 Text(people.label(entry)).lineLimit(1)
                             } else {
                                 VoiceName(label: people.label(entry), name: entry.name, guess: people.guesses[entry.speakerId], boxed: true) { onNames([entry.speakerId: $0]) }

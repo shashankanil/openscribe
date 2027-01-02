@@ -107,12 +107,14 @@ enum MeetingEcho {
                     && expected >= localSpeechMinimum && Double(matched) / expected >= localShare
             guard echoed else {
                 cleaned.text = original
+                if frozen { cleaned.wordStarts = segment.textStarts }
                 cleaned.rawText = nil
                 return cleaned
             }
             let result = removeEcho(from: original, reference: nearby.map(\.text).joined(separator: " "))
             cleaned.text = result
             cleaned.rawText = frozen || result == original ? nil : original
+            if frozen { cleaned.wordStarts = SpokenWords.starts(for: result, heard: SpokenWords.words(original), at: segment.textStarts ?? [], matching: 0) }
             return cleaned
         }
     }

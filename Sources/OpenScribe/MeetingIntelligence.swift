@@ -203,6 +203,7 @@ final class MeetingIntelligence: ObservableObject {
         let files = workspace(for: id)
         transcriptVersions[id, default: 0] += 1
         preparedJobs[id] = nil
+        keepVoices(id)
         insightsCache.updateValue(nil, forKey: id)
         // Its items leave memory, but tickets and ticked-off statuses wait for matching regenerated items.
         do { try memoryStore.update { $0.invalidate(meetingID: id.uuidString) } }
@@ -301,9 +302,38 @@ final class MeetingIntelligence: ObservableObject {
         MeetingSearch.search(query, person: person, memory: memoryStore.load())
     }
 
-    /// The transcript as the agent received it, with who spoke when.
+    /// The transcript as the agent received it, with who spoke when. After an edit, only who spoke when.
     func transcript(for meetingID: UUID) -> InsightsTranscript? {
-        try? JSONDecoder().decode(InsightsTranscript.self, from: Data(contentsOf: workspace(for: meetingID).transcriptJSON))
+        (try? JSONDecoder().decode(InsightsTranscript.self, from: Data(contentsOf: workspace(for: meetingID).transcriptJSON)))
+            ?? keptVoices(meetingID)?.transcript
+    }
+
+    /// Who spoke and for how long, known before the summary is written. Nil when voices weren't separated.
+    func voices(for meetingID: UUID, in transcript: InsightsTranscript?) -> MeetingInsights? {
+        guard let transcript, !transcript.turns.isEmpty else { return nil }
+        var voices = MeetingInsights()
+        voices.talkTime = TalkTimeCalculator.compute(transcript, names: names(for: meetingID))
+        return voices
+    }
+
+    private func names(for id: UUID) -> [String: String] {
+        workspace(for: id).loadContext()?.speakerNames ?? keptVoices(id)?.names ?? [:]
+    }
+
+    /// Who spoke when, without any of the text, so an edited transcript keeps its speakers until it is summarized again.
+    private struct KeptVoices: Codable {
+        var transcript: InsightsTranscript
+        var names: [String: String]
+    }
+
+    private func keptVoicesURL(_ id: UUID) -> URL { workspace(for: id).directory.appendingPathComponent(".speaker-turns.json") }
+    private func keptVoices(_ id: UUID) -> KeptVoices? { try? JSONDecoder().decode(KeptVoices.self, from: Data(contentsOf: keptVoicesURL(id))) }
+
+    private func keepVoices(_ id: UUID) {
+        guard let spoken = transcript(for: id), !spoken.turns.isEmpty else { return }
+        let named = savedInsights(for: id).map { Dictionary($0.talkTime.compactMap { voice in voice.name.map { (voice.speakerId, $0) } }, uniquingKeysWith: { first, _ in first }) }
+        let kept = KeptVoices(transcript: .init(entries: [], duration: spoken.duration, turns: spoken.turns), names: named ?? names(for: id))
+        try? JSONEncoder().encode(kept).write(to: keptVoicesURL(id), options: .atomic)
     }
 
     /// Commit one edit or all accepted guesses together. A nil name rejects a guess.
@@ -612,9 +642,11 @@ final class MeetingIntelligence: ObservableObject {
         // The transcript may have been edited while diarization ran.
         guard let current = await MainActor.run(body: { self.claimJob(snap) }) else { return nil }
         record = current
-        var transcript = InsightsTranscript(entries: record.segments.filter { !$0.text.isEmpty }.map {
-            .init(id: $0.id, start: $0.start, end: $0.start + $0.duration, track: $0.track, text: $0.text)
-        }, duration: max(record.duration, record.segments.map { $0.start + $0.duration }.max() ?? 0), turns: diarized?.turns ?? [])
+        var turns = diarized?.turns ?? []
+        // The audio is the same, so the voices found last time still hold when this run couldn't tell them apart.
+        if turns.isEmpty { turns = await MainActor.run { self.transcript(for: snap.record.id)?.turns } ?? [] }
+        let entries = record.segments.flatMap { MeetingTranscript.entries($0, turns: turns) }
+        var transcript = InsightsTranscript(entries: entries, duration: max(record.duration, record.segments.map { $0.start + $0.duration }.max() ?? 0), turns: turns)
         if transcript.turns.isEmpty {
             // No diarization: one voice per track keeps talk time meaningful.
             transcript.entries = transcript.entries.map { var e = $0; e.speakerId = e.track == "microphone" ? "M1" : "S1"; return e }

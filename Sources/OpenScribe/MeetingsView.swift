@@ -330,8 +330,9 @@ struct MeetingDetailView: View {
     @State private var transcriptStart: MeetingInsights.Topic?
     @State private var expanded: Set<String> = []
     @State private var editingSummary = false
-    /// Who spoke when.
+    /// Who spoke when, known before the summary is written.
     @State private var spoken: InsightsTranscript?
+    @State private var voices: MeetingInsights?
     @State private var showSources = false
     @State private var restoreSummary = false
     @State private var showErrorDetails = false
@@ -362,7 +363,7 @@ struct MeetingDetailView: View {
         return intelligence.insights(for: record.id)
     }
 
-    private var people: MeetingParticipation { MeetingParticipation(record: record, insights: insights) }
+    private var people: MeetingParticipation { MeetingParticipation(record: record, insights: insights ?? voices) }
 
     private var outline: MeetingOutline? { insights.map { MeetingOutline(record: record, insights: $0) } }
 
@@ -381,6 +382,8 @@ struct MeetingDetailView: View {
                 case .people where !isActive: peopleTab
                 case .transcript:
                     TranscriptReader(controller: controller, record: record, playingID: playingID, play: listen,
+                                     turns: people.estimated ? [] : spoken?.turns ?? [],
+                                     names: Dictionary(people.rows.map { ($0.speakerId, people.label($0)) }, uniquingKeysWith: { first, _ in first }),
                                      outline: outline.flatMap { $0.topics.isEmpty ? nil : $0 }, startAt: transcriptStart)
                 default: document
                 }
@@ -395,7 +398,8 @@ struct MeetingDetailView: View {
         .foregroundStyle(FlowTheme.ink)
         // Meetings summarized before titles were generated get one when they're opened.
         .task(id: record.id) { if !isActive, let latest = meetings.store.record(record.id) { intelligence.titleIfNeeded(latest) } }
-        .onChange(of: intelligence.insightsRevision, initial: true) { _, _ in spoken = intelligence.transcript(for: record.id) }
+        .onChange(of: intelligence.insightsRevision, initial: true) { _, _ in loadVoices() }
+        .onChange(of: intelligence.state(for: record.id)) { _, _ in loadVoices() }
         .onChange(of: intelligence.insightsRevision) { _, _ in
             if !isActive, let latest = meetings.store.record(record.id) { intelligence.titleIfNeeded(latest) }
         }
@@ -418,6 +422,11 @@ struct MeetingDetailView: View {
             MeetingShareSheet(record: snapshot, controller: controller, cloud: controller.cloud)
         }
         .sheet(isPresented: $showAudio) { audioSheet }
+    }
+
+    private func loadVoices() {
+        spoken = intelligence.transcript(for: record.id)
+        voices = intelligence.voices(for: record.id, in: spoken)
     }
 
     private var toolbar: some View {

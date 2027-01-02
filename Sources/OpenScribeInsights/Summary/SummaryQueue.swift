@@ -281,6 +281,8 @@ public actor SummaryCoordinator {
             guard let prepared = input else { set(id, nil); return nil }
             job = prepared
             try job.workspace.prepare(transcript: job.transcript, context: job.context, redactions: job.redactions)
+            // Who spoke is known from here on, so the page can show it while the agent works.
+            set(id, AISummaryState(phase: .running, attempts: previous.attempts, updatedAt: now()))
         } catch {
             guard queue.state(id)?.phase == .running else { return nil }
             set(id, AISummaryState(phase: .failed, attempts: previous.attempts, lastError: error.localizedDescription, updatedAt: now()))

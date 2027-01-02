@@ -1,6 +1,7 @@
 import AVFoundation
 import XCTest
 @testable import OpenScribe
+import OpenScribeInsights
 
 @MainActor
 final class MeetingTests: XCTestCase {
@@ -63,6 +64,32 @@ final class MeetingTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: audio) }
         XCTAssertLessThan(try loudness(audio, from: 1.05, to: 2.02), 0.01, "the microphone's copy of a removed passage is silent too, where it plays")
         XCTAssertGreaterThan(try loudness(audio, from: 3.2, to: 3.8), 0.05, "sections not transcribed yet are still shared")
+    }
+
+    func testSharedAudioSilencesOnePersonsRemovedWords() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MeetingStore(root: root)
+        var record = MeetingRecord(title: "Planning", settings: AppSettings())
+        try store.save(record)
+        try addTone(store: store, record: record, track: "system", starts: [0, 1, 2, 3, 4, 5, 6, 7])
+        try addTone(store: store, record: record, track: "microphone", starts: [0.04, 1.04, 2.04, 3.04, 4.04])
+        // One section in which Speaker 2 takes over at 3 s.
+        let turns = [SpeakerTurn(speakerId: "S1", track: "system", start: 0, end: 3), .init(speakerId: "S2", track: "system", start: 3, end: 6)]
+        record.segments = [.init(id: "a", track: "system", start: 0, duration: 6, text: "Is it ready? Yes, it is.", wordStarts: [0, 1, 2, 3, 4, 5]),
+                           .init(id: "b", track: "system", start: 6, duration: 2, text: "Good.")]
+        try store.save(record)
+        let controller = MeetingController(store: store)
+        let parts = MeetingTranscript.parts(record.segments[0], turns: turns)
+        try controller.reviseTranscript(record.id, originals: [record.segments[0]], replacements: [parts[1].id: ""], turns: turns)
+        let saved = try XCTUnwrap(MeetingStore(root: root).record(record.id))
+        XCTAssertEqual(saved.segments[0].text, "Is it ready?")
+        XCTAssertEqual(saved.segments[0].removedAudio, [3...6])
+        let audio = try await MeetingShareAudio.export(saved, chunks: try store.audioChunks(for: record.id), directory: store.directory(for: record.id))
+        defer { try? FileManager.default.removeItem(at: audio) }
+        XCTAssertGreaterThan(try loudness(audio, from: 0.3, to: 2.4), 0.05, "the other person is still heard")
+        XCTAssertLessThan(try loudness(audio, from: 2.8, to: 5.5), 0.01, "removed words are silent on both tracks")
+        XCTAssertGreaterThan(try loudness(audio, from: 6.6, to: 7.8), 0.05)
     }
 
     func testOlderMeetingsLoadWithoutNewLabelsAndOptions() throws {

@@ -311,6 +311,19 @@ final class SummaryCoordinatorTests: XCTestCase {
         XCTAssertNotNil(InsightsWorkspace(meetingDirectory: root.appendingPathComponent("m1")).loadInsights())
     }
 
+    func testVoicesAreAnnouncedBeforeTheAgentAnswers() async {
+        let root = temporaryDirectory(), files = InsightsWorkspace(meetingDirectory: root.appendingPathComponent("m1"))
+        let (coordinator, _) = makeCoordinator(harness: scriptedHarness { .healthy(reply: sampleReply) }, root: root, clock: Box(Date()), saved: Box([:]))
+        let ready = Box<[Bool]>([])
+        await coordinator.observe { _, state in
+            if state?.phase == .running { ready.value.append(FileManager.default.fileExists(atPath: files.transcriptJSON.path) && files.loadInsights() == nil) }
+        }
+        await coordinator.enqueue("m1")
+        await coordinator.processDue()
+        XCTAssertEqual(ready.value, [false, true])
+        XCTAssertEqual(files.loadContext()?.speakerNames, ["M1": "Shashank"])
+    }
+
     func testUnavailableMeetingsStayQueuedWithTheRightCase() async {
         let root = temporaryDirectory()
         let saved = Box<[String: MeetingInsights]>([:])

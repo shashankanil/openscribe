@@ -194,6 +194,21 @@ final class MeetingDocumentTests: XCTestCase {
         XCTAssertTrue(MeetingParticipation(record: record, insights: nil).rows.isEmpty)
     }
 
+    func testVoicesAreNamedBeforeTheSummaryExists() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppController(rootURL: root), record = sample()
+        let context = InsightsContext(meetingTitle: "", meetingDate: Date(), speakers: [.init(id: "S2", track: "system", knownName: "Mira")])
+        func people(_ turns: [SpeakerTurn]) throws -> MeetingParticipation {
+            try app.intelligence.workspace(for: record.id).prepare(transcript: .init(entries: [], duration: 30, turns: turns), context: context, redactions: [:])
+            return MeetingParticipation(record: record, insights: app.intelligence.voices(for: record.id, in: app.intelligence.transcript(for: record.id)))
+        }
+        let known = try people([.init(speakerId: "S1", track: "system", start: 0, end: 20), .init(speakerId: "S2", track: "system", start: 20, end: 30)])
+        XCTAssertFalse(known.estimated)
+        XCTAssertEqual(known.rows.map(known.label), ["Speaker 1", "Mira"])
+        XCTAssertTrue(try people([]).estimated, "without separated voices the page keeps naming the audio source")
+    }
+
     func testOlderSummariesRecoverVoiceDetailWithoutResummarizing() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -308,10 +323,163 @@ final class MeetingDocumentTests: XCTestCase {
         XCTAssertEqual(parts.map { new.section(topicID: nil, at: $0.start)?.title }, ["Checkout", "Lunch", "Checkout"])
     }
 
-    func testPassagesStartAtEachDiscussion() {
+    func testPassagesFollowVoicesAndDiscussions() {
         let segments = (0..<4).map { MeetingSegment(id: "\($0)", track: "system", start: Double($0 * 10), duration: 10, text: "Part \($0).") }
+        let turns = [("S1", 0.0), ("S2", 20.0)].map { SpeakerTurn(speakerId: $0, track: "system", start: $1, end: $1 + 20) }
         XCTAssertEqual(MeetingTranscript.passages(segments).map(\.segmentIDs), [["0", "1", "2", "3"]])
         XCTAssertEqual(MeetingTranscript.passages(segments, breaks: [0, 30]).map(\.segmentIDs), [["0", "1", "2"], ["3"]])
+        XCTAssertEqual(MeetingTranscript.passages(segments, turns: turns).map(\.voices), [["S1"], ["S2"]])
+        XCTAssertEqual(MeetingTranscript.passages(segments, turns: turns, breaks: [0, 30]).map(\.segmentIDs), [["0", "1"], ["2"], ["3"]])
+    }
+
+    private let mixedTurns = [SpeakerTurn(speakerId: "S1", track: "system", start: 0, end: 14), .init(speakerId: "S2", track: "system", start: 14.2, end: 30)]
+
+    /// Ten seconds from 0:10; Speaker 2 takes over at 0:14.
+    private func mixed(_ starts: [Double]? = [0, 1, 2, 4.5, 5, 6]) -> MeetingSegment {
+        MeetingSegment(id: "a", track: "system", start: 10, duration: 10, text: "Is it ready? Yes, it is.", wordStarts: starts)
+    }
+
+    func testSectionDividesWhereTheVoiceChanges() {
+        let parts = MeetingTranscript.passages([mixed()], turns: mixedTurns)
+        XCTAssertEqual(parts.map(\.text), ["Is it ready?", "Yes, it is."])
+        XCTAssertEqual(parts.map(\.voices), [["S1"], ["S2"]])
+        XCTAssertEqual(parts.map(\.start), [10, 14.5])
+        XCTAssertEqual(Set(parts.map(\.id)).count, 2)
+        let entries = MeetingTranscript.entries(mixed(), turns: mixedTurns)
+        XCTAssertEqual(entries.map(\.id), ["a", "a"])
+        XCTAssertEqual(entries.map(\.speakerId), ["S1", "S2"])
+        XCTAssertEqual(entries.map(\.end), [14.5, 20])
+    }
+
+    func testMixedSectionWithoutWordTimesNamesEveryone() throws {
+        for starts in [nil, [0, 1]] as [[Double]?] {
+            let passages = MeetingTranscript.passages([mixed(starts)], turns: mixedTurns)
+            XCTAssertEqual(passages.map(\.voices), [["S1", "S2"]])
+            XCTAssertEqual(passages.map(\.text), ["Is it ready? Yes, it is."])
+        }
+        let short = [mixedTurns[0], SpeakerTurn(speakerId: "S2", track: "system", start: 14.2, end: 14.9)]
+        XCTAssertEqual(MeetingTranscript.passages([mixed(nil)], turns: short).map(\.voices), [["S1", "S2"]], "a short reply is named too")
+        // A meeting saved before word times existed.
+        let old = try JSONDecoder().decode(MeetingSegment.self, from: Data(#"{"id":"a","track":"system","start":10,"duration":10,"text":"Is it ready?"}"#.utf8))
+        XCTAssertNil(old.wordStarts)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(old), as: UTF8.self).contains("wordStarts"))
+    }
+
+    func testSentenceStaysWithTheVoiceThatSaysMostOfIt() {
+        // The voice change is heard a little late, inside Speaker 2's sentence.
+        let turns = [SpeakerTurn(speakerId: "S1", track: "system", start: 0, end: 2.6), .init(speakerId: "S2", track: "system", start: 2.6, end: 9)]
+        func parts(_ starts: [Double]?, _ turns: [SpeakerTurn]) -> [SpokenWords.Part] {
+            SpokenWords.parts("Shall we? Yes, on Monday.", start: 0, end: 10, starts: starts, turns: turns)
+        }
+        let divided = parts([0, 1, 2.4, 3, 4], turns)
+        XCTAssertEqual(divided.map(\.text), ["Shall we?", "Yes, on Monday."])
+        XCTAssertEqual(divided.map(\.voices), [["S1"], ["S2"]])
+        // Words in a gap go to the nearest voice.
+        XCTAssertEqual(parts([0, 1, 9.4, 9.5, 9.6], turns).map(\.voices), [["S1"], ["S2"]])
+        XCTAssertEqual(parts(nil, turns).map(\.voices), [["S1", "S2"]])
+        XCTAssertEqual(parts(nil, [turns[1], .init(speakerId: "S1", track: "system", start: 0, end: 0.4)]).map(\.voices), [["S1", "S2"]], "Everyone heard is named when the words can't be divided")
+        XCTAssertEqual(parts(nil, []).map(\.voices), [[]])
+        // "Mr." doesn't end a sentence, so the name after it isn't given to the next voice.
+        let titled = SpokenWords.parts("Thank you, Mr. Robertson. My pleasure.", start: 0, end: 10, starts: [0, 1, 2.2, 2.7, 4, 5], turns: turns)
+        XCTAssertEqual(titled.map(\.text), ["Thank you, Mr. Robertson.", "My pleasure."])
+        // Two people talking over each other for a whole sentence: the same answer every time.
+        let together = ["S4", "S2", "S3", "S1"].map { SpeakerTurn(speakerId: $0, track: "system", start: 0, end: 9) }
+        for _ in 0..<20 { XCTAssertEqual(parts([0, 1, 2.4, 3, 4], together).map(\.voices), [["S1"]]) }
+    }
+
+    func testEditedPartKeepsItsVoiceAndLeavesTheOthersAlone() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MeetingStore(root: root), controller = MeetingController(store: store)
+        func edited(_ drafts: [String: String]) throws -> [MeetingTranscriptPassage] {
+            var record = MeetingRecord(title: "Edit", settings: AppSettings())
+            record.segments = [mixed()]
+            try store.save(record)
+            let parts = MeetingTranscript.parts(mixed(), turns: mixedTurns)
+            try controller.reviseTranscript(record.id, originals: parts.map(\.segment), replacements: drafts, turns: mixedTurns)
+            return MeetingTranscript.passages(try XCTUnwrap(store.record(record.id)).segments, turns: mixedTurns)
+        }
+        let first = try edited(["a": "Is the new release finally ready to go out?"])
+        XCTAssertEqual(first.map(\.text), ["Is the new release finally ready to go out?", "Yes, it is."])
+        XCTAssertEqual(first.map(\.voices), [["S1"], ["S2"]])
+        let both = try edited(["a": "Nothing alike.", "a#3": "Completely different words here."])
+        XCTAssertEqual(both.map(\.text), ["Nothing alike.", "Completely different words here."])
+        XCTAssertEqual(both.map(\.voices), [["S1"], ["S2"]])
+        let one = try edited(["a": ""])
+        XCTAssertEqual(one.map(\.text), ["Yes, it is."])
+        XCTAssertEqual(one.map(\.voices), [["S2"]])
+        XCTAssertTrue(try edited(["a": "", "a#3": ""]).isEmpty)
+        // New punctuation would divide the section differently, or not at all.
+        for drafts in [["a": "Is it ready"], ["a": "Is it. Ready. So. Tell. Me."], ["a#3": "Yes. It. Is"]] {
+            XCTAssertEqual(try edited(drafts).map(\.voices), [["S1"], ["S2"]], "\(drafts)")
+        }
+    }
+
+    func testEditingAgainKeepsTheVoiceAndItsAudio() throws {
+        // Speaker 2's short "Yes." is followed straight away by Speaker 3.
+        let turns = [SpeakerTurn(speakerId: "S1", track: "system", start: 0, end: 2), .init(speakerId: "S2", track: "system", start: 2, end: 2.3),
+                     .init(speakerId: "S3", track: "system", start: 2.3, end: 10)]
+        var segment = MeetingSegment(id: "a", track: "system", start: 0, duration: 10, text: "Ready? Yes. Let's begin with the new plan.",
+                                     wordStarts: [0, 2, 2.3, 3, 4, 5, 8, 9])
+        func edit(_ part: Int, _ text: String) throws {
+            let parts = MeetingTranscript.parts(segment, turns: turns)
+            segment = try XCTUnwrap(MeetingTranscript.edited(segment, drafts: [parts[part].id: text], turns: turns))
+        }
+        try edit(2, "new plan.")
+        XCTAssertEqual(MeetingTranscript.parts(segment, turns: turns).map(\.words.start), [0, 2, 2.3], "the part still covers the words that were cut")
+        try edit(2, "")
+        XCTAssertEqual(segment.removedAudio, [2.3...10])
+        XCTAssertEqual(MeetingTranscript.parts(segment, turns: turns).map(\.words.voices), [["S1"], ["S2"]], "the last words don't move to the removed voice")
+    }
+
+    func testTimesThatDontMatchTheWordsAreIgnoredWhenEditing() throws {
+        let segment = mixed([0, 1]), one = [mixedTurns[0]]
+        let part = try XCTUnwrap(MeetingTranscript.parts(segment, turns: one).first)
+        let edited = try XCTUnwrap(MeetingTranscript.edited(segment, drafts: ["a": "Is it done?"], turns: one))
+        XCTAssertEqual(edited.text, "Is it done?")
+        XCTAssertNil(edited.wordStarts)
+    }
+
+    func testAgentReadsTheVoicesShownInTheTranscript() {
+        // Speaker 1 is heard for longer, but every sentence with a time was said by Speaker 2.
+        var late = mixed([6, 6.5, 7, 7.5, 8, 8.5])
+        late.duration = 9
+        let turns = [SpeakerTurn(speakerId: "S1", track: "system", start: 10, end: 15.5), .init(speakerId: "S2", track: "system", start: 15.5, end: 19)]
+        for segment in [late, mixed(), mixed(nil)] {
+            let shown = MeetingTranscript.passages([segment], turns: turns)
+            let read = InsightsTranscript(entries: MeetingTranscript.entries(segment, turns: turns), duration: 30, turns: turns).assigningSpeakers()
+            XCTAssertEqual(read.entries.map(\.voices), shown.map(\.voices))
+            for (line, passage) in zip(read.markdown.components(separatedBy: "\n").filter { $0.hasPrefix("[") }, shown) {
+                XCTAssertTrue(line.contains(") \(passage.voices.joined(separator: ", ")): \(passage.text)"), line)
+            }
+        }
+        let shared = InsightsTranscript(entries: MeetingTranscript.entries(mixed(nil), turns: turns), duration: 30, turns: turns).assigningSpeakers()
+        XCTAssertNil(shared.entries[0].speakerId, "nobody is picked when the words can't be divided")
+        XCTAssertTrue(shared.markdown.contains("voices: S1"))
+    }
+
+    func testTranscriptKeepsItsSpeakersAfterAnEdit() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppController(rootURL: root)
+        var record = MeetingRecord(title: "Edit", settings: AppSettings())
+        record.segments = [mixed()]
+        try app.meetings.store.save(record)
+        let files = app.intelligence.workspace(for: record.id)
+        try files.prepare(transcript: .init(entries: MeetingTranscript.entries(mixed(), turns: mixedTurns), duration: 30, turns: mixedTurns),
+                          context: .init(meetingTitle: "", meetingDate: .now), redactions: [:])
+        var summary = MeetingInsights()
+        summary.talkTime = [.init(speakerId: "S1", name: "Ana", seconds: 14, share: 0.5), .init(speakerId: "S2", name: nil, seconds: 14, share: 0.5)]
+        try files.save(summary)
+        for text in ["Is that ready?", "Is this ready?"] { // The second edit has no summary to read from.
+            let parts = MeetingTranscript.parts(try XCTUnwrap(app.meetings.store.record(record.id)).segments[0], turns: mixedTurns)
+            try app.meetings.reviseTranscript(record.id, originals: [parts[0].segment], replacements: [parts[0].id: text], turns: mixedTurns)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: files.transcriptJSON.path))
+            let spoken = app.intelligence.transcript(for: record.id)
+            XCTAssertEqual(spoken?.turns, mixedTurns)
+            XCTAssertEqual(spoken?.entries, [], "none of the old text is kept")
+            XCTAssertEqual(app.intelligence.voices(for: record.id, in: spoken)?.talkTime.first { $0.speakerId == "S1" }?.name, "Ana")
+        }
     }
 
     func testDocumentLayoutAtCompactAndWideWidths() throws {
