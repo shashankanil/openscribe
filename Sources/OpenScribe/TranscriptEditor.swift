@@ -6,14 +6,16 @@ import SwiftUI
 struct TranscriptEditor: View {
     @ObservedObject var meetings: MeetingController
     let meetingID: UUID
-    let originals: [MeetingSegment]
+    let originals: [MeetingTranscriptPart]
+    var turns: [SpeakerTurn] = []
+    var name: (MeetingTranscriptPart) -> String
     @Environment(\.dismiss) private var dismiss
     @State private var drafts: [String: String] = [:]
     @State private var error: String?
     @State private var confirmRemoval = false
 
     private var changed: Bool {
-        originals.contains { (drafts[$0.id] ?? $0.text) != $0.text }
+        originals.contains { (drafts[$0.id] ?? $0.words.text) != $0.words.text }
     }
 
     var body: some View {
@@ -23,17 +25,18 @@ struct TranscriptEditor: View {
                 .font(.system(size: 12.5)).foregroundStyle(FlowTheme.inkMuted).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    ForEach(originals) { segment in
+                    ForEach(originals) { part in
                         HStack {
-                            Text(segment.timestamp).monospacedDigit()
+                            Text(MeetingSegment.timestamp(part.words.start)).monospacedDigit()
+                            Text(name(part)).foregroundStyle(FlowTheme.inkMuted)
                             Spacer()
-                            Button("Clear") { drafts[segment.id] = "" }.buttonStyle(.plain).foregroundStyle(FlowTheme.accent)
+                            Button("Clear") { drafts[part.id] = "" }.buttonStyle(.plain).foregroundStyle(FlowTheme.accent)
                         }.font(.system(size: 12, weight: .medium))
-                        TextField("Removed from transcript", text: Binding(get: { drafts[segment.id] ?? segment.text },
-                            set: { drafts[segment.id] = $0 }), axis: .vertical)
+                        TextField("Removed from transcript", text: Binding(get: { drafts[part.id] ?? part.words.text },
+                            set: { drafts[part.id] = $0 }), axis: .vertical)
                             .textFieldStyle(.plain).font(.system(size: 14)).lineSpacing(4).lineLimit(3...)
                             .padding(10).background(FlowTheme.surface, in: RoundedRectangle(cornerRadius: 8))
-                            .accessibilityLabel("Transcript at \(segment.timestamp)")
+                            .accessibilityLabel("Transcript at \(MeetingSegment.timestamp(part.words.start))")
                     }
                 }
             }
@@ -49,7 +52,7 @@ struct TranscriptEditor: View {
         .background(FlowTheme.background).foregroundStyle(FlowTheme.ink)
         .alert("Remove this passage from the transcript?", isPresented: $confirmRemoval) {
             Button("Remove", role: .destructive) {
-                for segment in originals { drafts[segment.id] = "" }
+                for part in originals { drafts[part.id] = "" }
                 save()
             }
             Button("Cancel", role: .cancel) {}
@@ -58,7 +61,7 @@ struct TranscriptEditor: View {
 
     private func save() {
         do {
-            try meetings.reviseTranscript(meetingID, originals: originals, replacements: drafts)
+            try meetings.reviseTranscript(meetingID, originals: originals.map(\.segment), replacements: drafts, turns: turns)
             dismiss()
         } catch { self.error = error.localizedDescription }
     }
@@ -71,6 +74,9 @@ struct TranscriptReader: View {
     let record: MeetingRecord
     var playingID: String?
     var play: ((MeetingSegment) -> Void)?
+    /// Who spoke when and what to call them, when voices were separated.
+    var turns: [SpeakerTurn] = []
+    var names: [String: String] = [:]
     var outline: MeetingOutline?
     /// The discussion to open at.
     var startAt: MeetingInsights.Topic?
@@ -82,12 +88,15 @@ struct TranscriptReader: View {
 
     private struct PassageSelection: Identifiable {
         let id = UUID()
-        let segments: [MeetingSegment]
+        let parts: [MeetingTranscriptPart]
+        /// The turns that made these parts; a summary can finish and change them while the editor is open.
+        let turns: [SpeakerTurn]
     }
 
     private var active: Bool { meetings.activeID == record.id }
     private var passages: [MeetingTranscriptPassage] {
-        MeetingTranscript.passages(record.segments, track: source == "all" ? nil : source, breaks: outline?.topics.map(\.start) ?? [])
+        MeetingTranscript.passages(record.segments, track: source == "all" ? nil : source, turns: turns,
+                                   breaks: outline?.topics.map(\.start) ?? [])
             .filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) }
     }
 
@@ -177,14 +186,17 @@ struct TranscriptReader: View {
                                     Text(topic.title).font(.system(size: 15, weight: .semibold)).padding(.top, index > 0 ? 12 : 0)
                                         .accessibilityAddTraits(.isHeader)
                                 }
-                                TranscriptRow(passage: passage, name: name(passage.track),
-                                              showsName: newTopic || previous?.track != passage.track, textSize: CGFloat(textSize),
+                                TranscriptRow(passage: passage, name: name(passage.voices, track: passage.track),
+                                              showsName: newTopic || previous.map { name($0.voices, track: $0.track) } != name(passage.voices, track: passage.track), textSize: CGFloat(textSize),
                                               isPlaying: playingID == passage.id,
                                               play: play.flatMap { play in
-                                                  record.segments.first { $0.id == passage.id }.map { first in { play(first) } }
+                                                  passage.parts.first.map { part in
+                                                      var from = part.segment
+                                                      from.start = passage.start
+                                                      return { play(from) }
+                                                  }
                                               }) {
-                                    let ids = Set(passage.segmentIDs)
-                                    editing = PassageSelection(segments: record.segments.filter { ids.contains($0.id) })
+                                    editing = PassageSelection(parts: passage.parts, turns: turns)
                                 }
                             }
                         }
@@ -218,7 +230,7 @@ struct TranscriptReader: View {
             CorrectionEditor(controller: controller, isPresented: $teach, heard: search)
         }
         .sheet(item: $editing) { selection in
-            TranscriptEditor(meetings: meetings, meetingID: record.id, originals: selection.segments)
+            TranscriptEditor(meetings: meetings, meetingID: record.id, originals: selection.parts, turns: selection.turns) { name($0.words.voices, track: $0.segment.track) }
         }
     }
 
@@ -233,8 +245,9 @@ struct TranscriptReader: View {
         return record.clearedTranscript ? "All text was removed. The audio is still available." : "Transcribe the recording to read it here."
     }
 
-    private func name(_ track: String) -> String {
-        track == "microphone" ? record.microphoneLabel : record.systemLabel
+    private func name(_ voices: [String], track: String) -> String {
+        let known = voices.compactMap { names[$0] }
+        return known.isEmpty ? (track == "microphone" ? record.microphoneLabel : record.systemLabel) : known.joined(separator: ", ")
     }
 
     private func words(_ text: String) -> some View { TranscriptText(text: text, size: CGFloat(textSize)) }

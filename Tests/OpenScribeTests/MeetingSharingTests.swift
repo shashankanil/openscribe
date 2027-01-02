@@ -51,13 +51,16 @@ final class MeetingSharingTests: XCTestCase {
         var insights = MeetingInsights()
         insights.talkTime = [.init(speakerId: "S1", name: "Mira", seconds: 6, share: 0.75),
                              .init(speakerId: "M1", name: nil, seconds: 2, share: 0.25)]
-        let share = MeetingShare(meeting, insights: insights, speakers: ["a": "S1", "b": "S1", "c": "M1", "d": "S1"],
+        let share = MeetingShare(meeting, insights: insights, turns: [.init(speakerId: "S1", track: "system", start: 0, end: 22), .init(speakerId: "M1", track: "microphone", start: 6, end: 8)],
                                  selection: .init(summary: false))
         XCTAssertEqual(share.passages, [
             .init(start: 0, speaker: "Mira", text: "Morning. Shall we start?"),
             .init(start: 6, speaker: "You", text: "Yes."),
             .init(start: 20, speaker: "Mira", text: "Budget first."),
         ])
+        let early = MeetingShare(meeting, voices: insights, turns: [.init(speakerId: "S1", track: "system", start: 0, end: 22)], selection: .init())
+        XCTAssertEqual(early.passages?.first?.speaker, "Mira", "voices are named before there is a summary")
+        XCTAssertNil(early.topics)
         XCTAssertEqual(share.transcript?.contains("Removed"), false)
         XCTAssertNil(share.topics, "Summary visuals only travel with the summary")
     }

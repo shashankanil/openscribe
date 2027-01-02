@@ -49,9 +49,10 @@ struct MeetingShare: Codable, Equatable {
 
     /// - Parameters:
     ///   - insights: the agent's structured summary, shared with the summary.
-    ///   - speakers: diarized voice per segment id (e.g. "S2"), so passages name people instead of audio sources.
+    ///   - voices: who spoke, for a transcript without a summary.
+    ///   - turns: who spoke when, so passages name people instead of audio sources.
     ///   - completed: ids of action items ticked off in the app.
-    init(_ record: MeetingRecord, insights: MeetingInsights? = nil, speakers: [String: String] = [:],
+    init(_ record: MeetingRecord, insights: MeetingInsights? = nil, voices: MeetingInsights? = nil, turns: [SpeakerTurn] = [],
          completed: Set<String> = [], selection: Selection) {
         title = record.title
         date = record.createdAt.formatted(date: .long, time: .shortened)
@@ -63,10 +64,11 @@ struct MeetingShare: Codable, Equatable {
         }
         summary = selection.summary ? trimmed(record.editedSummary ?? record.agentSummary ?? record.generatedSummary) : nil
         notes = selection.notes ? trimmed(record.userNotes) : nil
-        let people = MeetingPeople(record: record, insights: insights)
+        let people = MeetingPeople(record: record, insights: insights ?? voices)
         if selection.transcript, record.hasSpeech {
-            let passages = Self.passages(record, label: { segment in
-                speakers[segment.id].map(people.name) ?? (segment.track == "microphone" ? record.microphoneLabel : record.systemLabel)
+            let passages = Self.passages(record, turns: turns, label: { part in
+                part.words.voices.isEmpty ? (part.segment.track == "microphone" ? record.microphoneLabel : record.systemLabel)
+                    : part.words.voices.map(people.name).joined(separator: ", ")
             })
             self.passages = passages
             transcript = passages.map { "[\(MeetingSegment.timestamp($0.start))] \($0.speaker)\n\($0.text)" }.joined(separator: "\n\n")
@@ -91,21 +93,20 @@ struct MeetingShare: Codable, Equatable {
     }
 
     /// Consecutive speech by the same person, as in the app's transcript. Removed passages are skipped.
-    static func passages(_ record: MeetingRecord, label: (MeetingSegment) -> String) -> [Passage] {
-        let spoken = record.segments.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
+    static func passages(_ record: MeetingRecord, turns: [SpeakerTurn], label: (MeetingTranscriptPart) -> String) -> [Passage] {
+        let parts: [MeetingTranscriptPart] = record.segments.flatMap { MeetingTranscript.parts($0, turns: turns) }
+        let spoken = parts.sorted { $0.words.start == $1.words.start ? $0.id < $1.id : $0.words.start < $1.words.start }
         var result: [Passage] = []
         var lastEnd: Double = -.infinity
-        for segment in spoken {
-            let speaker = label(segment)
-            let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if var last = result.last, last.speaker == speaker, segment.start - lastEnd <= 3, segment.start - last.start < 90 {
-                last.text += " " + text
+        for part in spoken {
+            let speaker = label(part), start = part.words.start
+            if var last = result.last, last.speaker == speaker, start - lastEnd <= 3, start - last.start < 90 {
+                last.text += " " + part.words.text
                 result[result.count - 1] = last
             } else {
-                result.append(.init(start: segment.start, speaker: speaker, text: text))
+                result.append(.init(start: start, speaker: speaker, text: part.words.text))
             }
-            lastEnd = max(lastEnd, segment.start + segment.duration)
+            lastEnd = max(lastEnd, part.segment.start + part.segment.duration)
         }
         return result
     }
@@ -157,8 +158,11 @@ enum MeetingShareAudio {
         // The other track can hold a passage a little early or late: the microphone hears the speakers late
         // (see SpeakerBleed.lags), and a caller's speakers can send the person's own words back. Mute that much either side.
         let pad = Double(max(-SpeakerBleed.lags.lowerBound, SpeakerBleed.lags.upperBound)) / SpeakerBleed.framesPerSecond
-        let silent = removed.map { CMTimeRange(start: CMTime(seconds: max(0, $0.start - pad), preferredTimescale: 48_000),
-                                               end: CMTime(seconds: $0.start + $0.duration + pad, preferredTimescale: 48_000)) }
+        // One person's words can be removed from a section that still holds someone else's.
+        let spans = removed.map { $0.start...$0.start + $0.duration }
+            + record.segments.flatMap { segment in (segment.removedAudio ?? []).map { segment.start + $0.lowerBound...segment.start + $0.upperBound } }
+        let silent = spans.map { CMTimeRange(start: CMTime(seconds: max(0, $0.lowerBound - pad), preferredTimescale: 48_000),
+                                             end: CMTime(seconds: $0.upperBound + pad, preferredTimescale: 48_000)) }
         try await CloudMedia.mixdown(parts, silencing: silent, to: output)
         return output
     }
@@ -175,7 +179,8 @@ struct MeetingShareSheet: View {
     @State private var status: String?
     @State private var confirmRevoke = false
     private let insights: MeetingInsights?
-    private let speakers: [String: String]
+    private let voices: MeetingInsights?
+    private let turns: [SpeakerTurn]
     private let completed: Set<String>
 
     init(record: MeetingRecord, controller: AppController, cloud: CloudSyncController) {
@@ -184,11 +189,10 @@ struct MeetingShareSheet: View {
         self.cloud = cloud
         let intelligence = controller.intelligence
         insights = intelligence.insights(for: record.id)
-        // Diarized voices per section, so a shared transcript names people rather than audio sources.
-        let saved = try? JSONDecoder().decode(InsightsTranscript.self,
-                                               from: Data(contentsOf: intelligence.workspace(for: record.id).transcriptJSON))
-        speakers = Dictionary((saved?.entries ?? []).compactMap { entry in entry.speakerId.map { (entry.id, $0) } },
-                              uniquingKeysWith: { first, _ in first })
+        // Diarized voices, so a shared transcript names people rather than audio sources.
+        let spoken = intelligence.transcript(for: record.id)
+        turns = spoken?.turns ?? []
+        voices = intelligence.voices(for: record.id, in: spoken)
         let prefix = record.id.uuidString + "/"
         completed = Set(intelligence.memoryStore.load().items.filter { $0.ref.hasPrefix(prefix) && $0.status == .resolved }
             .map { String($0.ref.dropFirst(prefix.count)) })
@@ -197,7 +201,7 @@ struct MeetingShareSheet: View {
     }
 
     private func snapshot(_ selection: MeetingShare.Selection) -> MeetingShare {
-        MeetingShare(record, insights: insights, speakers: speakers, completed: completed, selection: selection)
+        MeetingShare(record, insights: insights, voices: voices, turns: turns, completed: completed, selection: selection)
     }
 
     private var hasAudio: Bool { record.status != .recording && (!record.segments.isEmpty || controller.meetings.store.hasAudio(record.id)) }

@@ -24,24 +24,29 @@ final class MeetingController: ObservableObject {
 
     /// Commit just the sections shown when editing began. More audio may have arrived since.
     /// Echo cleanup may rewrite a section while it is open; the person's text still wins. Only a
-    /// section someone else already edited (another window) is a conflict.
-    func reviseTranscript(_ id: UUID, originals: [MeetingSegment], replacements: [String: String]) throws {
+    /// section someone else already edited (another window) is a conflict. `replacements` holds the
+    /// new text by section id, or by part id when `turns` divide a section between voices.
+    func reviseTranscript(_ id: UUID, originals: [MeetingSegment], replacements: [String: String], turns: [SpeakerTurn] = []) throws {
         guard var record = store.record(id) else { throw CocoaError(.fileNoSuchFile) }
         var changed = false
-        for original in originals {
-            guard let replacement = replacements[original.id], replacement != original.text else { continue }
+        var seen: Set<String> = []
+        // A section divided between voices can be listed once per part.
+        for original in originals where seen.insert(original.id).inserted {
+            guard var edited = MeetingTranscript.edited(original, drafts: replacements, turns: turns), edited.text != original.text else { continue }
             guard let index = record.segments.firstIndex(where: { $0.id == original.id }),
                   record.segments[index].text == original.text || record.segments[index].edited != true
             else { throw TranscriptConflict() }
-            record.segments[index].text = replacement.trimmingCharacters(in: .whitespacesAndNewlines)
-            record.segments[index].rawText = nil
-            record.segments[index].edited = true
+            edited.text = edited.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            edited.removedAudio = edited.removedAudio ?? record.segments[index].removedAudio
+            edited.edited = true
+            record.segments[index] = edited
             if original.track == "system" {
                 // An echo-suppressed microphone section may hold the same deleted words.
                 for mic in record.segments.indices where record.segments[mic].track == "microphone" {
                     let segment = record.segments[mic]
                     if segment.start < original.start + original.duration + MeetingEcho.slack,
                        segment.start + segment.duration > original.start - MeetingEcho.slack {
+                        record.segments[mic].wordStarts = segment.textStarts
                         record.segments[mic].rawText = nil
                     }
                 }
@@ -640,12 +645,14 @@ final class MeetingController: ObservableObject {
         guard let record = store.record(id), !record.segments.contains(where: { $0.id == chunk.id }),
               let url = store.audioURL(meetingID: id, relativePath: chunk.id) else { return }
         var segment = chunk
-        if streamingID == id, let text = try await streaming?.result(for: url) { segment.text = text }
-        else { segment.text = try await provider.transcribeReliably(audioFile: url, settings: record.settings, apiKey: speechKey?() ?? CredentialStore.read(for: .speech, settings: record.settings, rootURL: credentialRootURL) ?? "") }
+        var heard = ProviderClient.Heard(text: "")
+        if streamingID == id, let text = try await streaming?.result(for: url) { heard.text = text }
+        else { heard = try await provider.hearReliably(audioFile: url, settings: record.settings, apiKey: speechKey?() ?? CredentialStore.read(for: .speech, settings: record.settings, rootURL: credentialRootURL) ?? "") }
         try Task.checkCancellation()
         // The same dictionary fixes as dictation; spoken-correction checks are for dictation only.
-        segment.text = DictionaryPass.correct(segment.text, using: currentSettings?() ?? record.settings)
+        segment.text = DictionaryPass.correct(heard.text, using: currentSettings?() ?? record.settings)
         segment.text = await cleanedSection(segment.text, record: record)
+        segment.wordStarts = heard.starts(for: segment.text)
         try Task.checkCancellation()
         var known = store.record(id)?.segments ?? []
         if !known.contains(where: { $0.id == segment.id }) { known.append(segment) }

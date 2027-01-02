@@ -41,6 +41,13 @@ public struct InsightsWorkspace: Sendable {
         return try? decoder.decode(MeetingInsights.self, from: data)
     }
 
+    public func loadContext() -> InsightsContext? {
+        guard let data = try? Data(contentsOf: contextJSON) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(InsightsContext.self, from: data)
+    }
+
     /// Files the agent may read: everything in the workspace except the redaction map.
     public var policy: PermissionPolicy { PermissionPolicy(readableRoots: [transcriptJSON, transcriptMarkdown, contextJSON]) }
 }
